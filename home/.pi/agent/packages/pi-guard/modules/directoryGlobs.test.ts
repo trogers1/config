@@ -142,6 +142,16 @@ describe("directory glob declarations", () => {
     ).toBe("home-root");
   });
 
+  it("expands ~/ under a root home without a doubled separator", () => {
+    const declarations: DirectoryGlobDeclaration[] = [
+      ["home", ["~/Code/client"]],
+    ];
+    expect(
+      matchDirectoryGlobs("/Code/client/src", declarations, { home: "/" })
+        ?.profile,
+    ).toBe("home");
+  });
+
   it("rejects non-canonical CWDs and homes without resolving paths", () => {
     expect(
       matchDirectoryGlobs("work/app", [["relative", ["/work/**"]]]),

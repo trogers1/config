@@ -1,3 +1,4 @@
+import { expandHome } from "./canonicalPath";
 import { homedir } from "node:os";
 import { Type, type Static } from "typebox";
 
@@ -203,11 +204,7 @@ function canonicalAbsolutePath(value: string): string | undefined {
 }
 
 function expandedGlob(glob: DirectoryGlob, home: string): string {
-  return glob === "~"
-    ? home
-    : glob.startsWith("~/")
-      ? `${home === "/" ? "" : home}${glob.slice(1)}`
-      : glob;
+  return expandHome({ value: glob, home });
 }
 
 function segmentMatch(pattern: string, candidate: string): boolean {

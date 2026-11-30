@@ -1,3 +1,4 @@
+import { expandHome } from "./canonicalPath";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -51,7 +52,7 @@ export function resolveUserPromptFilePath({
   readonly home?: string;
 }): string {
   if (declaredPath.startsWith("~/"))
-    return path.join(home, declaredPath.slice(2));
+    return expandHome({ value: declaredPath, home });
   if (path.isAbsolute(declaredPath)) return declaredPath;
   throw new Error("promptFile must be absolute or begin with ~/");
 }

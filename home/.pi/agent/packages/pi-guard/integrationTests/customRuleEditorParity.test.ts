@@ -11,6 +11,7 @@ import {
 } from "../modules/profileConfig";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   authorSubagentAllowRule,
   renderedRuleDecisionLabels,
@@ -221,7 +222,10 @@ describe("shared custom-rule production editor parity", () => {
       customProfileFixture({ description: "Custom inline rule fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.callTool({
@@ -258,7 +262,10 @@ describe("shared custom-rule production editor parity", () => {
     );
     const sourceBeforeConfirmation = fs.readFileSync(configPath, "utf8");
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const broadConsent = deferBroadOpaqueRuleConfirmation({ harness });
@@ -282,7 +289,10 @@ describe("shared custom-rule production editor parity", () => {
       }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const broadConsent = deferBroadOpaqueRuleConfirmation({ harness });
@@ -313,7 +323,10 @@ describe("shared custom-rule production editor parity", () => {
       }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const broadConsent = deferBroadOpaqueRuleConfirmation({ harness });
@@ -346,7 +359,10 @@ describe("shared custom-rule production editor parity", () => {
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const before = fs.readFileSync(configPath, "utf8");
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool({
       toolName: opaqueCustomToolName,
@@ -373,7 +389,10 @@ describe("shared custom-rule production editor parity", () => {
   it("offers Allow once and Reject but no Save for an unwritable built-in profile", async () => {
     const configPath = writeConfig({ profiles: {} });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.callTool({
@@ -389,6 +408,8 @@ describe("shared custom-rule production editor parity", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
+  // D16: a committed save re-evaluates the same live, uncancelled call as a
+  // fresh decision; a cancelled call stays denied.
   it("re-evaluates the request after saving, so a more specific deny still blocks it", async () => {
     const deployDeny = {
       decision: "deny",
@@ -406,7 +427,10 @@ describe("shared custom-rule production editor parity", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.callTool({
@@ -443,7 +467,10 @@ describe("shared custom-rule production editor parity", () => {
       customProfileFixture({ description: "Terminal-safe editor fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const clearScreen = `${String.fromCharCode(0x1b)}[2J`;
     const rightToLeftOverride = String.fromCharCode(0x202e);
@@ -487,12 +514,16 @@ describe("shared custom-rule production editor parity", () => {
     await expect(pending).resolves.toMatchObject({ block: true });
   });
 
+  // D16: same-call re-evaluation after a committed save.
   it("returns to the picker after saving a rule that does not match the request", async () => {
     const configPath = writeConfig(
       customProfileFixture({ description: "Save-is-not-approval fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     let settled = false;
@@ -533,7 +564,10 @@ describe("shared custom-rule production editor parity", () => {
       customProfileFixture({ description: "Failed-save fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const before = fs.readFileSync(configPath, "utf8");
     // A held cooperative lock leaves the file revision unchanged, so the
@@ -571,7 +605,10 @@ describe("shared custom-rule production editor parity", () => {
       customProfileFixture({ description: "Retained skip fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.callTool({
@@ -636,7 +673,10 @@ describe("shared custom-rule production editor parity", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -711,7 +751,10 @@ describe("shared custom-rule production editor parity", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -754,7 +797,10 @@ describe("shared custom-rule production editor parity", () => {
       customProfileFixture({ description: "Editable custom rule fixture." }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -778,6 +824,7 @@ describe("shared custom-rule production editor parity", () => {
     const configPath = writeConfig({ profiles: {} });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       interactiveUi: true,
       confirm: true,
     });

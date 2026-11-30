@@ -1,0 +1,7 @@
+OBSERVED C-SessionStart additionalContext: requests containing it=1 hooks=1
+         found in message role=developer: [{"type":"input_text","text":"GUARD_PROBE_CONTEXT profile=probe sandbox=on"}]
+OBSERVED C-UserPromptSubmit additionalContext: requests containing it=1 hooks=1
+         found in message role=developer: [{"type":"input_text","text":"GUARD_PROBE_CONTEXT profile=probe sandbox=on"}]
+OBSERVED C3 {"hook_event_name":"SessionStart","cwd":"/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.r0TnIc/workspace","session_id":"01a1b292","source":"startup","model":"gpt-5.5","tool_input":null}
+OBSERVED C3 {"hook_event_name":"PreToolUse","cwd":"/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.r0TnIc/workspace","session_id":"01a1b292","source":null,"model":"gpt-5.5","tool_input":{"command":"cd sub && pwd"}}
+OBSERVED C3 {"hook_event_name":"PreToolUse","cwd":"/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.r0TnIc/workspace","session_id":"01a1b292","source":null,"model":"gpt-5.5","tool_input":{"command":"pwd"}}

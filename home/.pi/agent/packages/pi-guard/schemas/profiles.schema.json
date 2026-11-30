@@ -72,7 +72,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },
@@ -111,7 +111,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },
@@ -143,7 +143,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },
@@ -256,7 +256,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },
@@ -294,7 +294,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },
@@ -325,7 +325,7 @@
                 "type": "object",
                 "required": ["pattern", "decision"],
                 "properties": {
-                  "pattern": { "type": "string" },
+                  "pattern": { "type": "string", "pattern": "^(?!~[^/])" },
                   "decision": {
                     "anyOf": [
                       { "type": "string", "const": "allow" },

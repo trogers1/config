@@ -1,0 +1,15 @@
+custom	apply_patch
+custom	exec
+function	create_goal
+function	exec_command
+function	get_goal
+function	list_mcp_resource_templates
+function	list_mcp_resources
+function	read_mcp_resource
+function	request_user_input
+function	update_goal
+function	view_image
+function	wait
+function	write_stdin
+tool_search	-
+web_search	-

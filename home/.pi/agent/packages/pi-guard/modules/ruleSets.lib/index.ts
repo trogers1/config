@@ -25,6 +25,8 @@ import {
   readOnlyWritePathRules,
   testFilePatterns,
   testWriteProtectionRules,
+  workspaceHarnessConfigAskRules,
+  workspaceHarnessConfigFiles,
 } from "./paths";
 import { defaultShellRules, readOnlyShellRules } from "./shell";
 
@@ -71,6 +73,10 @@ export const ruleSetRegistry = {
       writePaths: defaultWritePaths(),
       protectedPathRules: defaultProtectedPathRules,
     },
+    runtimeRequirements: [],
+  },
+  "ruleset:harness-config-ask": {
+    policy: { writePaths: workspaceHarnessConfigAskRules() },
     runtimeRequirements: [],
   },
   "ruleset:read-only-shell": {
@@ -153,4 +159,4 @@ export function ruleSetDefinition({
   return ruleSetRegistry[name];
 }
 
-export { defaultGuardRules, testFilePatterns };
+export { defaultGuardRules, testFilePatterns, workspaceHarnessConfigFiles };

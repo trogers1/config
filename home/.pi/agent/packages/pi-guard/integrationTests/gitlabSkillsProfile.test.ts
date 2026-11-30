@@ -1,27 +1,34 @@
 import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { explainPermission } from "../extensions/guard";
 import { policyConfig } from "../modules/policy";
 import { loadProfileConfig } from "../modules/profileConfig";
+import { loadPathPolicies } from "../modules/shell/pathPolicy";
+import { productionProfileFixturePath } from "./support/productionProfiles";
 
-// The repository's own profiles file, which ships the gitlab-skills rules for
-// the MR reply skills in home/.agents/skills/address-comments.
-const configPath = path.resolve(
-  import.meta.dirname,
-  "../../../pi-guard/profiles.jsonc",
-);
+// The gitlab-skills rules for the MR reply skills in
+// home/.agents/skills/address-comments, from the committed production copy.
+const configPath = productionProfileFixturePath;
 const profileName = "gitlab-skills";
 const scripts = "~/.agents/skills/address-comments/scripts";
 const mrUrl = "https://gitlab.example.com/group/project/-/merge_requests/125";
 
+if (!fs.existsSync(configPath)) {
+  throw new Error(`profiles file not found: ${configPath}`);
+}
+// Load once: the file is read-only here, and recompiling it for every
+// decision made the impostor cases exceed the default timeout.
+const profile = loadProfileConfig({ fallback: policyConfig, configPath })
+  .profiles[profileName];
+if (!profile) throw new Error(`profile ${profileName} missing`);
+// The policy takes effect here, as Guard adopts a loaded configuration.
+loadPathPolicies({
+  scopeRules: [],
+  policies: [profile.policy],
+  startupCwd: process.cwd(),
+});
+
 function decide(command: string) {
-  if (!fs.existsSync(configPath)) {
-    throw new Error(`profiles file not found: ${configPath}`);
-  }
-  const profile = loadProfileConfig({ fallback: policyConfig, configPath })
-    .profiles[profileName];
-  if (!profile) throw new Error(`profile ${profileName} missing`);
   return explainPermission({
     policy: profile.policy,
     profileName,

@@ -1,0 +1,30 @@
+[@c5c77cd27eb28_1 15] Should we say something about how the current pi harness tests can become the pi adaptor tests and should still pass in the end, and how those tests should be able to be basically copied per adaptor/harness that we support?
+
+---
+
+🤖 Yes—this should be an explicit regression acceptance criterion, not just implied by “shared scenarios.” The existing behavioral Pi harness tests should become the Pi adapter regression suite and continue passing through the final Pi → daemon → enforcement path. Preserve their observable expectations while changing the test setup to use the daemon. Any necessary expectation change must be separately justified as an intentional security/compatibility change, not hidden in test migration.
+
+For other harnesses, reuse the same behavioral scenarios and assertions rather than literally copying test files. Extract a shared adapter-conformance suite with small, harness-specific drivers: start a guarded session, submit an operation through the real host boundary, respond through the trusted user UI, and observe results/side effects. Run that suite against Pi, Claude Code, and Codex. Validate each driver's native payloads against the corresponding host contract so a common fake cannot conceal broken host wiring.
+
+Keep Pi-specific lifecycle/UI tests and each other harness's hook, timeout, sandbox, and app-wiring tests alongside the shared suite. Not every existing Pi test is portable: parser tests stay with the core, while Pi shortcuts and prompt-section integration remain Pi-specific. An unsupported required behavior is a certification blocker, not a skipped conformance test.
+
+Suggested addition to the plan: “Existing behavioral Pi tests become the Pi adapter acceptance suite and must pass against the final daemon-backed implementation. Harness-independent scenarios are extracted incrementally into one shared conformance suite, executed through each supported harness's real adapter boundary. Preserve independent expected outcomes throughout; do not replace the existing suite with a new suite that only validates the new implementation.”
+
+Updated the plan following your confirmation. Phase 2 now maps existing Pi tests to their future owners; Phase 5 requires the daemon-backed Pi acceptance suite to pass; Phase 6 requires the shared conformance suite for each harness. The regression strategy now specifies real-boundary drivers, independent expectations, host-specific tests, and explicit justification for intentional behavior changes.
+
+Files changed:
+
+- home/.pi/agent/packages/pi-guard/plans/harness-agnostic-guard-server.md
+- home/.pi/agent/packages/pi-guard/plans/harness-agnostic-guard-server.md.comments
+
+Snippet/pseudocode:
+
+```text
+Existing Pi behavioral tests → daemon-backed Pi adapter acceptance suite
+Portable scenarios/assertions → one shared conformance suite
+Shared suite × real Pi / Claude Code / Codex drivers
+Host-specific lifecycle, UI, hook, and sandbox tests remain alongside it
+Unsupported required behavior → certification blocker, not a skip
+```
+
+---

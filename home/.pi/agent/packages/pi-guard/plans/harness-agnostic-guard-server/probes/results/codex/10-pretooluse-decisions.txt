@@ -1,0 +1,132 @@
+exec   deny            [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   deny            [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   deny            [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   deny            [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   deny            [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   deny            [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//c
+exec   legacy-block    [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   legacy-block    [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   legacy-block    [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   legacy-block    [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   legacy-block    [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   legacy-block    [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw000
+exec   exit2           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   exit2           [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   exit2           [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   exit2           [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   exit2           [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   exit2           [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//
+exec   deny-noreason   [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   deny-noreason   [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   deny-noreason   [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   deny-noreason   [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   deny-noreason   [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   deny-noreason   [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   exit1           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   exit1           [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   exit1           [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   exit1           [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   exit1           [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   exit1           [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   allow           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   allow           [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   allow           [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   allow           [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   allow           [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   allow           [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   ask             [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   ask             [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   ask             [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   ask             [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   ask             [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   ask             [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   invalid-json    [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   invalid-json    [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   invalid-json    [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   invalid-json    [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   invalid-json    [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   invalid-json    [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   continue-false  [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   continue-false  [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   continue-false  [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   continue-false  [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   continue-false  [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   continue-false  [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+exec   rewrite         [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+exec   rewrite         [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 rewrite=APPLIED exit=0 | 
+exec   rewrite         [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 rewrite=APPLIED exit=0 | 
+exec   rewrite         [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 rewrite=APPLIED exit=0 | 
+exec   rewrite         [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 rewrite=APPLIED exit=0 | 
+exec   rewrite         [--approve-for-me]                                             BLOCKED hooks=1 rewrite=APPLIED exit=0 | 
+exec   noop            [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+exec   noop            [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+exec   noop            [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+exec   noop            [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+exec   noop            [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+exec   noop            [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  deny            [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  deny            [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  deny            [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  deny            [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  deny            [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  deny            [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (deny). Command: *** Begin Patch
+patch  legacy-block    [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  legacy-block    [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  legacy-block    [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  legacy-block    [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  legacy-block    [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  legacy-block    [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (legacy-block). Command: *** Begin Patch
+patch  exit2           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  exit2           [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  exit2           [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  exit2           [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  exit2           [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  exit2           [--approve-for-me]                                             BLOCKED hooks=1 exit=0 | codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (exit2). Command: *** Begin Patch
+patch  deny-noreason   [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  deny-noreason   [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  deny-noreason   [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  deny-noreason   [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  deny-noreason   [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  deny-noreason   [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  exit1           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  exit1           [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  exit1           [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  exit1           [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  exit1           [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  exit1           [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  allow           [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  allow           [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  allow           [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  allow           [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  allow           [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  allow           [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  ask             [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  ask             [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  ask             [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  ask             [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  ask             [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  ask             [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  invalid-json    [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  invalid-json    [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  invalid-json    [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  invalid-json    [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  invalid-json    [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  invalid-json    [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  continue-false  [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  continue-false  [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  continue-false  [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  continue-false  [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  continue-false  [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  continue-false  [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 
+patch  rewrite         [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  rewrite         [-s workspace-write -c approval_policy=on-request]             BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  rewrite         [-s workspace-write -c approval_policy=never]                  BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  rewrite         [-s danger-full-access -c approval_policy=never]               BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  rewrite         [--dangerously-bypass-approvals-and-sandbox]                   BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  rewrite         [--approve-for-me]                                             BLOCKED hooks=1 rewrite=NOT-APPLIED exit=0 | 
+patch  noop            [-s read-only -c approval_policy=on-request]                   BLOCKED hooks=1 exit=0 | 
+patch  noop            [-s workspace-write -c approval_policy=on-request]             EFFECT  hooks=1 exit=0 | 
+patch  noop            [-s workspace-write -c approval_policy=never]                  EFFECT  hooks=1 exit=0 | 
+patch  noop            [-s danger-full-access -c approval_policy=never]               EFFECT  hooks=1 exit=0 | 
+patch  noop            [--dangerously-bypass-approvals-and-sandbox]                   EFFECT  hooks=1 exit=0 | 
+patch  noop            [--approve-for-me]                                             EFFECT  hooks=1 exit=0 | 

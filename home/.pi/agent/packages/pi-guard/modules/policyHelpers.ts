@@ -1,3 +1,4 @@
+import { ownHomeOnlyPattern } from "./canonicalPath";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { directoryGlobsSchema, type DirectoryGlobs } from "./directoryGlobs";
@@ -138,7 +139,7 @@ const writePathContextSchema = Type.Union([
   Type.Literal("write"),
   Type.Literal("bash"),
 ]);
-const decisionSchema = Type.Union([
+export const decisionSchema = Type.Union([
   Type.Literal("allow"),
   Type.Literal("ask"),
   Type.Literal("deny"),
@@ -214,9 +215,16 @@ const protectedDecisionSchema = Type.Union([
   Type.Literal("deny"),
 ]);
 
+/**
+ * A path rule's pattern. Another account's `~name` is rejected: Guard
+ * expands only the user's own `~`, so such a rule would silently match
+ * nothing.
+ */
+const pathPatternSchema = Type.String({ pattern: ownHomeOnlyPattern });
+
 const protectedPathRuleSchema = Type.Object(
   {
-    pattern: Type.String(),
+    pattern: pathPatternSchema,
     decision: protectedDecisionSchema,
     guidance: Type.Optional(Type.String()),
   },
@@ -310,7 +318,7 @@ const pathRuleSchema = <ContextSchema extends TSchema>(
 ) =>
   Type.Object(
     {
-      pattern: Type.String(),
+      pattern: pathPatternSchema,
       ...decisionRuleProperties,
       contexts: Type.Optional(
         Type.Array(contextSchema, { minItems: 1, uniqueItems: true }),
@@ -414,6 +422,13 @@ const customRuleSetPolicySchema = Type.Object(
 );
 
 export type Decision = Static<typeof decisionSchema>;
+
+/** How restrictive each decision is; a larger value is stricter. */
+export const decisionStrictness = {
+  allow: 0,
+  ask: 1,
+  deny: 2,
+} as const satisfies Record<Decision, number>;
 export type Rule = Static<typeof ruleSchema>;
 export type CustomToolRule = Static<typeof customToolRuleSchema>;
 export type ToolPolicy = Static<typeof toolsSchema>;
@@ -424,6 +439,20 @@ export const readPathContexts: readonly ReadPathContext[] =
   readPathContextSchema.anyOf.map((schema) => schema.const);
 export const writePathContexts: readonly WritePathContext[] =
   writePathContextSchema.anyOf.map((schema) => schema.const);
+
+/** Narrows `{ context }` to a read context, from `readPathContexts`. */
+export function hasReadPathContext(argument: {
+  readonly context: PathContext;
+}): argument is { readonly context: ReadPathContext } {
+  return readPathContexts.some((context) => context === argument.context);
+}
+
+/** Narrows `{ context }` to a write context, from `writePathContexts`. */
+export function hasWritePathContext(argument: {
+  readonly context: PathContext;
+}): argument is { readonly context: WritePathContext } {
+  return writePathContexts.some((context) => context === argument.context);
+}
 export type ReadPathRule = Static<typeof readPathRuleSchema>;
 export type WritePathRule = Static<typeof writePathRuleSchema>;
 export type PathRule = ReadPathRule | WritePathRule;

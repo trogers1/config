@@ -25,13 +25,23 @@ const baseRuleSetNames = [
   "ruleset:rust-test",
 ] as const;
 
+// The standard posture that derived built-ins extend. They name it
+// `builtin:default`, but only the default profiles themselves compose
+// `ruleset:harness-config-ask` (defaultCompositionChain).
 export const baseCompositionChain = [
   ...baseRuleSetNames,
   "builtin:default",
 ] as const;
 
+/** `builtin:default`: the standard posture plus the harness-config asks. */
+export const defaultCompositionChain = [
+  ...baseRuleSetNames,
+  "ruleset:harness-config-ask",
+  "builtin:default",
+] as const;
+
 export const defaultWithNetCompositionChain = [
-  ...baseCompositionChain,
+  ...defaultCompositionChain,
   "builtin:default-with-net",
 ] as const;
 
@@ -85,9 +95,23 @@ export const baseProfile: ProfilePolicy = {
   ],
 };
 
+/**
+ * `builtin:default`: the standard posture, asking before agent writes to
+ * workspace harness config (P2). Derived built-ins extend `baseProfile`
+ * instead and keep their own write decisions for these files.
+ */
+export const defaultProfile: ProfilePolicy = {
+  ...baseProfile,
+  writePaths: [
+    ...baseProfile.writePaths,
+    ...(ruleSetDefinition({ name: "ruleset:harness-config-ask" }).policy
+      .writePaths ?? []),
+  ],
+};
+
 /** Standard posture with an explicit opt-in to unrestricted networking. */
 export const defaultWithNetProfile: ProfilePolicy = {
-  ...baseProfile,
+  ...defaultProfile,
   description: "Default profile with unrestricted sandbox network access.",
   sandbox: {
     ...baseProfile.sandbox,

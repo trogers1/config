@@ -98,7 +98,9 @@ describe("interactive child loadout boundary", () => {
 		expect(() => validateLoadout({ value })).toThrow(/backing extension content changed/);
 	});
 
-	it("forwards the parent's pi-guard posture to the child, and off when unset", () => {
+	// D10, D14: posture env forwarding to children is replaced; a child gets at
+	// most the parent's posture through guard-exec ancestry, never through env.
+	it("D10, D14: forwards the parent's pi-guard posture to the child, and off when unset", () => {
 		const approved = validateLoadout({ value: loadout() });
 		const build = () =>
 			buildChildCommand({ loadout: approved, sessionId: "child-session", task: "t", loadoutPath: "/tmp/loadout.json" });

@@ -5,6 +5,7 @@ import {
   createExtensionHarness,
   lastCallArgument,
 } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
   installProfileUpdateFixture,
@@ -69,7 +70,10 @@ describe("session posture", () => {
   it("deny refuses remaining ASKs without prompting, with rule guidance", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "deny");
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const result = await harness.callToolDecisivelyWithoutPrompt({
@@ -84,10 +88,16 @@ describe("session posture", () => {
     ).toBe(true);
   });
 
+  // D14: honored from PI_GUARD_POSTURE only for a top-level, user-started
+  // session (this case keeps its expectation); a guard-exec descendant's env
+  // allow is ignored.
   it("allow approves remaining ASKs without prompting", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "allow");
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     await harness.callToolWithoutPrompt({
@@ -102,7 +112,10 @@ describe("session posture", () => {
     // so an allow posture never sees an ASK to approve.
     useConfig({ transforms: ["transform:deny-asks"] });
     vi.stubEnv(postureEnvironmentVariable, "allow");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     for (const request of [
@@ -119,7 +132,10 @@ describe("session posture", () => {
     // survives composition; unmatched requests stay denied by deny-asks.
     useConfig({ transforms: ["transform:deny-asks"], ownAskRule: true });
     vi.stubEnv(postureEnvironmentVariable, "allow");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await harness.callToolWithoutPrompt({
@@ -131,12 +147,16 @@ describe("session posture", () => {
     ).toBe(true);
   });
 
+  // D14: the allow case holds only for a top-level, user-started session.
   it.each(["deny", "allow"] as const)(
     "%s resolves path-tool and custom-tool ASKs without prompting",
     async (posture) => {
       useConfig();
       vi.stubEnv(postureEnvironmentVariable, posture);
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       for (const request of [askedRead, askedDeploy]) {
         const result = await harness.callToolDecisivelyWithoutPrompt(request);
@@ -148,7 +168,10 @@ describe("session posture", () => {
   it("keeps composed path and custom denies under an allow posture", async () => {
     useConfig({ transforms: ["transform:deny-asks"] });
     vi.stubEnv(postureEnvironmentVariable, "allow");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     for (const request of [askedRead, askedDeploy])
       expect(
@@ -158,7 +181,10 @@ describe("session posture", () => {
 
   it("invalidates an open prompt's answer when the posture changes", async () => {
     useConfig();
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool({
       toolName: "bash",
@@ -174,7 +200,10 @@ describe("session posture", () => {
 
   it("invalidates an open prompt's answer when a posture is set and cleared", async () => {
     useConfig();
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool({
       toolName: "bash",
@@ -193,7 +222,10 @@ describe("session posture", () => {
   it("fails closed on an invalid launch posture", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "sometimes");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     const result = await harness.callToolDecisivelyWithoutPrompt(webfetch);
@@ -210,10 +242,16 @@ describe("session posture", () => {
     );
   });
 
-  it("/posture switches the session and is inherited through the environment", async () => {
+  // D14: `/posture allow` needs Touch ID in the trusted UI (deny/off stay
+  // immediate), and children get at most the parent's posture through
+  // guard-exec ancestry, never through the environment.
+  it("D14: /posture switches the session and is inherited through the environment", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await harness.runCommand({ name: "posture", args: "deny" });
@@ -238,7 +276,10 @@ describe("session posture", () => {
   it("/permissions explain reports the posture's resolution", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "deny");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await harness.runCommand({

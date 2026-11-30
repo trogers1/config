@@ -1,5 +1,5 @@
-import os from "node:os";
 import path from "node:path";
+import { expandHome, HomeDirectoryError } from "../canonicalPath";
 import type {
   ProfilePolicy,
   Rule,
@@ -15,6 +15,24 @@ export type SandboxTranslationResult =
 type CompiledPath = { roots: string[] };
 
 /**
+ * `pattern` with `~` expanded, or why it cannot be: a home that is not
+ * absolute leaves the restriction uncovered, so the sandbox is unavailable
+ * rather than enforcing it at the wrong root.
+ */
+function expandedSandboxPattern({
+  pattern,
+}: {
+  readonly pattern: string;
+}): string | { reason: string } {
+  try {
+    return expandHome({ value: pattern });
+  } catch (error) {
+    if (error instanceof HomeDirectoryError) return { reason: error.message };
+    throw error;
+  }
+}
+
+/**
  * Compile paths for SRT's platform backends. A literal `/**` is the runtime's
  * subpath shorthand. When a globbed prefix has that suffix, preserve its
  * descendant match explicitly: SRT otherwise strips the suffix while
@@ -25,12 +43,8 @@ function compilePath(
   startupCwd: string,
 ): CompiledPath | { reason: string } {
   if (!pattern.trim()) return { reason: "empty path pattern" };
-  const expanded =
-    pattern === "~"
-      ? os.homedir()
-      : pattern.startsWith("~/")
-        ? path.join(os.homedir(), pattern.slice(2))
-        : pattern;
+  const expanded = expandedSandboxPattern({ pattern });
+  if (typeof expanded !== "string") return expanded;
 
   // SRT's Linux implementation silently drops globbed write restrictions.
   // A glob deny cannot safely be approximated by its static prefix: it would

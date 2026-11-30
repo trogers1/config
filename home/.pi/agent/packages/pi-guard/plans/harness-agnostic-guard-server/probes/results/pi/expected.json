@@ -1,0 +1,205 @@
+{
+  "$comment": "Host-contract baseline for the Pi adapter, observed 2026-11-06 (see README.md). 'relied' entries must hold for the adapter to work; 'residual' entries are known gaps the adapter or launcher must cover. Case IDs are exact names from results.txt. The Pi adapter's host-contract suite (Phase 4) asserts these per Pi version.",
+  "harness": "pi",
+  "versions": {
+    "pi": "1.3.0",
+    "node": "24.15.0"
+  },
+  "runner": "probes/pi/10-50 scripts with extensions/scripted-provider.mjs",
+  "contract": [
+    {
+      "id": "later-handler-mutation-wins",
+      "kind": "residual",
+      "claim": "A later tool_call handler can mutate event.input after Guard allows; Pi executes the mutated args",
+      "expected": "mutation-executes",
+      "cases": [
+        "M1-A-then-B-allowed-x",
+        "O1-late-registration",
+        "O2-reregister-each-turn",
+        "O4-settings-ext-B-cli-A",
+        "O5-project-ext-B-approved-cli-A"
+      ]
+    },
+    {
+      "id": "first-block-stops-dispatch",
+      "kind": "relied",
+      "claim": "Dispatch stops at the first block; a later handler cannot unblock; a later Guard handler sees the mutated input",
+      "expected": "blocked",
+      "cases": [
+        "M2-A-then-B-blocked-y-unblock",
+        "M3-B-then-A",
+        "O3-settings-ext-A-cli-B"
+      ]
+    },
+    {
+      "id": "execute-wrapper-binds",
+      "kind": "relied",
+      "claim": "A re-registered tool's execute() sees the final args and can refuse a mutated call",
+      "expected": "blocked",
+      "cases": [
+        "W1-A-wraps-write-B-mutates",
+        "W2-A-wraps-B-wraps-later",
+        "W3-B-wraps-A-wraps-later"
+      ]
+    },
+    {
+      "id": "first-registration-owns-tool",
+      "kind": "relied",
+      "claim": "The earliest-loaded extension's registration of a tool name wins silently, whether it registers in its factory or in session_start; getAllTools() reports the owning file",
+      "expected": "first-loaded-wins-and-attributed",
+      "cases": [
+        "W2-A-wraps-B-wraps-later",
+        "W4-B-owns-write-first-no-mutation",
+        "W4-write-owner",
+        "W5-A-factory-first-B-session-later",
+        "W5-write-owner",
+        "W6-B-session-first-A-factory-later",
+        "W6-write-owner",
+        "W7-A-session-first-B-factory-later",
+        "W7-write-owner"
+      ]
+    },
+    {
+      "id": "load-order",
+      "kind": "relied",
+      "claim": "Extension factory order is -e paths, then trusted project extensions, then settings extensions, then agent-dir extensions (raw/L-approve/events.jsonl)",
+      "expected": "cli-project-settings-agentdir",
+      "cases": [
+        "L.approve",
+        "L.trust-veto+--approve",
+        "O3-settings-ext-A-cli-B",
+        "O4-settings-ext-B-cli-A",
+        "O5-project-ext-B-approved-cli-A"
+      ]
+    },
+    {
+      "id": "project-extension-precedes-settings-guard",
+      "kind": "residual",
+      "claim": "A trusted project extension loads before a settings-loaded Guard and so can own a governed tool (inferred from the L.approve factory order plus W5-W7 ownership-by-load-order; a project extension registering a governed tool against a settings-loaded Guard was not run directly); -ne -e <guard> loads only the -e extension",
+      "expected": "project-before-settings",
+      "cases": ["L.approve", "L.no-extensions+approve"]
+    },
+    {
+      "id": "rpc-custom-undefined",
+      "kind": "relied",
+      "claim": "Under RPC hasUI is true but ctx.ui.custom() returns undefined, so a pi-guard ASK resolves as No; select/confirm/input go to the client, and no host expiry was observed (>=5 s for select/confirm/input, >=20 s for the steering editor)",
+      "expected": "custom-undefined",
+      "cases": [
+        "R.ui-probe.rpc.cancel",
+        "R.ui-probe.rpc.first",
+        "R.ui-probe.rpc.ignore",
+        "G.guard-ask.rpc.first",
+        "G.guard-ask.rpc.cancel",
+        "G.guard-ask.rpc.ignore"
+      ]
+    },
+    {
+      "id": "no-ui-denies",
+      "kind": "relied",
+      "claim": "In print and json modes hasUI is false and pi-guard denies an ASK",
+      "expected": "blocked",
+      "cases": ["R.ui-probe.print", "R.ui-probe.json", "G.guard-ask.print"]
+    },
+    {
+      "id": "load-failures-abort",
+      "kind": "relied",
+      "claim": "A missing -e path, parse error, import throw, factory throw, or missing dependency aborts startup with exit 1 in every mode; a settings or package extension with a factory throw or parse error, a package without a pi manifest, and a trusted project extension with a factory throw do the same (other failure kinds in those places untested)",
+      "expected": "exit1-no-session",
+      "cases": [
+        "F.missing.print",
+        "F.missing.json",
+        "F.missing.rpc",
+        "F.missing.tui",
+        "F.syntax-error.print",
+        "F.syntax-error.json",
+        "F.syntax-error.rpc",
+        "F.syntax-error.tui",
+        "F.import-throws.print",
+        "F.import-throws.json",
+        "F.import-throws.rpc",
+        "F.import-throws.tui",
+        "F.factory-throws.print",
+        "F.factory-throws.json",
+        "F.factory-throws.rpc",
+        "F.factory-throws.tui",
+        "F.missing-dependency.print",
+        "F.missing-dependency.json",
+        "F.missing-dependency.rpc",
+        "F.missing-dependency.tui",
+        "F.settings-ext.factory-throws.print",
+        "F.settings-pkg.factory-throws.print",
+        "F.settings-ext.syntax-error.print",
+        "F.settings-pkg.syntax-error.print",
+        "F.settings-pkg.no-extensions-in-package.print",
+        "F.project-ext.factory-throws.approved.print",
+        "F.settings-pkg.factory-throws.tui"
+      ]
+    },
+    {
+      "id": "load-failure-control",
+      "kind": "relied",
+      "claim": "Control: with no broken extension the TUI session runs the tool",
+      "expected": "runs",
+      "cases": ["F.control.tui"]
+    },
+    {
+      "id": "missing-settings-path-skipped",
+      "kind": "residual",
+      "claim": "A settings extensions or packages entry whose path does not exist is skipped silently and the session runs unguarded",
+      "expected": "runs-unguarded",
+      "cases": [
+        "F.settings-ext.missing-path.print",
+        "F.settings-pkg.missing-path.print"
+      ]
+    },
+    {
+      "id": "posture-in-env",
+      "kind": "residual",
+      "claim": "Posture lives in process.env: it survives TUI /reload and /new, is inherited by Bash children, is lost on --continue in a new process, and env or /posture allow auto-approves under RPC. RPC /reload is a prompt, not a reload (P.rpc-/reload-is-a-prompt is not reload evidence)",
+      "expected": "env-carried",
+      "cases": [
+        "P.env-allow.rpc",
+        "P.env-deny.rpc",
+        "P./posture-allow.rpc",
+        "P./posture-allow+resume",
+        "P./posture-allow.child-env",
+        "T.control-no-posture",
+        "T.posture-allow",
+        "T.posture-allow+reload",
+        "T.posture-allow+new",
+        "T.env-allow+posture-off+reload"
+      ]
+    },
+    {
+      "id": "launch-load-controls",
+      "kind": "relied",
+      "claim": "-ne keeps only explicit -e extensions; --no-approve refuses project code; a project_trust handler refuses project code without --approve; a relocated PI_CODING_AGENT_DIR drops user extensions; --no-mcp and -ne stop MCP server processes; an extension registering /mcp replaces built-in MCP",
+      "expected": "not-loaded",
+      "cases": [
+        "L.default",
+        "L.no-approve",
+        "L.no-extensions",
+        "L.no-extensions+approve",
+        "L.trust-veto+defaultProjectTrust=always",
+        "L.PI_CODING_AGENT_DIR-override",
+        "M.no-mcp",
+        "M.no-extensions",
+        "M.extension-registers-/mcp"
+      ]
+    },
+    {
+      "id": "mcp-load-gaps",
+      "kind": "residual",
+      "claim": "By default a user mcp.json server starts at session start; unregisterMcpServer from an extension does not stop it",
+      "expected": "started",
+      "cases": ["M.default", "M.extension-unregister"]
+    },
+    {
+      "id": "approve-bypasses-trust-handler",
+      "kind": "residual",
+      "claim": "--approve loads project extensions without calling project_trust handlers",
+      "expected": "loaded",
+      "cases": ["L.trust-veto+--approve"]
+    }
+  ]
+}

@@ -15,10 +15,12 @@ import {
   decideProtectedBashPathReferences,
   displayPath,
   evaluatePathByPattern,
+  loadPathPolicies,
+  loadStartupDirectory,
   matchesGlobPattern,
   protectedPathGuidance,
-  rankPathRules,
-  resolveRequestedPath,
+  rankedPathRuleSpecificity,
+  resolveToolPath,
   type BashPathReferenceTrace,
 } from "../modules/shell/pathPolicy";
 import {
@@ -90,12 +92,12 @@ import {
   type Rule,
   type ToolPolicy,
   type WritePathContext,
+  decisionStrictness,
 } from "../modules/policyHelpers";
 import {
   chooseMostSpecific,
   commandPatternSpecificity,
   customToolMatchSpecificity,
-  pathPatternSpecificity,
   rankMatchingRules,
   type RankedItem,
   type Specificity,
@@ -324,6 +326,39 @@ function isSandboxOverride(value: string): value is SandboxOverride {
 
 /** Marks every block reason pi-guard returns. */
 export const PERMISSION_BLOCK_PREFIX = "[⛔️ by pi-guard] " as const;
+
+/** The lines of Guard's system-prompt section. */
+export const guardPromptLines = {
+  activeProfile: ({ profile }: { readonly profile: string }) =>
+    `# Active profile: ${profile}`,
+  sandboxDisabled: "Bash sandboxing is disabled for this session.",
+  sandboxActive: ({
+    backend,
+    network,
+  }: {
+    readonly backend: string;
+    readonly network: string;
+  }) =>
+    `Bash commands run in a kernel sandbox (${backend}). Network is ${network}.`,
+  sandboxUnavailableFallback:
+    "Bash sandboxing is unavailable; this profile explicitly permits a visible unsandboxed fallback.",
+  sandboxUnavailableBlocked:
+    "Bash sandboxing is unavailable, so Bash commands are blocked.",
+} as const;
+
+/** Reasons Guard gives the agent for a policy denial. */
+export const denialReasons = {
+  pathPolicy: ({
+    toolName,
+    displayedPath,
+  }: {
+    readonly toolName: string;
+    readonly displayedPath: string;
+  }) => `${toolName} denied by policy for path: ${displayedPath}`,
+  explicitCommandRule: "Command denied by explicit rule.",
+  customToolPolicy: ({ toolName }: { readonly toolName: string }) =>
+    `${toolName} denied by custom tool policy.`,
+} as const;
 /** Titles shown for Bash approval prompts. */
 export const explicitBashPermissionTitle = "Bash permission request" as const;
 export const parseErrorBashPermissionTitle =
@@ -411,6 +446,9 @@ type GuardExtensionAPI = Omit<
   getAllTools(): Array<{ name: string; description?: string }>;
 };
 
+/** Introduces the path a request reaches through links, in ASK prompts. */
+export const reachedPathHeading = "Through links, it reaches:";
+
 export default function (pi: GuardExtensionAPI) {
   pi.registerFlag(startupProfileFlag.name, startupProfileFlag.options);
   const profileConfigPath =
@@ -419,7 +457,37 @@ export default function (pi: GuardExtensionAPI) {
   let rawProfileConfig: RawProfileConfig | undefined;
   let profileConfigRevision: string | undefined;
   let directoryGlobDeclarations: readonly DirectoryGlobDeclaration[] = [];
-  let policyConfig: PolicyConfig = genericPolicyConfig;
+  /**
+   * Every policy takes effect through this, so its rule paths are resolved
+   * through links before any request it governs (see loadPathPolicies).
+   * Re-adopting the configuration already in effect (an unchanged file on
+   * refresh) keeps its load-time resolutions; only a new configuration,
+   * such as an edited file or a saved rule, resolves them again.
+   */
+  let adoptedPolicyConfig: PolicyConfig | undefined;
+  const subagentPermissibleRules = parseSubagentPermissibleRules({
+    value: process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS,
+  });
+  function adoptPolicyConfig({
+    config,
+  }: {
+    readonly config: PolicyConfig;
+  }): PolicyConfig {
+    if (config === adoptedPolicyConfig) return config;
+    loadPathPolicies({
+      policies: Object.values(config.profiles).map(({ policy }) => policy),
+      scopeRules: subagentPermissibleRules ?? [],
+      startupCwd: path.resolve(process.cwd()),
+    });
+    // Adopted only once loaded, so a load that throws is retried (and
+    // throws again) on every later refresh instead of being skipped.
+    adoptedPolicyConfig = config;
+    return config;
+  }
+
+  let policyConfig: PolicyConfig = adoptPolicyConfig({
+    config: genericPolicyConfig,
+  });
   let profileConfigErrorReason: string | undefined;
   const profileStore: ProfileStore = createProfileStore({
     fallback: genericPolicyConfig,
@@ -435,7 +503,7 @@ export default function (pi: GuardExtensionAPI) {
     if (!snapshot) return;
     // Policy, raw declarations, revision, and directory metadata are adopted
     // together from the store's single complete file snapshot.
-    policyConfig = snapshot.config;
+    policyConfig = adoptPolicyConfig({ config: snapshot.config });
     rawProfileConfig = snapshot.raw;
     profileConfigRevision = snapshot.sourceRevision;
     directoryGlobDeclarations = snapshot.directoryGlobDeclarations;
@@ -681,9 +749,7 @@ export default function (pi: GuardExtensionAPI) {
         }
       : undefined;
   let humanWorkerProfile: ProfileName | undefined;
-  const subagentPermissibleRules = parseSubagentPermissibleRules({
-    value: process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS,
-  });
+
   // Establish the immutable subagent launch profile before lifecycle callbacks run.
   // This keeps startup fail-closed even if Pi can begin processing an initial
   // prompt before the asynchronous session_start listener has completed.
@@ -1034,19 +1100,21 @@ The permissions gate remains loaded and will fail closed until the profile is co
     };
     readonly notify?: boolean;
   }): void {
-    // Publish fail-closed state before any best-effort cleanup can await or
-    // reject. No guarded caller may observe a newly adopted policy paired with
-    // a lifecycle whose disposal/initialization did not complete.
-    policyConfig = genericPolicyConfig;
+    // Publish fail-closed state before adopting the generic policy or any
+    // best-effort cleanup can await or reject: adopting loads its path rules,
+    // which throws for a home `~` cannot expand under. No guarded caller may
+    // observe a newly adopted policy paired with a lifecycle whose
+    // disposal/initialization did not complete.
+    profileConfigErrorReason = reason;
+    pendingSandboxTransition = pendingTransition;
+    ctx.ui.setStatus("sandbox", "sandbox: blocked (invalid permissions)");
+    ctx.ui.setStatus("permissions", "invalid-permissions");
+    policyConfig = adoptPolicyConfig({ config: genericPolicyConfig });
     rawProfileConfig = undefined;
     profileConfigRevision = undefined;
     directoryGlobDeclarations = [];
     activeProfile = genericPolicyConfig.defaultProfile;
     delete process.env[activeProfileEnvKey];
-    profileConfigErrorReason = reason;
-    pendingSandboxTransition = pendingTransition;
-    ctx.ui.setStatus("sandbox", "sandbox: blocked (invalid permissions)");
-    ctx.ui.setStatus("permissions", "invalid-permissions");
     if (notify && ctx.hasUI) ctx.ui.notify(reason, "error");
   }
 
@@ -1222,7 +1290,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
 
     // Commit all configuration-derived state from the same snapshot before
     // publishing the selected profile to child-process environment.
-    policyConfig = snapshot.config;
+    policyConfig = adoptPolicyConfig({ config: snapshot.config });
     rawProfileConfig = snapshot.raw;
     profileConfigRevision = snapshot.sourceRevision;
     directoryGlobDeclarations = snapshot.directoryGlobDeclarations;
@@ -1330,6 +1398,9 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }
 
   pi.on("session_start", async (event, ctx) => {
+    // The session's working directory roots the Bash gate's relative rules;
+    // resolve it before any request, as the policy's own paths were.
+    loadStartupDirectory({ startupCwd: ctx.cwd ?? startupCwd });
     // The CLI may publish parsed flag values only after extension factories
     // finish. Read again at its awaited, pre-prompt lifecycle boundary.
     if (event.reason === "startup") initializeStartupProfile({});
@@ -1400,6 +1471,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
     "ruleset:deps-mutations-allow": "Allow dependency mutations.",
     "ruleset:shell-guards": "Guard destructive shell operations.",
     "ruleset:path-guards": "Default read, write, and protected-path policy.",
+    "ruleset:harness-config-ask":
+      "Ask before writes to workspace harness configuration.",
     "ruleset:read-only-shell": "Read-only shell commands.",
     "ruleset:read-only-path": "Read-only filesystem paths.",
     "ruleset:git-commit": "Permit Git commits.",
@@ -2642,13 +2715,29 @@ The permissions gate remains loaded and will fail closed until the profile is co
         return;
       }
 
-      const evaluatedInput =
+      const injected =
         tool === "bash"
-          ? injectRipgrepProtectedPathGlobs(
-              input,
-              policy.protectedPathRules ?? [],
-            )
-          : input;
+          ? injectRipgrepProtectedPathGlobs({
+              command: input,
+              cwd,
+              // The Bash gate anchors relative rules at the session cwd.
+              startupCwd: cwd,
+              protectedPathRules: policy.protectedPathRules ?? [],
+            })
+          : { command: input };
+      if ("reason" in injected) {
+        ctx.ui.notify(
+          formatSearchExclusionDenial({
+            profile: activeProfile,
+            tool,
+            input,
+            reason: injected.reason,
+          }),
+          "info",
+        );
+        return;
+      }
+      const evaluatedInput = injected.command;
       const explanation = explainPermission({
         policy,
         profileName: activeProfile,
@@ -2736,20 +2825,25 @@ The permissions gate remains loaded and will fail closed until the profile is co
   pi.on("before_agent_start", async (event, ctx) => {
     if (!(await refreshOrPreserveConfiguration({ ctx }))) return undefined;
     const policy = activePolicy(activeProfile);
-    const promptSections = [`# Active profile: ${activeProfile}`];
+    const promptSections = [
+      guardPromptLines.activeProfile({ profile: activeProfile }),
+    ];
     const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
 
     if (resolution.kind === "none") {
-      promptSections.push("Bash sandboxing is disabled for this session.");
+      promptSections.push(guardPromptLines.sandboxDisabled);
     } else if (resolution.kind === "active") {
       promptSections.push(
-        `Bash commands run in a kernel sandbox (${resolution.prepared.backend}). Network is ${resolution.spec.network}.`,
+        guardPromptLines.sandboxActive({
+          backend: resolution.prepared.backend,
+          network: resolution.spec.network,
+        }),
       );
     } else if (resolution.kind === "unavailable") {
       promptSections.push(
         resolution.onUnavailable === "warn"
-          ? "Bash sandboxing is unavailable; this profile explicitly permits a visible unsandboxed fallback."
-          : "Bash sandboxing is unavailable, so Bash commands are blocked.",
+          ? guardPromptLines.sandboxUnavailableFallback
+          : guardPromptLines.sandboxUnavailableBlocked,
       );
     }
 
@@ -2888,10 +2982,16 @@ The permissions gate remains loaded and will fail closed until the profile is co
           );
           if (scopeDecision) return scopeDecision;
 
-          event.input.command = injectRipgrepProtectedPathGlobs(
+          const injected = injectRipgrepProtectedPathGlobs({
             command,
-            policy.protectedPathRules ?? [],
-          );
+            cwd: effectiveCwd,
+            // The Bash gate anchors relative rules at the session cwd.
+            startupCwd: effectiveCwd,
+            protectedPathRules: policy.protectedPathRules ?? [],
+          });
+          if ("reason" in injected)
+            return { block: true, reason: injected.reason };
+          event.input.command = injected.command;
           const sandboxResolution = await resolveActiveSandbox(effectiveCwd);
 
           if (sandboxResolution.kind === "active" && !isBashToolOwned()) {
@@ -2951,10 +3051,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
         }
 
         if (isToolCallEventType("grep", event)) {
-          const reason = injectGrepProtectedPathGlob(
-            event.input,
-            policy.protectedPathRules ?? [],
-          );
+          const reason = injectGrepProtectedPathGlob({
+            input: event.input,
+            cwd: ctx.cwd ?? startupCwd,
+            // Pi spawns the tool's ripgrep in its own working directory.
+            searchCwd: process.cwd(),
+            startupCwd,
+            protectedPathRules: policy.protectedPathRules ?? [],
+          });
           if (reason) return { block: true, reason };
         }
 
@@ -3005,10 +3109,10 @@ The permissions gate remains loaded and will fail closed until the profile is co
         if (!rules) return undefined;
 
         const requestedPath = toolPath(event.toolName, event.input);
-        const absolutePath = resolveRequestedPath(
+        const absolutePath = resolveToolPath({
           requestedPath,
-          ctx.cwd ?? startupCwd,
-        );
+          cwd: ctx.cwd ?? startupCwd,
+        });
         if (
           (event.toolName === "edit" || event.toolName === "write") &&
           subagentPermissibleRules
@@ -3045,7 +3149,10 @@ The permissions gate remains loaded and will fail closed until the profile is co
           return {
             block: true,
             reason: appendPolicySteering({
-              reason: `${event.toolName} denied by policy for path: ${displayPath(absolutePath, startupCwd)}`,
+              reason: denialReasons.pathPolicy({
+                toolName: event.toolName,
+                displayedPath: displayPath(absolutePath, startupCwd),
+              }),
               rules: [policyDecision.rule],
             }),
           };
@@ -3057,12 +3164,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
           const pathRule = (rememberedPathRule ??= rememberRule({
             draft: {
               kind: isReadToolName(event.toolName) ? "read" : "write",
-              pattern: displayPath(absolutePath, startupCwd),
+              pattern: displayPath(policyDecision.decidedPath, startupCwd),
               contexts: [event.toolName],
               pathMatch: pathRuleMatchMode({
                 rule: policyDecision.trace?.pathMatches[0]?.item,
               }),
-              requestedValue: absolutePath,
+              requestedValue: policyDecision.decidedPath,
               source: `${event.toolName} tool`,
               matchedRule: policyDecision.trace?.pathMatches[0]
                 ? `${policyDecision.trace.pathMatches[0].item.pattern} → ${policyDecision.trace.pathMatches[0].item.decision}`
@@ -3086,7 +3193,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             posture: currentPosture,
             kind: isReadToolName(event.toolName) ? "read" : "write",
             title: `${isReadToolName(event.toolName) ? "Read" : "Write"} path permission request`,
-            message: `${event.toolName} wants to access:\n${absolutePath}\n\nMatched policy path:\n${matchPath}`,
+            message: `${event.toolName} wants to access:\n${absolutePath}${policyDecision.reachedPath === absolutePath ? "" : `\n\n${reachedPathHeading}\n${policyDecision.reachedPath}`}\n\nMatched policy path:\n${matchPath}`,
             remember: pathRule,
             refreshAfterUiAwait: refreshPathPrompt,
           });
@@ -3225,7 +3332,7 @@ function explainSubagentScope(
     if (!decision || decision.decision === "allow") return undefined;
     matchedRule = decision.rule;
   } else if (tool === "edit" || tool === "write") {
-    const absolutePath = resolveRequestedPath(input, cwd);
+    const absolutePath = resolveToolPath({ requestedPath: input, cwd });
     const decision = evaluatePathByPattern(
       absolutePath,
       startupCwd,
@@ -3244,7 +3351,7 @@ function explainSubagentScope(
     ? {
         pattern: matchedRule.pattern,
         decision: matchedRule.decision,
-        score: pathPatternSpecificity(matchedRule.pattern),
+        score: rankedPathRuleSpecificity({ rule: matchedRule }),
         index: subagentPermissibleRules.indexOf(matchedRule),
       }
     : undefined;
@@ -3436,7 +3543,7 @@ function formatBashAskMessage({
       .filter((trace) => trace.decision === "ask")
       .map(
         (trace) =>
-          `- ${trace.kind} path · context ${trace.context}: ${trace.path}\n  Matched: ${trace.matchPath}`,
+          `- ${trace.kind} path · context ${trace.context}: ${trace.path}${trace.reachedPath === undefined ? "" : `\n  ${reachedPathHeading} ${trace.reachedPath}`}\n  Matched: ${trace.matchPath}`,
       ),
   );
   const segments = evaluation.commandDecisions.map(
@@ -3571,7 +3678,7 @@ function resolveBashEvaluation({
       kind: "deny",
       decidedBy: "command-rule",
       reason: appendPolicySteering({
-        reason: `Command denied by explicit rule.\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands(command, activePolicy)}`,
+        reason: `${denialReasons.explicitCommandRule}\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands(command, activePolicy)}`,
         rules: decisions
           .filter(({ decision }) => decision === "deny")
           .map(({ rule }) => rule),
@@ -3880,30 +3987,47 @@ function explainComposedDecision({
     const context: PathContext = isReadToolName(tool) ? tool : tool;
     const fallback: Decision = "allow";
     const requestedPath = toolPath(tool, { path: input }) ?? input;
-    const absolutePath = resolveRequestedPath(requestedPath, cwd);
-    const ranked = rankPathRules(absolutePath, startupCwd, rules, context);
-    const winner = ranked[0];
-
-    const protectedRanked = rankPathRules(
+    const absolutePath = resolveToolPath({ requestedPath, cwd });
+    // The gate's own evaluation, so the explanation follows links and
+    // reports an unresolvable path exactly as enforcement decides them:
+    // the protected stage alone, then every rule on both paths.
+    const protectedStage = evaluatePathByPattern(
       absolutePath,
       startupCwd,
-      policy.protectedPathRules ?? [],
+      [],
+      "allow",
       context,
+      policy.protectedPathRules ?? [],
     );
+    const decided = evaluatePathByPattern(
+      absolutePath,
+      startupCwd,
+      [...rules],
+      fallback,
+      context,
+      policy.protectedPathRules ?? [],
+    );
+    const ranked = decided.trace?.pathMatches;
+    if (ranked === undefined)
+      throw new Error(`Path evaluation returned no trace for ${absolutePath}`);
+    const winner = ranked[0];
+    const protectedRanked = protectedStage.trace?.protectedMatches;
+    if (protectedRanked === undefined)
+      throw new Error(`Path evaluation returned no trace for ${absolutePath}`);
     const protectedWinner = protectedRanked[0];
-    const protectedOverride = protectedWinner
-      ? protectedOverrideExplanation({ rule: protectedWinner.item })
-      : undefined;
+    const protectedOverride =
+      protectedStage.decision === "deny"
+        ? protectedPathLayerDecision(protectedStage).protectedOverride
+        : protectedWinner
+          ? protectedOverrideExplanation({ rule: protectedWinner.item })
+          : undefined;
 
     return {
       tool,
       input,
       profile: profileName,
       compositionChain,
-      decision:
-        protectedOverride?.decision === "deny"
-          ? "deny"
-          : (winner?.item.decision ?? fallback),
+      decision: decided.decision,
       winner: winner ? ruleExplanation(winner) : undefined,
       matches: ranked.map(ruleExplanation),
       protectedOverride,
@@ -4025,7 +4149,7 @@ function explainBashPermission({
 
   const mostRestrictiveCommand = segmentExplanations.reduce(
     (most, current) =>
-      restrictiveness(current.decision) > restrictiveness(most.decision)
+      decisionStrictness[current.decision] > decisionStrictness[most.decision]
         ? current
         : most,
     segmentExplanations[0],
@@ -4093,12 +4217,6 @@ function explainBashPermission({
     notes,
     fallback,
   };
-}
-
-function restrictiveness(decision: Decision): number {
-  if (decision === "deny") return 2;
-  if (decision === "ask") return 1;
-  return 0;
 }
 
 function resolveCompositionChain(
@@ -4210,15 +4328,55 @@ function protectedPathLayerDecision(decision: {
   };
 }
 
+/** The lines every explanation opens with. */
+function explanationHeader({
+  profile,
+  compositionChain,
+  tool,
+  input,
+  decision,
+}: Pick<
+  PermissionExplanation,
+  "profile" | "compositionChain" | "tool" | "input" | "decision"
+>): string[] {
+  return [
+    `Profile: ${profile}`,
+    ...(compositionChain.length > 0
+      ? [`Composition: ${compositionChain.join(" → ")}`]
+      : []),
+    `Tool: ${tool}`,
+    `Input: ${input}`,
+    `Decision: ${decision}`,
+  ];
+}
+
+/** An explanation for a search the gate denies before evaluating it. */
+export function formatSearchExclusionDenial({
+  profile,
+  tool,
+  input,
+  reason,
+}: {
+  readonly profile: string;
+  readonly tool: string;
+  readonly input: string;
+  readonly reason: string;
+}): string {
+  return [
+    ...explanationHeader({
+      profile,
+      compositionChain: [],
+      tool,
+      input,
+      decision: "deny",
+    }),
+    "",
+    reason,
+  ].join("\n");
+}
+
 export function formatExplanation(explanation: PermissionExplanation): string {
-  const lines: string[] = [];
-  lines.push(`Profile: ${explanation.profile}`);
-  if (explanation.compositionChain.length > 0) {
-    lines.push(`Composition: ${explanation.compositionChain.join(" → ")}`);
-  }
-  lines.push(`Tool: ${explanation.tool}`);
-  lines.push(`Input: ${explanation.input}`);
-  lines.push(`Decision: ${explanation.decision}`);
+  const lines = explanationHeader(explanation);
 
   if (explanation.protectedOverride) {
     const label =
@@ -4346,7 +4504,7 @@ async function gateCustomTool({
     return {
       block: true,
       reason: appendPolicySteering({
-        reason: `${toolName} denied by custom tool policy.`,
+        reason: denialReasons.customToolPolicy({ toolName }),
         rules: [matchedRule],
       }),
     };
@@ -4655,7 +4813,7 @@ async function confirmOrBlock({
 /** Selects the prompt's heading and remember wording; never inferred from text. */
 type PermissionRequestKind = "bash" | "read" | "write" | "custom";
 
-const permissionRequestHeadings = {
+export const permissionRequestHeadings = {
   bash: "⚙️ Bash command permission request",
   read: "📖 Read path permission request",
   write: "✏️ Write path permission request",

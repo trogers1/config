@@ -226,3 +226,48 @@ export function defaultWritePaths(
     ...extra,
   ];
 }
+
+/**
+ * Workspace harness configuration. It can disable hooks or start MCP servers
+ * at the next launch. Decided 2026-11-11 (Taylor, P2): profile-dependent;
+ * the built-in default profiles ask before an agent writes it
+ * (`ruleset:harness-config-ask`), and other profiles decide for themselves.
+ */
+export const workspaceHarnessConfigFiles = [
+  ".claude/settings.json",
+  ".claude/settings.local.json",
+  ".mcp.json",
+  ".codex/config.toml",
+] as const;
+
+const workspaceHarnessConfigGuidance =
+  "Workspace harness configuration can disable hooks or start MCP servers at the next launch, so the user confirms each change.";
+
+/**
+ * Asks for each harness file, under any directory and under each absolute
+ * subtree the default write paths allow (`/private/tmp/**` would otherwise
+ * outrank the any-directory `.mcp.json` ask by specificity).
+ *
+ * Best-effort, like every ordinary rule: these match the spelling only, so
+ * an absolute workspace allow in an extending profile, a link to the file
+ * or its directory, a case variant, and operations on `.claude` or a parent
+ * directory as a whole are not asked. The kernel sandbox is the boundary.
+ * See plans/harness-config-ask-floor.md for the considered fix.
+ */
+export function workspaceHarnessConfigAskRules(): WritePathRule[] {
+  const allowedSubtrees = defaultWritePaths()
+    .filter(
+      (rule) =>
+        rule.decision === "allow" &&
+        rule.pattern.startsWith("/") &&
+        rule.pattern.endsWith("/**"),
+    )
+    .map((rule) => rule.pattern);
+  return workspaceHarnessConfigFiles.flatMap((file) =>
+    ["**", ...allowedSubtrees].map((prefix) => ({
+      pattern: `${prefix}/${file}`,
+      decision: "ask" as const,
+      guidance: workspaceHarnessConfigGuidance,
+    })),
+  );
+}

@@ -1,0 +1,6 @@
+/bin/sh -lc decide.py: 86.6 ms/call over 50
+/bin/sh -lc /usr/bin/true: 22.8 ms/call over 50
+/bin/zsh -lc decide.py: 79.9 ms/call over 50
+/bin/zsh -lc /usr/bin/true: 17.1 ms/call over 50
+hook runs=20 HookCompleted durationMs n=20 median=65.5 p95=89.7 max=90
+all: [64, 64, 64, 64, 64, 64, 65, 65, 65, 65, 66, 66, 66, 68, 69, 69, 70, 78, 84, 90]

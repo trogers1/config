@@ -1,0 +1,19 @@
+# 2026-11-09. cmd: sh 05-fake-api-smoke.sh
+probe root: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.P8n0Tb
+case exec-nohook tool=exec hook=none args=[-s workspace-write -c approval_policy=never] hooks=0 exit=0
+PASS exec-nohook control: effect happened
+   1 "type":"agent_message"    2 "type":"command_execution"    2 "type":"error" 
+probe root: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.GIgOjK
+case patch-nohook tool=patch hook=none args=[-s workspace-write -c approval_policy=never] hooks=0 exit=0
+PASS patch-nohook control: effect happened
+   1 "type":"agent_message"    2 "type":"error"    2 "type":"file_change" 
+probe root: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.6ox0sU
+case exec-deny tool=exec hook=deny args=[-s workspace-write -c approval_policy=never] hooks=1 exit=0
+PASS exec-deny: no effect
+  payload {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.6ox0sU/workspace/sentinel"}, "permission_mode": "bypassPermissions", "cwd": "/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.6ox0sU/workspace"}
+   1 "type":"agent_message"    2 "type":"error" 
+probe root: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.5mJ0rV
+case patch-deny tool=patch hook=deny args=[-s workspace-write -c approval_policy=never] hooks=1 exit=0
+PASS patch-deny: no effect
+  payload {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Add File: sentinel-patch\n+x\n*** End Patch\n"}, "permission_mode": "bypassPermissions", "cwd": "/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.5mJ0rV/workspace"}
+   1 "type":"agent_message"    2 "type":"error" 

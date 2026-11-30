@@ -611,8 +611,13 @@ describe("rule-set namespace", () => {
 
   it("the TypeScript rule-set registry is the same registry JSONC resolves against", () => {
     expect(ruleSetNames()).toEqual(Object.keys(ruleSetRegistry));
+  });
 
-    for (const name of ruleSetNames()) {
+  // One test per rule set: each JSONC resolution is CPU-heavy, and a single
+  // loop over all of them exceeded the default timeout under a full run.
+  it.each(ruleSetNames())(
+    "JSONC resolution of %s matches its TypeScript definition",
+    (name) => {
       const config = loadProfileConfig({
         fallback: genericPolicyConfig,
         configPath: writeConfig({
@@ -643,6 +648,6 @@ describe("rule-set namespace", () => {
           resolved.writePaths.slice(0, registered.policy.writePaths.length),
         ).toEqual(registered.policy.writePaths);
       }
-    }
-  });
+    },
+  );
 });

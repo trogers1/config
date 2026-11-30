@@ -1,0 +1,15 @@
+# 2026-11-09 rerun after review: exit code, model-request count, and first error per case; plugin add and L6c edit asserted; L3 keeps the fake provider via -c. cmd: sh 50-load-blocking.sh
+OBSERVED L1 user [mcp_servers.probe]: started=1 [exit=0 model-requests=1]
+OBSERVED L2 -c mcp_servers.probe.enabled=false: started=0 [exit=0 model-requests=1]
+OBSERVED L2b -c 'mcp_servers={}': started=1 [exit=0 model-requests=1]
+OBSERVED L3 --ignore-user-config (provider via -c): started=0 [exit=0 model-requests=1]
+OBSERVED L4 untrusted project .codex/config.toml MCP server: started=1 [exit=0 model-requests=1]
+OBSERVED L4 untrusted project .codex/config.toml MCP server + -c mcp_servers.proj.enabled=false: started=1 (cumulative) [exit=0 model-requests=2]
+OBSERVED L4t trusted project .codex/config.toml MCP server: started=1 [exit=0 model-requests=1]
+OBSERVED L4t trusted project .codex/config.toml MCP server + -c mcp_servers.proj.enabled=false: started=1 (cumulative) [exit=0 model-requests=2]
+OBSERVED L5 installed plugin MCP server: started=1; plugin hook runs=1; add: Added plugin `probeplug` from marketplace `probe-mkt`. Installed plugin root: /private/var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.hRyJ56/ [exit=0 model-requests=1]
+         hooks/list: sessionStart source=plugin trust=untrusted plugin=probeplug@probe-mkt
+OBSERVED L6 plugin disabled by -c plugins.<id>.enabled=false: started=1; plugin hook runs=1 [exit=0 model-requests=1]
+OBSERVED L6c plugin enabled = false in config.toml: started=0; plugin hook runs=0 [exit=0 model-requests=1]
+OBSERVED L7 --disable plugins: started=0; plugin hook runs=0 [exit=0 model-requests=1]
+OBSERVED L8 plugin MCP + -c mcp_servers.plugmcp.enabled=false: started=0; plugin hook runs=0; [exit=1 model-requests=0 err="Error loading config.toml: invalid transport"] Error loading config.toml: invalid transport in `mcp_servers.plugmcp` 

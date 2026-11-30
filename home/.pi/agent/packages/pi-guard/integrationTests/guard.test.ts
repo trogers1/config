@@ -3,17 +3,12 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
-import { isFocusable, type Component } from "@earendil-works/pi-tui";
-import permissionsExtension, {
+import {
   decideBash,
   decideCustomTool,
+  denialReasons,
   explicitBashPermissionTitle,
   extractShellCommands,
-  gateBash,
   matchesGlobPattern,
   parseErrorBashPermissionTitle,
   splitShellCommands,
@@ -23,17 +18,101 @@ import { askPermissionChoices } from "../modules/profileUpdate";
 import {
   parseOrThrow,
   profileConfigFileSchema,
+  type BuiltinProfileName,
   type CustomToolRule,
   type ProfilePolicy,
 } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
 import { readCommandDenialReasons } from "../modules/shell/readCommands";
 import { classifyShell } from "../modules/shell/classify";
-import type { PostureReader } from "../modules/posture";
-import { createExtensionHarness as createInteractiveExtensionHarness } from "./support/extensionHarness";
+import {
+  protectedPathDefaultExplanation,
+  protectedSearchGlobs,
+} from "../modules/shell/pathPolicy";
+import { createExtensionHarness } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 
-/** Direct gate calls run without a session posture. */
-const noPosture: PostureReader = () => undefined;
+/**
+ * The profile a Bash gate case runs under: a shipped builtin, or a policy
+ * written verbatim as a standalone user profile (no inheritance, so the
+ * resolved policy is exactly the one given).
+ */
+type GateProfile =
+  { readonly builtin: BuiltinProfileName } | { readonly policy: ProfilePolicy };
+
+/** Write a schema-validated profile config whose default is the gate profile. */
+function writeGateProfileConfig({
+  profile,
+}: {
+  readonly profile: GateProfile;
+}): string {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-gate-"));
+  onTestFinished(() => {
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const config = parseOrThrow({
+    unverifiedData:
+      "builtin" in profile
+        ? { defaultProfile: profile.builtin, profiles: {} }
+        : {
+            defaultProfile: "bash-gate",
+            profiles: {
+              "bash-gate": {
+                description: "Bash gate characterization profile",
+                ...profile.policy,
+                // The gate decision is independent of sandbox execution.
+                sandbox: false,
+              },
+            },
+          },
+    schema: profileConfigFileSchema,
+    message: "Invalid Bash gate profile config",
+  });
+  const configPath = path.join(directory, "profiles.jsonc");
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  // The file schema accepts profiles the loader rejects, and a rejected
+  // config fails every call closed; load it as Guard will.
+  loadProfileConfig({ fallback: policyConfig, configPath });
+  return configPath;
+}
+
+/**
+ * Start the real extension under one profile and return a probe that reports
+ * each Bash call's outcome as the agent experiences it. `ui` is the session:
+ * `none` has no UI (an ASK cannot be shown), `confirm` and `decline` answer
+ * the single permission request the queue-driven UI shows.
+ */
+async function startBashGate({
+  profile,
+  configPath,
+  contextCwd,
+  ui,
+}: {
+  readonly contextCwd?: string;
+  readonly ui: "none" | "confirm" | "decline";
+} & (
+  | { readonly profile: GateProfile; readonly configPath?: never }
+  | { readonly configPath: string; readonly profile?: never }
+)) {
+  vi.stubEnv(
+    "PI_GUARD_PROFILE_CONFIG",
+    configPath ?? writeGateProfileConfig({ profile }),
+  );
+  vi.stubEnv("PI_SUBAGENT_PROFILE", undefined);
+  vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", undefined);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const harness = createExtensionHarness({
+    contextCwd,
+    hasUI: ui !== "none",
+    confirm: ui === "confirm",
+  });
+  await harness.start();
+  expect(harness.errors).toEqual([]);
+  return async (command: string) =>
+    await harness.observeDecision({ toolName: "bash", input: { command } });
+}
 
 const parserPolicy = {
   tools: {
@@ -60,128 +139,6 @@ const parserPolicy = {
     { pattern: "../**", decision: "ask" },
   ],
 } satisfies ProfilePolicy;
-
-function customPermissionPicker(confirm: boolean) {
-  return vi.fn().mockImplementation((factory: unknown) => {
-    let result: unknown = null;
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-    };
-    const component = (
-      factory as (
-        tui: { requestRender: () => void },
-        componentTheme: typeof theme,
-        keybindings: undefined,
-        done: (value: unknown) => void,
-      ) => Component
-    )(
-      { requestRender: () => undefined },
-      theme,
-      undefined,
-      (value) => (result = value),
-    );
-    if (isFocusable(component)) component.focused = true;
-    for (const character of confirm
-      ? askPermissionChoices[1]
-      : askPermissionChoices[0])
-      component.handleInput?.(character);
-    component.handleInput?.("\n");
-    return Promise.resolve(result);
-  });
-}
-
-function context(cwd: string, confirm = true) {
-  return {
-    cwd,
-    hasUI: true,
-    ui: {
-      custom: customPermissionPicker(confirm),
-      editor: vi.fn().mockResolvedValue(undefined),
-      notify: vi.fn(),
-      setStatus: vi.fn(),
-      setWorkingVisible: vi.fn(),
-    },
-    sessionManager: {
-      getEntries: () => [],
-    },
-  } as unknown as ExtensionContext;
-}
-
-function nonInteractiveContext(cwd: string) {
-  return {
-    cwd,
-    hasUI: false,
-    ui: {
-      setStatus: vi.fn(),
-      notify: vi.fn(),
-      confirm: vi.fn(),
-      custom: vi.fn(),
-    },
-    sessionManager: {
-      getEntries: () => [],
-    },
-  } as unknown as ExtensionContext;
-}
-
-function createExtensionHarness() {
-  const handlers = new Map<
-    string,
-    (event: unknown, ctx: ExtensionContext) => unknown
-  >();
-  const commands = new Map<
-    string,
-    { handler?: (args: string, ctx: ExtensionContext) => unknown }
-  >();
-  const registeredTools = [
-    "read",
-    "bash",
-    "edit",
-    "write",
-    "grep",
-    "find",
-    "ls",
-  ];
-  const activeTools = new Set(["read", "bash", "edit", "write"]);
-  let packageBashTool: { name: string; execute?: unknown } | undefined;
-  const api = {
-    on(
-      event: string,
-      handler: (event: unknown, ctx: ExtensionContext) => unknown,
-    ) {
-      handlers.set(event, handler);
-    },
-    registerCommand(
-      name: string,
-      command: { handler?: (args: string, ctx: ExtensionContext) => unknown },
-    ) {
-      commands.set(name, command);
-    },
-    registerShortcut: vi.fn(),
-    registerTool: vi.fn((tool: { name: string; execute?: unknown }) => {
-      if (tool.name === "bash") packageBashTool = tool;
-    }),
-    appendEntry: vi.fn(),
-    registerEntryRenderer: vi.fn(),
-    registerFlag: vi.fn<ExtensionAPI["registerFlag"]>(),
-    getFlag: () => undefined,
-    getActiveTools: () => [...activeTools],
-    getAllTools: () =>
-      registeredTools.map((name) => ({
-        name,
-        ...(name === "bash" && packageBashTool ? packageBashTool : {}),
-      })),
-    setActiveTools(toolNames: string[]) {
-      activeTools.clear();
-      for (const name of toolNames) {
-        if (registeredTools.includes(name)) activeTools.add(name);
-      }
-    },
-  } as unknown as Parameters<typeof permissionsExtension>[0];
-
-  return { api, handlers, commands };
-}
 
 describe("shell policy parser", () => {
   it("uses the final matching rule", () => {
@@ -216,11 +173,11 @@ describe("shell policy parser", () => {
   });
 
   it("enforces AST read-composition denials before normal command approval", async () => {
-    const ctx = nonInteractiveContext(process.cwd());
     const policy = {
       ...parserPolicy,
       tools: { bash: [{ pattern: "*", decision: "allow" }] },
     } satisfies ProfilePolicy;
+    const decide = await startBashGate({ profile: { policy }, ui: "none" });
 
     for (const [command, reason] of [
       [
@@ -233,15 +190,8 @@ describe("shell policy parser", () => {
         readCommandDenialReasons.loop,
       ],
     ] as const) {
-      const result = await gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command,
-        startupCwd: process.cwd(),
-        ctx,
-        activePolicy: policy,
-      });
-      expect(result, command).toMatchObject({ block: true });
+      const { decision, result } = await decide(command);
+      expect(decision, command).toBe("deny");
       expect(result?.reason, command).toContain(reason);
     }
   });
@@ -270,7 +220,7 @@ describe("shell policy parser", () => {
       }),
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createInteractiveExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({ hasUI: false });
     try {
       await harness.start();
       for (const command of [
@@ -322,6 +272,7 @@ describe("shell policy parser", () => {
       ...parserPolicy,
       tools: { bash: [{ pattern: "*", decision: "allow" }] },
     } satisfies ProfilePolicy;
+    const decide = await startBashGate({ profile: { policy }, ui: "none" });
 
     for (const command of [
       "bash --norc -c 'cat README.md'",
@@ -337,16 +288,9 @@ describe("shell policy parser", () => {
       'env -S "$splitCommand"',
       'env --split-string "$splitCommand"',
     ]) {
-      const result = await gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command,
-        startupCwd: process.cwd(),
-        ctx: nonInteractiveContext(process.cwd()),
-        activePolicy: policy,
-      });
+      const { decision, result } = await decide(command);
 
-      expect(result, command).toMatchObject({ block: true });
+      expect(decision, command).toBe("deny");
       expect(result?.reason, command).toContain(
         readCommandDenialReasons.interpreter,
       );
@@ -359,47 +303,46 @@ describe("shell policy parser", () => {
       '-m "Document file behavior"',
       '-m "Ready for integration"',
     ].join(" ");
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command,
-      startupCwd: process.cwd(),
-      ctx: nonInteractiveContext(process.cwd()),
-      activePolicy: policyConfig.profiles["builtin:committer"].policy,
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:committer" },
+      ui: "none",
     });
 
-    expect(result).toBeUndefined();
+    expect(await decide(command)).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 
+  // observeDecision fails on any prompt beyond one permission request, so
+  // an "ask" outcome pins exactly one rendered dialog: the parse-error ASK.
   it("fails closed when unbash reports a parse error", async () => {
-    const ctx = context(process.cwd(), false);
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "git status 'unterminated",
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: parserPolicy,
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      ui: "decline",
     });
+    const { decision, askPrompt, result } = await decide(
+      "git status 'unterminated",
+    );
 
+    expect(decision).toBe("ask");
+    expect(askPrompt).toContain(parseErrorBashPermissionTitle);
     expect(result).toMatchObject({ block: true });
     expect(result?.reason).toContain("could not be classified completely");
-    expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalledOnce();
   });
 
   it("allows a parse-error ASK with exactly one non-authorable prompt", async () => {
-    const ctx = context(process.cwd(), true);
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "python scripts/build.py 'unterminated",
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: parserPolicy,
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      ui: "confirm",
     });
+    const { decision, askPrompt, result } = await decide(
+      "python scripts/build.py 'unterminated",
+    );
 
+    expect(decision).toBe("ask");
+    expect(askPrompt).toContain(parseErrorBashPermissionTitle);
     expect(result).toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -412,8 +355,7 @@ describe("shell policy parser", () => {
       const directory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
       const configPath = path.join(directory, "profiles.jsonc");
       const previousConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
-      let harness:
-        ReturnType<typeof createInteractiveExtensionHarness> | undefined;
+      let harness: ReturnType<typeof createExtensionHarness> | undefined;
       fs.writeFileSync(
         configPath,
         JSON.stringify({
@@ -434,7 +376,7 @@ describe("shell policy parser", () => {
       );
       try {
         process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-        harness = createInteractiveExtensionHarness({ interactiveUi: true });
+        harness = createExtensionHarness({ interactiveUi: true });
         await harness.start();
         const pending = harness.callTool({
           toolName: "bash",
@@ -591,8 +533,7 @@ describe("shell policy parser", () => {
       const directory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
       const configPath = path.join(directory, "profiles.jsonc");
       const previousConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
-      let harness:
-        ReturnType<typeof createInteractiveExtensionHarness> | undefined;
+      let harness: ReturnType<typeof createExtensionHarness> | undefined;
       fs.writeFileSync(
         configPath,
         JSON.stringify({
@@ -612,7 +553,7 @@ describe("shell policy parser", () => {
       );
       try {
         process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-        harness = createInteractiveExtensionHarness({ interactiveUi: true });
+        harness = createExtensionHarness({ interactiveUi: true });
         await harness.start();
         const pending = harness.callTool({
           toolName: "bash",
@@ -656,8 +597,7 @@ describe("shell policy parser", () => {
     const directory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
     const configPath = path.join(directory, "profiles.jsonc");
     const previousConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
-    let harness:
-      ReturnType<typeof createInteractiveExtensionHarness> | undefined;
+    let harness: ReturnType<typeof createExtensionHarness> | undefined;
     fs.writeFileSync(
       configPath,
       JSON.stringify({
@@ -685,7 +625,7 @@ describe("shell policy parser", () => {
       expect(resolved.runtime.implicitAskDecision).toBe("allow");
       expect(decideBash(command, resolved.policy)).toBe("ask");
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      harness = createInteractiveExtensionHarness({ interactiveUi: true });
+      harness = createExtensionHarness({ interactiveUi: true });
       await harness.start();
 
       const pending = harness.callTool({
@@ -714,6 +654,7 @@ describe("shell policy parser", () => {
     fs.writeFileSync(
       configPath,
       JSON.stringify({
+        defaultProfile: "local-ask",
         profiles: {
           "local-ask": {
             description: "Preserves a local Bash approval rule.",
@@ -731,21 +672,14 @@ describe("shell policy parser", () => {
         fallback: policyConfig,
         configPath,
       }).profiles["local-ask"];
-      const ctx = context(process.cwd(), true);
 
       expect(resolved.runtime.implicitAskDecision).toBe("deny");
       expect(decideBash("git status --short", resolved.policy)).toBe("ask");
-      await expect(
-        gateBash({
-          posture: noPosture,
-          command: "git status --short",
-          startupCwd: process.cwd(),
-          ctx,
-          activePolicy: resolved.policy,
-          implicitAskDecision: resolved.runtime.implicitAskDecision,
-        }),
-      ).resolves.toBeUndefined();
-      expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalledOnce();
+      const decide = await startBashGate({ configPath, ui: "confirm" });
+      expect(await decide("git status --short")).toMatchObject({
+        decision: "ask",
+        result: undefined,
+      });
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -756,55 +690,39 @@ describe("shell policy parser", () => {
       ...parserPolicy,
       protectedPathRules: [{ pattern: "**/.env*", decision: "deny" }],
     } satisfies ProfilePolicy;
-    const ctx = context(process.cwd());
+    const decide = await startBashGate({ profile: { policy }, ui: "confirm" });
 
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "cat .env 'unterminated",
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: policy,
-    });
+    const { decision, result } = await decide("cat .env 'unterminated");
 
-    expect(result).toMatchObject({ block: true });
+    expect(decision).toBe("deny");
     expect(result?.reason).toContain("protected-path policy");
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
   });
 
   it("blocks unbash parse errors without attempting a non-interactive prompt", async () => {
-    const ctx = nonInteractiveContext(process.cwd());
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "git status 'unterminated",
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: parserPolicy,
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      ui: "none",
     });
+    const { decision, result } = await decide("git status 'unterminated");
 
-    expect(result).toMatchObject({ block: true });
+    expect(decision).toBe("deny");
     expect(result?.reason).toContain("could not be classified completely");
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
   });
 
   it("denies a later compound segment without prompting for an earlier ask", async () => {
-    const ctx = context(process.cwd());
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "git fetch origin && git checkout main",
-      startupCwd: process.cwd(),
-      ctx,
-      activePolicy: parserPolicy,
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      ui: "confirm",
     });
+    const { decision, result } = await decide(
+      "git fetch origin && git checkout main",
+    );
 
-    expect(result).toMatchObject({ block: true });
+    expect(decision).toBe("deny");
     expect(result?.reason).toContain("Command denied by explicit rule");
     expect(result?.reason).toContain(
       "[\u001b[31mdeny\u001b[0m] git checkout main",
     );
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
   });
 
   it("combines and deduplicates steering from every denied segment", async () => {
@@ -827,16 +745,15 @@ describe("shell policy parser", () => {
         ],
       },
     } satisfies ProfilePolicy;
-
-    const combined = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "git checkout main && git reset --hard",
-      startupCwd: process.cwd(),
-      ctx: context(process.cwd()),
-      activePolicy: steeringPolicy,
+    const decide = await startBashGate({
+      profile: { policy: steeringPolicy },
+      ui: "confirm",
     });
-    expect(combined).toMatchObject({ block: true });
+
+    const { decision, result: combined } = await decide(
+      "git checkout main && git reset --hard",
+    );
+    expect(decision).toBe("deny");
     expect(combined?.reason).toContain(
       "Switch branches with a dedicated tool instead.",
     );
@@ -846,34 +763,28 @@ describe("shell policy parser", () => {
     );
 
     // Two segments matching the same deny rule must not repeat its steering.
-    const duplicated = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "git checkout main && git checkout feature",
-      startupCwd: process.cwd(),
-      ctx: context(process.cwd()),
-      activePolicy: steeringPolicy,
-    });
-    expect(duplicated).toMatchObject({ block: true });
+    const { decision: duplicatedDecision, result: duplicated } = await decide(
+      "git checkout main && git checkout feature",
+    );
+    expect(duplicatedDecision).toBe("deny");
     const guidance = "Switch branches with a dedicated tool instead.";
     expect(duplicated?.reason?.split(guidance)).toHaveLength(2);
   });
 
   it("denies commands hidden in both substitution syntaxes", async () => {
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      ui: "confirm",
+    });
     for (const command of [
       'echo "$(git checkout main)"',
       "echo `git checkout main`",
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: context(process.cwd()),
-          activePolicy: parserPolicy,
-        }),
-      ).resolves.toMatchObject({ block: true });
+      const { decision, result } = await decide(command);
+      expect(decision, command).toBe("deny");
+      expect(result?.reason, command).toContain(
+        "[\u001b[31mdeny\u001b[0m] git checkout main",
+      );
     }
   });
 
@@ -882,34 +793,36 @@ describe("shell policy parser", () => {
       ...parserPolicy,
       protectedPathRules: [{ pattern: "**/.db", decision: "deny" }],
     } satisfies ProfilePolicy;
+    const decide = await startBashGate({ profile: { policy }, ui: "confirm" });
 
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "cat .db",
-      startupCwd: process.cwd(),
-      ctx: context(process.cwd()),
-      activePolicy: policy,
-    });
-    expect(result).toMatchObject({ block: true });
-    expect(result?.reason).toContain("protected from disclosure and mutation");
+    const { decision, result } = await decide("cat .db");
+    expect(decision).toBe("deny");
+    expect(result?.reason).toContain(protectedPathDefaultExplanation);
   });
 
   it("simulates cwd changes before evaluating later path references", async () => {
-    const startupCwd = path.join(process.cwd(), "project");
-    const ctx = context(startupCwd);
+    const decide = await startBashGate({
+      profile: { policy: parserPolicy },
+      contextCwd: path.join(process.cwd(), "project"),
+      ui: "confirm",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd docs && cd drafts && ls ../../..",
-        startupCwd: startupCwd,
-        ctx: ctx,
-        activePolicy: parserPolicy,
-      }),
-    ).resolves.toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom).mock.calls).toHaveLength(1);
+    // ../../.. from project/docs/drafts is the startup directory's parent,
+    // which parserPolicy asks for: exactly one permission request.
+    const outsideListing = "ls ../../..";
+    const { decision, askPrompt, result } = await decide(
+      `cd docs && cd drafts && ${outsideListing}`,
+    );
+    expect(decision).toBe("ask");
+    expect(askPrompt).toContain(outsideListing);
+    expect(result).toBeUndefined();
+
+    // ../.. from project/docs/drafts is project itself, inside the startup
+    // directory; evaluated from project without the cds it would ask.
+    expect(await decide("cd docs && cd drafts && ls ../..")).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 
   it("supports root, nested, and outside glob paths", () => {
@@ -1018,110 +931,100 @@ describe("default profile bash policy", () => {
     "shasum -a 256",
     "shasum -a 256 app/routes/clients.tsx tests/routes.test.ts",
   ])("allows checksum queries without approval: %s", async (command) => {
-    const ctx = context(process.cwd(), false);
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command,
-        startupCwd: process.cwd(),
-        ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+    expect(await decide(command)).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 
   it.each([
-    "shasum -a 256 .env",
-    "shasum README.md > .env",
-    "shasum /private/guard-outside-workspace/secret.txt",
-  ])("keeps checksum filesystem access gated: %s", async (command) => {
-    const ctx = context(process.cwd(), false);
+    { command: "shasum -a 256 .env", decision: "deny" },
+    { command: "shasum README.md > .env", decision: "deny" },
+    {
+      command: "shasum /private/guard-outside-workspace/secret.txt",
+      decision: "ask",
+    },
+  ] as const)(
+    "keeps checksum filesystem access gated: $command",
+    async ({ command, decision }) => {
+      const decide = await startBashGate({
+        profile: { builtin: "builtin:default" },
+        ui: "decline",
+      });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command,
-        startupCwd: process.cwd(),
-        ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toMatchObject({ block: true });
-  });
+      expect(await decide(command)).toMatchObject({
+        decision,
+        result: { block: true },
+      });
+    },
+  );
 
   it("does not prompt for a static cd followed by an && command", async () => {
-    const repositoryRoot = path.resolve(process.cwd(), "../../../../..");
-    const ctx = context(repositoryRoot, false);
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      contextCwd: path.resolve(process.cwd(), "../../../../.."),
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd home/.pi/agent/packages/pi-guard && npm test",
-        startupCwd: repositoryRoot,
-        ctx: ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+    expect(
+      await decide("cd home/.pi/agent/packages/pi-guard && npm test"),
+    ).toMatchObject({ decision: "allow", result: undefined });
   });
 
   it("treats Git's bare -- separator as syntax rather than a path", async () => {
-    const repositoryRoot = path.resolve(process.cwd(), "../../../../..");
-    const ctx = context(repositoryRoot, false);
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      contextCwd: path.resolve(process.cwd(), "../../../../.."),
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command:
-          "git diff --stat -- home/.pi/agent/packages/pi-guard/integrationTests",
-        startupCwd: repositoryRoot,
-        ctx: ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+    expect(
+      await decide(
+        "git diff --stat -- home/.pi/agent/packages/pi-guard/integrationTests",
+      ),
+    ).toMatchObject({ decision: "allow", result: undefined });
   });
 
   it("does not treat clustered short flags as gated paths", async () => {
-    const ctx = context(process.cwd(), false);
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "ls -la modules",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toBeUndefined();
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+    expect(await decide("ls -la modules")).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 
   it("still gates path-shaped attached option values", async () => {
-    const ctx = context(process.cwd(), false);
-
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "ls --output=.env modules",
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: policyConfig.profiles["builtin:default"].policy,
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      ui: "decline",
     });
+
+    const attachedOption = "--output=.env";
+    const { decision, askPrompt, result } = await decide(
+      `ls ${attachedOption} modules`,
+    );
+    expect(decision).toBe("ask");
+    expect(askPrompt).toContain(attachedOption);
     expect(result).toMatchObject({ block: true });
-    expect(result?.reason).toContain("--output=.env");
-    expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalled();
+    expect(result?.reason).toContain(attachedOption);
   });
 
   it.each(["builtin:default", "builtin:read-only"] as const)(
     "allows Pi package and extension documentation outside the startup directory in the %s profile",
     async (profile) => {
+      const decide = await startBashGate({
+        profile: { builtin: profile },
+        ui: "confirm",
+      });
       for (const document of ["packages.md", "extensions.md"]) {
         const piDocs = path.join(
           homedir(),
@@ -1136,20 +1039,11 @@ describe("default profile bash policy", () => {
           "docs",
           document,
         );
-        const ctx = context(process.cwd());
 
-        await expect(
-          gateBash({
-            posture: noPosture,
-            implicitAskDecision: "ask",
-            command: `cat ${piDocs}`,
-            startupCwd: process.cwd(),
-            ctx: ctx,
-            activePolicy: policyConfig.profiles[profile].policy,
-          }),
-          document,
-        ).resolves.toBeUndefined();
-        expect(vi.mocked(ctx.ui.custom), document).not.toHaveBeenCalled();
+        expect(await decide(`cat ${piDocs}`), document).toMatchObject({
+          decision: "allow",
+          result: undefined,
+        });
       }
     },
   );
@@ -1157,25 +1051,23 @@ describe("default profile bash policy", () => {
   it.each(["builtin:default", "builtin:read-only"] as const)(
     "allows dependencies inside Pi packages in the %s profile",
     async (profile) => {
-      const ctx = context(process.cwd());
       const packageDependency = path.join(
         process.cwd(),
         "node_modules",
         "vitest",
         "package.json",
       );
+      // The dependency lies outside the session's working directory.
+      const decide = await startBashGate({
+        profile: { builtin: profile },
+        contextCwd: path.join(process.cwd(), "test-project"),
+        ui: "confirm",
+      });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: `cat ${packageDependency}`,
-          startupCwd: path.join(process.cwd(), "test-project"),
-          ctx: ctx,
-          activePolicy: policyConfig.profiles[profile].policy,
-        }),
-      ).resolves.toBeUndefined();
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+      expect(await decide(`cat ${packageDependency}`)).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
     },
   );
 
@@ -1190,34 +1082,26 @@ describe("default profile bash policy", () => {
       { pattern: "allowed/**", decision: "allow" },
       { pattern: "startup-file", decision: "allow" },
     ];
-    const ctx = context(process.cwd(), false);
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "rg needle modules/allowed.ts",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "rg --glob 'modules/**' needle modules/allowed.ts",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    for (const command of [
+      "rg needle modules/policy.ts",
+      "rg --glob 'modules/**' needle modules/policy.ts",
+    ]) {
+      expect(await decide(command), command).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
+    }
 
     for (const command of [
       "rg needle package.json",
-      "rg --ignore-file=../blocked needle modules/allowed.ts",
-      "rg --file=../blocked needle modules/allowed.ts",
-      "rg -f../blocked needle modules/allowed.ts",
+      "rg --ignore-file=../blocked needle modules/policy.ts",
+      "rg --file=../blocked needle modules/policy.ts",
+      "rg -f../blocked needle modules/policy.ts",
       "find modules -fprint ../blocked",
       "unknown-reader credentials.txt",
       "git diff package.json other.json",
@@ -1231,49 +1115,21 @@ describe("default profile bash policy", () => {
       'git diff --no-index "$LEFT" "$RIGHT"',
       'git log > "$OUTPUT"',
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: ctx,
-          activePolicy: restrictivePolicy,
-        }),
-        command,
-      ).resolves.toMatchObject({ block: true });
+      expect(await decide(command), command).toMatchObject({
+        result: { block: true },
+      });
     }
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "git show HEAD~3:src/example.ts",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "git show HEAD",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "git rev-parse HEAD~3",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    for (const command of [
+      "git show HEAD~3:src/example.ts",
+      "git show HEAD",
+      "git rev-parse HEAD~3",
+    ]) {
+      expect(await decide(command), command).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
+    }
   });
 
   it.each([
@@ -1307,9 +1163,6 @@ describe("default profile bash policy", () => {
       throw new Error("Ripgrep fixture must declare protected exclusions");
     if (repeatedInheritance)
       expect(new Set(denyPatterns).size).toBeLessThan(denyPatterns.length);
-    const expectedExclusions = denyPatterns
-      .map((pattern) => `--glob '!${pattern}'`)
-      .join(" ");
 
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", profile);
@@ -1317,7 +1170,7 @@ describe("default profile bash policy", () => {
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
-    const harness = createInteractiveExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({ hasUI: false });
     onTestFinished(async () => harness.dispose());
     await harness.start();
     expect(harness.errors.map(({ event }) => event)).toEqual([]);
@@ -1327,33 +1180,44 @@ describe("default profile bash policy", () => {
       `# Active profile: ${profile}`,
     );
 
+    // The caller's globs and search pattern, as typed.
+    const callerGlobs = repeatedInheritance ? ["**/*.ts", "**"] : ["**/*.ts"];
+    const searchPattern = "PATTERN";
     const input = {
-      command: repeatedInheritance
-        ? "rg --glob '**/*.ts' --glob '**' PATTERN"
-        : "rg --glob '**/*.ts' PATTERN",
+      command: [
+        "rg",
+        ...callerGlobs.map((glob) => `--glob '${glob}'`),
+        searchPattern,
+      ].join(" "),
     };
     await expect(
       harness.callTool({ toolName: "bash", input }),
     ).resolves.toBeUndefined();
-    if (!repeatedInheritance) {
-      expect(input.command).toBe(
-        `rg --glob '**/*.ts' PATTERN ${expectedExclusions}`,
-      );
-      return;
-    }
-
     const parsed = classifyShell(input.command);
     expect(parsed.errors).toEqual([]);
     const patterns = parsed.tokens.filter(({ kind }) => kind === "pattern");
-    const callerOverride = patterns.find(({ value }) => value === "**");
-    if (!callerOverride)
-      throw new Error("Ripgrep rewrite removed the caller glob override");
-    expect(patterns.some(({ value }) => value === "**/*.ts")).toBe(true);
+    const callerArguments = [...callerGlobs, searchPattern];
     const exclusions = patterns.filter(({ value }) => value.startsWith("!"));
-    expect(new Set(exclusions.map(({ value }) => value))).toEqual(
-      new Set(denyPatterns.map((pattern) => `!${pattern}`)),
-    );
-    expect(exclusions.every(({ pos }) => pos > callerOverride.pos)).toBe(true);
+    // Caller globs stay, ahead of every exclusion ripgrep applies last.
+    expect(
+      patterns.slice(0, callerArguments.length).map(({ value }) => value),
+    ).toEqual(callerArguments);
+    expect(patterns.slice(callerArguments.length)).toEqual(exclusions);
+    // Each protection once, however often profiles inherit it.
+    const exclusionValues = exclusions.map(({ value }) => value);
+    expect(new Set(exclusionValues).size).toBe(exclusionValues.length);
+    // Every exclusion that holds whatever the search's roots.
+    const rootIndependent = protectedSearchGlobs({
+      roots: undefined,
+      cwd: undefined,
+      searchCwd: undefined,
+      startupCwd: process.cwd(),
+      protectedPathRules: denyPatterns.map((pattern) => ({
+        pattern,
+        decision: "deny" as const,
+      })),
+    }).map((glob) => `!${glob}`);
+    expect(exclusionValues).toEqual(expect.arrayContaining(rootIndependent));
   });
 
   it.each(['inspect "$TARGET"', 'inspect "${ROOT}/credentials"'])(
@@ -1373,37 +1237,30 @@ describe("default profile bash policy", () => {
         },
         writePaths: [{ pattern: "**", decision: "deny" as const }],
       } satisfies ProfilePolicy;
-      const ctx = nonInteractiveContext(process.cwd());
-      const result = await gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: command,
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: restrictivePolicy,
+      const decide = await startBashGate({
+        profile: { policy: restrictivePolicy },
+        ui: "none",
       });
 
-      expect(result).toMatchObject({ block: true });
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+      expect(await decide(command)).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     },
   );
 
   it("applies deny-asks runtime metadata to non-authorable path uncertainty", async () => {
-    const ctx = context(process.cwd());
-    const worker = policyConfig.profiles["builtin:worker"];
-
-    const result = await gateBash({
-      posture: noPosture,
-      command: "git show --format=fuller --stat --summary $c",
-      startupCwd: process.cwd(),
-      ctx,
-      activePolicy: worker.policy,
-      implicitAskDecision: worker.runtime.implicitAskDecision,
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:worker" },
+      ui: "confirm",
     });
 
-    expect(result).toMatchObject({ block: true });
+    const { decision, result } = await decide(
+      "git show --format=fuller --stat --summary $c",
+    );
+
+    expect(decision).toBe("deny");
     expect(result?.reason).toContain("denies implicit permission requests");
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
   });
 
   it("blocks unresolved dynamic Git diff operands under restrictive writePaths", async () => {
@@ -1411,19 +1268,15 @@ describe("default profile bash policy", () => {
       policyConfig.profiles["builtin:default"].policy,
     );
     restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
-    const ctx = nonInteractiveContext(process.cwd());
-
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: 'git diff "$LEFT" "$RIGHT"',
-      startupCwd: process.cwd(),
-      ctx: ctx,
-      activePolicy: restrictivePolicy,
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
     });
 
-    expect(result).toMatchObject({ block: true });
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+    expect(await decide('git diff "$LEFT" "$RIGHT"')).toMatchObject({
+      decision: "deny",
+      result: { block: true },
+    });
   });
 
   it.each([
@@ -1440,19 +1293,15 @@ describe("default profile bash policy", () => {
         policyConfig.profiles["builtin:default"].policy,
       );
       restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
-      const ctx = context(process.cwd(), true);
+      const decide = await startBashGate({
+        profile: { policy: restrictivePolicy },
+        ui: "confirm",
+      });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: ctx,
-          activePolicy: restrictivePolicy,
-        }),
-      ).resolves.toBeUndefined();
-      expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalledOnce();
+      expect(await decide(command)).toMatchObject({
+        decision: "ask",
+        result: undefined,
+      });
     },
   );
 
@@ -1461,6 +1310,10 @@ describe("default profile bash policy", () => {
       policyConfig.profiles["builtin:default"].policy,
     );
     restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
 
     for (const command of [
       "node < input.json",
@@ -1468,17 +1321,10 @@ describe("default profile bash policy", () => {
       'cat "$TARGET"',
       'cat "${ROOT}/credentials"',
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-        command,
-      ).resolves.toMatchObject({ block: true });
+      expect(await decide(command), command).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     }
   });
 
@@ -1487,6 +1333,10 @@ describe("default profile bash policy", () => {
       policyConfig.profiles["builtin:default"].policy,
     );
     restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
 
     for (const operand of [
       "./path:name",
@@ -1494,17 +1344,10 @@ describe("default profile bash policy", () => {
       "/tmp/path:name",
       "~/path:name",
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: `git show ${operand}`,
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-        operand,
-      ).resolves.toMatchObject({ block: true });
+      expect(await decide(`git show ${operand}`), operand).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     }
   });
 
@@ -1513,17 +1356,15 @@ describe("default profile bash policy", () => {
       policyConfig.profiles["builtin:default"].policy,
     );
     restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "git tag --sort version:refname",
-        startupCwd: process.cwd(),
-        ctx: nonInteractiveContext(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    expect(await decide("git tag --sort version:refname")).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 
   it("preserves cwd for subshells and blocks conditional or dynamic cwd control flow", async () => {
@@ -1540,50 +1381,34 @@ describe("default profile bash policy", () => {
       { pattern: "second/**", decision: "allow" },
       { pattern: "startup-file", decision: "allow" },
     ];
+    const interactive = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "confirm",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd allowed; cat ./file",
-        startupCwd: process.cwd(),
-        ctx: context(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    for (const command of [
+      "cd allowed; cat ./file",
+      "(cd allowed; cat ./file); cat ./startup-file",
+    ]) {
+      expect(await interactive(command), command).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
+    }
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "(cd allowed; cat ./file); cat ./startup-file",
-        startupCwd: process.cwd(),
-        ctx: context(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
-
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd first || cd second; cat ./startup-file",
-        startupCwd: process.cwd(),
-        ctx: nonInteractiveContext(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toMatchObject({ block: true });
-
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: 'cd "$TARGET"; cat ./startup-file',
-        startupCwd: process.cwd(),
-        ctx: nonInteractiveContext(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toMatchObject({ block: true });
+    const nonInteractive = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
+    for (const command of [
+      "cd first || cd second; cat ./startup-file",
+      'cd "$TARGET"; cat ./startup-file',
+    ]) {
+      expect(await nonInteractive(command), command).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
+    }
   });
 
   it.each([
@@ -1611,17 +1436,15 @@ describe("default profile bash policy", () => {
           { pattern: "allowed/**", decision: "allow" as const },
         ],
       } satisfies ProfilePolicy;
+      const decide = await startBashGate({
+        profile: { policy: restrictivePolicy },
+        ui: "none",
+      });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-      ).resolves.toMatchObject({ block: true });
+      expect(await decide(command)).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     },
   );
 
@@ -1634,17 +1457,15 @@ describe("default profile bash policy", () => {
       { pattern: "allowed", decision: "allow" },
       { pattern: "allowed/**", decision: "allow" },
     ];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "false && cd allowed; cat ./file",
-        startupCwd: process.cwd(),
-        ctx: nonInteractiveContext(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toMatchObject({ block: true });
+    expect(await decide("false && cd allowed; cat ./file")).toMatchObject({
+      decision: "deny",
+      result: { block: true },
+    });
   });
 
   it("does not leak command or process substitution cwd into the outer shell", async () => {
@@ -1657,22 +1478,25 @@ describe("default profile bash policy", () => {
       { pattern: "allowed/**", decision: "allow" },
       { pattern: "startup-file", decision: "allow" },
     ];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "confirm",
+    });
 
     for (const command of [
       'echo "$(cd allowed)"; cat ./startup-file',
       "echo <(cd allowed); cat ./startup-file",
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: context(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-        command,
-      ).resolves.toBeUndefined();
+      // The substitution itself is an ASK (opaque reference and the catch-all
+      // command rule); confirmed, the later startup-relative read runs.
+      const { decision, askPrompt, result } = await decide(command);
+      expect(decision, command).toBe("ask");
+      expect(result, command).toBeUndefined();
+      const reasons = askPrompt
+        ?.split("Reasons approval is required:")[1]
+        ?.split("Raw command:")[0];
+      expect(reasons, command).toContain("cd allowed");
+      expect(reasons, command).not.toContain("startup-file");
     }
   });
 
@@ -1685,17 +1509,14 @@ describe("default profile bash policy", () => {
       { pattern: "allowed", decision: "allow" },
       { pattern: "allowed/**", decision: "allow" },
     ];
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "confirm",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "{ cd allowed; cat ./file; }; cat ./file",
-        startupCwd: process.cwd(),
-        ctx: context(process.cwd()),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    expect(
+      await decide("{ cd allowed; cat ./file; }; cat ./file"),
+    ).toMatchObject({ decision: "allow", result: undefined });
   });
 
   it("allows package manager script names under restrictive writePaths", async () => {
@@ -1703,22 +1524,17 @@ describe("default profile bash policy", () => {
       policyConfig.profiles["builtin:default"].policy,
     );
     restrictivePolicy.writePaths = [{ pattern: "**", decision: "deny" }];
-    const ctx = context(process.cwd(), false);
+    const decide = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "decline",
+    });
 
     for (const command of ["npm run check:types", "npm test"]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: ctx,
-          activePolicy: restrictivePolicy,
-        }),
-        command,
-      ).resolves.toBeUndefined();
+      expect(await decide(command), command).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
     }
-    expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
   });
 
   it("gates package manager directory options as paths", async () => {
@@ -1736,34 +1552,29 @@ describe("default profile bash policy", () => {
       { pattern: "pkg", decision: "allow" },
       { pattern: "pkg/**", decision: "allow" },
     ];
+    const interactive = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "decline",
+    });
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "npm --prefix pkg run test",
-        startupCwd: process.cwd(),
-        ctx: context(process.cwd(), false),
-        activePolicy: restrictivePolicy,
-      }),
-    ).resolves.toBeUndefined();
+    expect(await interactive("npm --prefix pkg run test")).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
 
+    const nonInteractive = await startBashGate({
+      profile: { policy: restrictivePolicy },
+      ui: "none",
+    });
     for (const command of [
       "npm --prefix ../blocked test",
       "npm --prefix=../blocked test",
       "pnpm -C ../blocked test",
     ]) {
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: command,
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-        command,
-      ).resolves.toMatchObject({ block: true });
+      expect(await nonInteractive(command), command).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     }
   });
 
@@ -1782,19 +1593,15 @@ describe("default profile bash policy", () => {
         policyConfig.profiles["builtin:default"].policy,
       );
       policy.writePaths = [{ pattern: "**", decision: "deny" }];
-      const ctx = context(process.cwd(), false);
+      const decide = await startBashGate({
+        profile: { policy },
+        ui: "decline",
+      });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: "cd project",
-          startupCwd: process.cwd(),
-          ctx: ctx,
-          activePolicy: policy,
-        }),
-      ).resolves.toBeUndefined();
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
+      expect(await decide("cd project")).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
     });
 
     it("denies cd into a read-denied directory, because cd repositions readers", async () => {
@@ -1804,30 +1611,22 @@ describe("default profile bash policy", () => {
         policyConfig.profiles["builtin:default"].policy,
       );
       policy.readPaths = [{ pattern: "**", decision: "deny" }];
+      const decide = await startBashGate({ profile: { policy }, ui: "none" });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: "cd project",
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: policy,
-        }),
-      ).resolves.toMatchObject({ block: true });
+      expect(await decide("cd project")).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     });
 
     it("still denies cd into protected paths", async () => {
-      const result = await gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd .git",
-        startupCwd: process.cwd(),
-        ctx: context(process.cwd(), false),
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
+      const decide = await startBashGate({
+        profile: { builtin: "builtin:default" },
+        ui: "decline",
       });
+      const { decision, result } = await decide("cd .git");
 
-      expect(result).toMatchObject({ block: true });
+      expect(decision).toBe("deny");
       expect(result?.reason).toContain(
         "protected from disclosure and mutation",
       );
@@ -1845,21 +1644,16 @@ describe("default profile bash policy", () => {
           { pattern: "docs/blocked", decision: "deny" },
         ],
       } satisfies ProfilePolicy;
-      const ctx = context(process.cwd());
-
-      const result = await gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: "cd docs && cp source blocked",
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: policy,
+      const decide = await startBashGate({
+        profile: { policy },
+        ui: "confirm",
       });
 
-      expect(result).toMatchObject({ block: true });
+      const { decision, result } = await decide("cd docs && cp source blocked");
+
+      expect(decision).toBe("deny");
       expect(result?.reason).toContain("Bash path reference denied by policy");
       expect(result?.reason).toContain("docs/blocked");
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
     });
 
     it("still gates operands against the directory tracked through cd", async () => {
@@ -1874,33 +1668,31 @@ describe("default profile bash policy", () => {
         { pattern: "project", contexts: ["ls"], decision: "allow" },
         { pattern: "project/allowed", decision: "allow" },
       ];
+      const interactive = await startBashGate({
+        profile: { policy: restrictivePolicy },
+        ui: "decline",
+      });
+      expect(await interactive("cd project && cat allowed")).toMatchObject({
+        decision: "allow",
+        result: undefined,
+      });
 
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: "cd project && cat allowed",
-          startupCwd: process.cwd(),
-          ctx: context(process.cwd(), false),
-          activePolicy: restrictivePolicy,
-        }),
-      ).resolves.toBeUndefined();
-
-      await expect(
-        gateBash({
-          posture: noPosture,
-          implicitAskDecision: "ask",
-          command: "cd project && cat secret",
-          startupCwd: process.cwd(),
-          ctx: nonInteractiveContext(process.cwd()),
-          activePolicy: restrictivePolicy,
-        }),
-      ).resolves.toMatchObject({ block: true });
+      const nonInteractive = await startBashGate({
+        profile: { policy: restrictivePolicy },
+        ui: "none",
+      });
+      expect(await nonInteractive("cd project && cat secret")).toMatchObject({
+        decision: "deny",
+        result: { block: true },
+      });
     });
   });
 
   it("does not allow arbitrary node_modules directories", async () => {
-    const ctx = context(process.cwd(), false);
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      ui: "decline",
+    });
     const unrelatedDependency = path.join(
       homedir(),
       "unrelated",
@@ -1908,17 +1700,12 @@ describe("default profile bash policy", () => {
       "package.json",
     );
 
-    await expect(
-      gateBash({
-        posture: noPosture,
-        implicitAskDecision: "ask",
-        command: `cat ${unrelatedDependency}`,
-        startupCwd: process.cwd(),
-        ctx: ctx,
-        activePolicy: policyConfig.profiles["builtin:default"].policy,
-      }),
-    ).resolves.toMatchObject({ block: true });
-    expect(vi.mocked(ctx.ui.custom)).toHaveBeenCalled();
+    const { decision, askPrompt, result } = await decide(
+      `cat ${unrelatedDependency}`,
+    );
+    expect(decision).toBe("ask");
+    expect(askPrompt).toContain(unrelatedDependency);
+    expect(result).toMatchObject({ block: true });
   });
 
   it.each([
@@ -2036,16 +1823,13 @@ describe("default profile bash policy", () => {
   });
 
   it("steers denied package manager mutations toward asking the user", async () => {
-    const result = await gateBash({
-      posture: noPosture,
-      implicitAskDecision: "ask",
-      command: "npm install lodash",
-      startupCwd: process.cwd(),
-      ctx: context(process.cwd(), false),
-      activePolicy: policyConfig.profiles["builtin:default"].policy,
+    const decide = await startBashGate({
+      profile: { builtin: "builtin:default" },
+      ui: "decline",
     });
+    const { decision, result } = await decide("npm install lodash");
 
-    expect(result).toMatchObject({ block: true });
+    expect(decision).toBe("deny");
     expect(result?.reason).toContain("Ask the user");
   });
 
@@ -2074,192 +1858,120 @@ describe("default profile bash policy", () => {
   });
 });
 
-describe("extension harness custom tool inheritance", () => {
-  it("preserves inherited custom-tool rules when a child appends an empty list", async () => {
-    const configDirectory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
-    const configPath = path.join(configDirectory, "profiles.jsonc");
+describe("custom tool inheritance through the extension", () => {
+  /**
+   * Launch the real extension as a worker on `profile` from a validated
+   * config, with or without a UI, and report each `deploy` call's outcome.
+   */
+  async function startDeployGate({
+    config,
+    hasUI,
+  }: {
+    readonly config: unknown;
+    readonly hasUI: boolean;
+  }) {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
+    onTestFinished(() => {
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const configPath = path.join(directory, "profiles.jsonc");
     fs.writeFileSync(
       configPath,
-      `{
-        "defaultProfile": "builtin:default",
-        "profiles": {
-          "deployment-base": {
-            "description": "Deployment base profile denying production custom-tool operations.",
-            "extends": ["builtin:default"],
-            "tools": {
-              "deploy": [
-                { "decision": "deny", "match": { "environment": "production" } }
-              ]
-            }
-          },
-          "deployment-child": {
-            "description": "Deployment child profile preserving inherited rules with an empty override.",
-            "extends": ["deployment-base"],
-            "tools": {
-              "deploy": []
-            }
-          }
-        }
-      }`,
+      JSON.stringify(
+        parseOrThrow({
+          unverifiedData: config,
+          schema: profileConfigFileSchema,
+          message: "Invalid custom-tool inheritance config",
+        }),
+      ),
     );
+    loadProfileConfig({ fallback: policyConfig, configPath });
+    vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
+    vi.stubEnv("PI_SUBAGENT_PROFILE", "deployment-child");
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", undefined);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    // The interactive session confirms any ASK, so only a policy denial blocks.
+    const harness = createExtensionHarness({
+      hasUI,
+      confirm: true,
+      extensionTools: otherExtensionTools,
+    });
+    await harness.start();
+    expect(harness.errors).toEqual([]);
+    return async (input: { readonly environment: string }) =>
+      await harness.observeDecision({
+        toolName: "deploy",
+        input: { ...input },
+      });
+  }
 
-    const previousConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
-    const previousSubagentProfile = process.env.PI_SUBAGENT_PROFILE;
-    process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    process.env.PI_SUBAGENT_PROFILE = "deployment-child";
+  const deploymentBase = {
+    description:
+      "Deployment base profile denying production custom-tool operations.",
+    extends: ["builtin:default"],
+    tools: {
+      deploy: [{ decision: "deny", match: { environment: "production" } }],
+    },
+  } as const;
 
-    try {
-      const interactiveHarness = createExtensionHarness();
-      permissionsExtension(interactiveHarness.api);
-      const interactiveSessionStart =
-        interactiveHarness.handlers.get("session_start");
-      const interactiveCtx = context(process.cwd(), true);
-      await interactiveSessionStart?.(
-        { type: "session_start" },
-        interactiveCtx,
-      );
-      const interactiveToolCall = interactiveHarness.handlers.get("tool_call");
-      const interactiveResult = await interactiveToolCall?.(
-        {
-          type: "tool_call",
-          toolName: "deploy",
-          input: { environment: "production" },
+  it.each([true, false])(
+    "preserves inherited custom-tool rules when a child appends an empty list (hasUI: %s)",
+    async (hasUI) => {
+      const decide = await startDeployGate({
+        hasUI,
+        config: {
+          defaultProfile: "builtin:default",
+          profiles: {
+            "deployment-base": deploymentBase,
+            "deployment-child": {
+              description:
+                "Deployment child profile preserving inherited rules with an empty override.",
+              extends: ["deployment-base"],
+              tools: { deploy: [] },
+            },
+          },
         },
-        interactiveCtx,
+      });
+
+      const { decision, result } = await decide({ environment: "production" });
+      expect(decision).toBe("deny");
+      expect(result?.reason).toContain(
+        denialReasons.customToolPolicy({ toolName: "deploy" }),
       );
-
-      expect(interactiveResult).toMatchObject({ block: true });
-      expect(
-        String((interactiveResult as { reason?: string }).reason),
-      ).toContain("deploy denied by custom tool policy");
-      expect(vi.mocked(interactiveCtx.ui.custom)).not.toHaveBeenCalled();
-
-      const { api, handlers } = createExtensionHarness();
-      permissionsExtension(api);
-
-      const sessionStart = handlers.get("session_start");
-      expect(sessionStart).toBeDefined();
-      await sessionStart?.({ type: "session_start" }, {
-        cwd: process.cwd(),
-        hasUI: false,
-        ui: {
-          setStatus: vi.fn(),
-          notify: vi.fn(),
-          confirm: vi.fn(),
-        },
-        sessionManager: { getEntries: () => [] },
-      } as unknown as ExtensionContext);
-
-      const toolCall = handlers.get("tool_call");
-      expect(toolCall).toBeDefined();
-      const ctx = nonInteractiveContext(process.cwd());
-      const result = await toolCall?.(
-        {
-          type: "tool_call",
-          toolName: "deploy",
-          input: { environment: "production" },
-        },
-        ctx,
-      );
-
-      expect(result).toMatchObject({ block: true });
-      expect(String((result as { reason?: string }).reason)).toContain(
-        "deploy denied by custom tool policy",
-      );
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
-    } finally {
-      if (previousConfigPath === undefined) {
-        delete process.env.PI_GUARD_PROFILE_CONFIG;
-      } else {
-        process.env.PI_GUARD_PROFILE_CONFIG = previousConfigPath;
-      }
-      if (previousSubagentProfile === undefined) {
-        delete process.env.PI_SUBAGENT_PROFILE;
-      } else {
-        process.env.PI_SUBAGENT_PROFILE = previousSubagentProfile;
-      }
-      fs.rmSync(configDirectory, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it("enforces both inherited and appended non-empty custom tool rules", async () => {
-    const configDirectory = fs.mkdtempSync(path.join(tmpdir(), "pi-guard-"));
-    const configPath = path.join(configDirectory, "profiles.jsonc");
-    fs.writeFileSync(
-      configPath,
-      `{
-        "defaultProfile": "builtin:default",
-        "profiles": {
-          "deployment-base": {
-            "description": "Deployment base profile denying production custom-tool operations.",
-            "extends": ["builtin:default"],
-            "tools": {
-              "deploy": [
-                { "decision": "deny", "match": { "environment": "production" } }
-              ]
-            }
-          },
+    const decide = await startDeployGate({
+      hasUI: false,
+      config: {
+        defaultProfile: "builtin:default",
+        profiles: {
+          "deployment-base": deploymentBase,
           "deployment-child": {
-            "description": "Deployment child profile appending staging approval to inherited production denial.",
-            "extends": ["deployment-base"],
-            "tools": {
-              "deploy": [
-                { "decision": "allow", "match": { "environment": "staging" } }
-              ]
-            }
-          }
-        }
-      }`,
-    );
-
-    const previousConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
-    const previousSubagentProfile = process.env.PI_SUBAGENT_PROFILE;
-    process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    process.env.PI_SUBAGENT_PROFILE = "deployment-child";
-
-    try {
-      const { api, handlers } = createExtensionHarness();
-      permissionsExtension(api);
-      const ctx = nonInteractiveContext(process.cwd());
-      await handlers.get("session_start")?.({ type: "session_start" }, ctx);
-      const toolCall = handlers.get("tool_call");
-
-      const inheritedDenial = await toolCall?.(
-        {
-          type: "tool_call",
-          toolName: "deploy",
-          input: { environment: "production" },
-        },
-        ctx,
-      );
-      expect(inheritedDenial).toMatchObject({ block: true });
-      expect(String((inheritedDenial as { reason?: string }).reason)).toContain(
-        "deploy denied by custom tool policy",
-      );
-
-      await expect(
-        toolCall?.(
-          {
-            type: "tool_call",
-            toolName: "deploy",
-            input: { environment: "staging" },
+            description:
+              "Deployment child profile appending staging approval to inherited production denial.",
+            extends: ["deployment-base"],
+            tools: {
+              deploy: [
+                { decision: "allow", match: { environment: "staging" } },
+              ],
+            },
           },
-          ctx,
-        ),
-      ).resolves.toBeUndefined();
-      expect(vi.mocked(ctx.ui.custom)).not.toHaveBeenCalled();
-    } finally {
-      if (previousConfigPath === undefined) {
-        delete process.env.PI_GUARD_PROFILE_CONFIG;
-      } else {
-        process.env.PI_GUARD_PROFILE_CONFIG = previousConfigPath;
-      }
-      if (previousSubagentProfile === undefined) {
-        delete process.env.PI_SUBAGENT_PROFILE;
-      } else {
-        process.env.PI_SUBAGENT_PROFILE = previousSubagentProfile;
-      }
-      fs.rmSync(configDirectory, { recursive: true, force: true });
-    }
+        },
+      },
+    });
+
+    const inherited = await decide({ environment: "production" });
+    expect(inherited.decision).toBe("deny");
+    expect(inherited.result?.reason).toContain(
+      denialReasons.customToolPolicy({ toolName: "deploy" }),
+    );
+    expect(await decide({ environment: "staging" })).toMatchObject({
+      decision: "allow",
+      result: undefined,
+    });
   });
 });

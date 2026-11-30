@@ -1,5 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { HomeDirectoryError } from "../modules/canonicalPath";
 import { policyConfig } from "../modules/policy";
 import {
   translatePolicy,
@@ -12,6 +13,58 @@ import {
 } from "../modules/sandbox.lib";
 
 describe("sandbox policy translation", () => {
+  it("keeps repeated-separator home allows beneath HOME", () => {
+    const home = path.resolve(process.cwd(), "translation/home");
+    vi.stubEnv("HOME", home);
+    try {
+      const result = translatePolicy(
+        {
+          ...policyConfig.profiles["builtin:default"].policy,
+          protectedPathRules: [],
+          readPaths: [],
+          writePaths: [{ pattern: "~//", decision: "allow" }],
+          sandbox: { network: "deny", extraWritePaths: [] },
+        },
+        "home-separators",
+        process.cwd(),
+      );
+      if (result.kind !== "active") throw new Error(result.reason);
+      expect(result.spec.filesystem.writeAllowRoots).toContain(home);
+      expect(result.spec.filesystem.writeAllowRoots).not.toContain("/");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // A home `~` cannot expand under leaves a `~/` restriction uncovered,
+  // so the sandbox is unavailable instead of enforcing it at `/`.
+  it("is unavailable when HOME is not absolute", () => {
+    const unusableHomeDeny = "~/.ssh/**";
+    vi.stubEnv("HOME", "");
+    try {
+      const result = translatePolicy(
+        {
+          ...policyConfig.profiles["builtin:default"].policy,
+          protectedPathRules: [{ pattern: unusableHomeDeny, decision: "deny" }],
+          readPaths: [],
+          writePaths: [],
+          sandbox: { network: "deny", extraWritePaths: [] },
+        },
+        "unusable-home",
+        process.cwd(),
+      );
+      expect(result.kind).toBe("unavailable");
+      expect(result.report.uncoveredRestrictions).toContainEqual(
+        expect.objectContaining({
+          pattern: unusableHomeDeny,
+          reason: new HomeDirectoryError({ home: "" }).message,
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     { ask: "../**", extra: "..", allow: ".", waived: true },
     { ask: "../target/**", extra: "..", allow: ".", waived: true },

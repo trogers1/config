@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PERMISSION_BLOCK_PREFIX } from "../extensions/guard";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
   denyChoice,
@@ -41,10 +42,17 @@ const webfetchRequest = {
   },
 };
 
+// D15: unconfigured custom/MCP tools (and, later, unmapped native tools)
+// resolve through implicit ASK, which may resolve through posture and
+// transforms; matches today. Path annotations (Phase 3 step 4) add a
+// "no path protection" line to an unannotated tool's ASK.
 describe("unconfigured custom tools", () => {
   it("asks with the request visible, one argument per line", async () => {
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool(webfetchRequest);
     const picker = await harness.ui.waitForPermissionChoice();
@@ -65,7 +73,10 @@ describe("unconfigured custom tools", () => {
 
   it("keeps every argument visible and escapes terminal controls", async () => {
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool({
       toolName: "webfetch",
@@ -93,7 +104,10 @@ describe("unconfigured custom tools", () => {
 
   it("refuses input with an own __proto__ key as a permission block", async () => {
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     // JSON.parse creates an own "__proto__" data property, as model arguments do.
     const input: unknown = JSON.parse(
@@ -112,7 +126,10 @@ describe("unconfigured custom tools", () => {
 
   it("blocks when the user rejects", async () => {
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool(webfetchRequest);
     (await harness.ui.waitForPermissionChoice()).choose(denyChoice);
@@ -123,7 +140,10 @@ describe("unconfigured custom tools", () => {
 
   it("fails closed without a UI", async () => {
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     expect(
       await harness.callToolDecisivelyWithoutPrompt(webfetchRequest),
@@ -137,7 +157,10 @@ describe("unconfigured custom tools", () => {
     "follows the profile's implicit-ASK transform %s",
     async (transform, blocked) => {
       useProfile({ extends: ["builtin:default"], transforms: [transform] });
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       const result =
         await harness.callToolDecisivelyWithoutPrompt(webfetchRequest);
@@ -148,7 +171,10 @@ describe("unconfigured custom tools", () => {
   it("treats Object.prototype names as unconfigured tools", async () => {
     // The old lookup read Object.prototype.constructor as this tool's rules.
     useProfile({ extends: ["builtin:default"] });
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.callTool({ toolName: "constructor", input: {} });
     const picker = await harness.ui.waitForPermissionChoice();
@@ -176,12 +202,17 @@ describe("unconfigured custom tools", () => {
         },
       },
     });
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     await harness.callToolWithoutPrompt({ toolName: "constructor", input: {} });
   });
 });
 
+// D15: shipped ruleset:codemode keeps the outer call allowed with each nested
+// call gated individually; matches today.
 describe("shipped agent-tool rules", () => {
   const agentTools = [
     { toolName: "codemode", input: { code: "return 1;" } },
@@ -196,7 +227,10 @@ describe("shipped agent-tool rules", () => {
     "%s allows codemode and subagent coordination without prompting",
     async (parent) => {
       useProfile({ extends: [parent] });
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       for (const request of agentTools)
         await harness.callToolWithoutPrompt(request);
@@ -215,7 +249,10 @@ describe("shipped agent-tool rules", () => {
     "ruleset:subagents-off composes by order with several shipped profiles: %j",
     async (parents, blocked) => {
       useProfile({ extends: [...parents] });
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       const result = await harness.callToolDecisivelyWithoutPrompt(
         agentTools[1],
@@ -240,14 +277,20 @@ describe("shipped agent-tool rules", () => {
         },
       },
     });
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     await harness.callToolWithoutPrompt(agentTools[1]);
   });
 
   it("ruleset:subagents-off disables subagent tools but keeps codemode", async () => {
     useProfile({ extends: ["builtin:default", "ruleset:subagents-off"] });
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     for (const request of agentTools.slice(1)) {
       const result = await harness.callToolDecisivelyWithoutPrompt(request);

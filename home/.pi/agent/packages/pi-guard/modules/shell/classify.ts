@@ -123,8 +123,8 @@ export function classifyCommandTokens(
     if (token) tokens.push(token);
   }
 
-  if (commandName === "rg" || commandName === "ripgrep") {
-    classifyRipgrepPatterns(command.suffix, tokens);
+  if (isRipgrepCommand({ command })) {
+    classifyRipgrepArguments({ command, tokens });
   }
   if (commandName === "git") classifyGitArguments(command.suffix, tokens);
   if (
@@ -155,6 +155,327 @@ export function classifyCommandTokens(
   if (commandName === "find") classifyFindArguments(command.suffix, tokens);
 
   return tokens;
+}
+
+/**
+ * ripgrep 15's options that take a value, by what the value is (from
+ * `rg --help`). A short option's value may be attached (`-A3`) or be the
+ * next word; a long option's follows `=` or is the next word.
+ */
+const ripgrepValueOptions = [
+  { kind: "pattern", short: ["e"], long: ["regexp"] },
+  { kind: "pattern-file", short: ["f"], long: ["file"] },
+  { kind: "ignore-file", short: [], long: ["ignore-file"] },
+  { kind: "glob", short: ["g"], long: ["glob", "iglob", "pre-glob"] },
+  {
+    kind: "value",
+    short: ["A", "B", "C", "E", "M", "d", "j", "m", "r", "t", "T"],
+    long: [
+      "after-context",
+      "before-context",
+      "color",
+      "colors",
+      "context",
+      "context-separator",
+      "dfa-size-limit",
+      "encoding",
+      "engine",
+      "field-context-separator",
+      "field-match-separator",
+      "generate",
+      "hostname-bin",
+      "hyperlink-format",
+      "max-columns",
+      "max-count",
+      "max-depth",
+      "max-filesize",
+      "path-separator",
+      "pre",
+      "regex-size-limit",
+      "replace",
+      "sort",
+      "sortr",
+      "threads",
+      "type",
+      "type-add",
+      "type-clear",
+      "type-not",
+    ],
+  },
+] as const satisfies readonly {
+  readonly kind: string;
+  readonly short: readonly string[];
+  readonly long: readonly string[];
+}[];
+
+type RipgrepValueOption = (typeof ripgrepValueOptions)[number];
+
+/** Long options after which every positional word is a search path. */
+const ripgrepPatternlessOptions: ReadonlySet<string> = new Set([
+  "files",
+  "type-list",
+]);
+
+/**
+ * What one argument of a ripgrep call is:
+ * - `executable`: `rg` itself, after `command`;
+ * - `option`: a flag, or an option carrying a non-path value (`-A3`);
+ * - `value`: an option's separate non-path value, or `-` (stdin);
+ * - `pattern`: the search pattern or a glob, possibly attached (`--glob=x`);
+ * - `pattern-file`: a file rg reads patterns or ignore rules from, which
+ *   it does not search;
+ * - `path`: a search path;
+ * - `options-end`: the `--` after which every word is positional;
+ * - `unknown`: a word only known when the shell expands it, whose role
+ *   depends on that expansion.
+ */
+type RipgrepArgumentRole =
+  | "executable"
+  | "option"
+  | "value"
+  | "pattern"
+  | "pattern-file"
+  | "path"
+  | "options-end"
+  | "unknown";
+
+export type RipgrepArgument = {
+  readonly word: Word;
+  /** Its index in the command's suffix. */
+  readonly index: number;
+  readonly role: RipgrepArgumentRole;
+  /** The static text it names: an attached option value, or the word. */
+  readonly value: string | undefined;
+};
+
+/** The role of an option's value, separate or attached. */
+const ripgrepValueRoles = {
+  pattern: "pattern",
+  "pattern-file": "pattern-file",
+  "ignore-file": "pattern-file",
+  glob: "pattern",
+  value: "value",
+} as const satisfies Record<RipgrepValueOption["kind"], RipgrepArgumentRole>;
+
+/** Executable names ripgrep runs under. */
+const ripgrepNames: ReadonlySet<string | undefined> = new Set([
+  "rg",
+  "ripgrep",
+]);
+
+/**
+ * How many suffix words precede the arguments of a ripgrep call (those
+ * naming the executable after `command`); undefined when `command` does not
+ * run ripgrep.
+ */
+function ripgrepArgumentOffset({
+  command,
+}: {
+  readonly command: Command;
+}): number | undefined {
+  const words = [command.name, ...command.suffix].map(staticWordValue);
+  const executable = words.findIndex((word) => word !== "command");
+  return ripgrepNames.has(words[executable]) ? executable : undefined;
+}
+
+/** Whether `command` runs ripgrep, directly or through `command`. */
+export function isRipgrepCommand({
+  command,
+}: {
+  readonly command: Command;
+}): boolean {
+  return ripgrepArgumentOffset({ command }) !== undefined;
+}
+
+function ripgrepValueOption({
+  name,
+  form,
+}: {
+  readonly name: string;
+  readonly form: "short" | "long";
+}): RipgrepValueOption | undefined {
+  return ripgrepValueOptions.find((option) =>
+    option[form].some((candidate: string) => candidate === name),
+  );
+}
+
+/**
+ * Each argument of a ripgrep call with its role, read as rg 15 reads its
+ * command line: option values by `ripgrepValueOptions`, the first
+ * positional word as the pattern unless `-e`, `-f` or `--files` supplies
+ * or removes it, and every other positional word as a search path. Throws
+ * when `command` does not run ripgrep.
+ */
+export function ripgrepArguments({
+  command,
+}: {
+  readonly command: Command;
+}): readonly RipgrepArgument[] {
+  const offset = ripgrepArgumentOffset({ command });
+  if (offset === undefined)
+    throw new Error(
+      `ripgrepArguments needs a ripgrep command, not ${JSON.stringify(command.name?.text)}`,
+    );
+  const read: (RipgrepArgument | { readonly positional: number })[] = [];
+  let pending: RipgrepValueOption | undefined;
+  let optionsEnded = false;
+  let patternGiven = false;
+  for (const [index, word] of command.suffix.entries()) {
+    const value = staticWordValue(word);
+    const argument = (
+      role: RipgrepArgumentRole,
+      named: string | undefined = value,
+    ): RipgrepArgument => ({ word, index, role, value: named });
+    if (index < offset) {
+      read.push(argument("executable"));
+    } else if (pending !== undefined) {
+      read.push(argument(ripgrepValueRoles[pending.kind]));
+      pending = undefined;
+    } else if (
+      optionsEnded ||
+      value === undefined ||
+      value === "-" ||
+      !value.startsWith("-")
+    ) {
+      read.push({ positional: index });
+    } else if (value === "--") {
+      read.push(argument("options-end"));
+      optionsEnded = true;
+    } else if (value.startsWith("--")) {
+      const [name, ...attached] = value.slice(2).split("=");
+      const option = ripgrepValueOption({ name, form: "long" });
+      if (ripgrepPatternlessOptions.has(name)) patternGiven = true;
+      if (option?.kind === "pattern" || option?.kind === "pattern-file")
+        patternGiven = true;
+      if (option === undefined) read.push(argument("option"));
+      else if (attached.length === 0) {
+        pending = option;
+        read.push(argument("option"));
+      } else
+        read.push(
+          argument(
+            option.kind === "value" ? "option" : ripgrepValueRoles[option.kind],
+            attached.join("="),
+          ),
+        );
+    } else {
+      // A cluster of short flags: the first that takes a value takes the
+      // rest of the word, or the next word when nothing follows it.
+      const flags = [...value.slice(1)];
+      const at = flags.findIndex(
+        (flag) =>
+          ripgrepValueOption({ name: flag, form: "short" }) !== undefined,
+      );
+      const option =
+        at < 0
+          ? undefined
+          : ripgrepValueOption({ name: flags[at], form: "short" });
+      const attached = flags.slice(at + 1).join("");
+      if (option?.kind === "pattern" || option?.kind === "pattern-file")
+        patternGiven = true;
+      if (option === undefined) read.push(argument("option"));
+      else if (attached === "") {
+        pending = option;
+        read.push(argument("option"));
+      } else
+        read.push(
+          argument(
+            option.kind === "value" ? "option" : ripgrepValueRoles[option.kind],
+            attached,
+          ),
+        );
+    }
+  }
+  let patternSeen = patternGiven;
+  let endSeen = false;
+  return read.map((entry): RipgrepArgument => {
+    if (!("positional" in entry)) {
+      endSeen ||= entry.role === "options-end";
+      return entry;
+    }
+    const word = command.suffix[entry.positional];
+    const value = staticWordValue(word);
+    const argument = (role: RipgrepArgumentRole): RipgrepArgument => ({
+      word,
+      index: entry.positional,
+      role,
+      value,
+    });
+    if (!patternSeen) {
+      patternSeen = true;
+      // Before `--`, an expansion may be an option that moves the pattern.
+      return argument(value === undefined && !endSeen ? "unknown" : "pattern");
+    }
+    if (value === undefined) return argument("unknown");
+    return argument(value === "-" ? "value" : "path");
+  });
+}
+
+/**
+ * Every directory a ripgrep call may search: its cwd (`.`, which rg
+ * searches when no path is given) and each search path, as spelled.
+ * `undefined` when a word's role or value is only known once the shell
+ * expands it.
+ */
+export function ripgrepSearchRoots({
+  command,
+}: {
+  readonly command: Command;
+}): readonly string[] | undefined {
+  const args = ripgrepArguments({ command });
+  if (args.some((argument) => argument.role === "unknown")) return undefined;
+  return [
+    ".",
+    ...args.flatMap((argument) =>
+      argument.role === "path" && argument.value !== undefined
+        ? [argument.value]
+        : [],
+    ),
+  ];
+}
+
+/** Sets each ripgrep argument's token kind from its role. */
+function classifyRipgrepArguments({
+  command,
+  tokens,
+}: {
+  readonly command: Command;
+  readonly tokens: ClassifiedShellToken[];
+}): void {
+  for (const argument of ripgrepArguments({ command })) {
+    const token = tokens[argument.index];
+    const dynamic = token.kind === "dynamic";
+    switch (argument.role) {
+      case "option":
+        break;
+      case "executable":
+      case "value":
+      case "options-end":
+        if (dynamic) token.dynamicRole = "argument";
+        else token.kind = "proven-non-path";
+        break;
+      case "pattern":
+        if (dynamic) token.dynamicRole = "argument";
+        tokens[argument.index] = {
+          ...token,
+          kind: "pattern",
+          value: argument.value ?? token.value,
+        };
+        break;
+      case "pattern-file":
+      case "path":
+        if (dynamic) token.dynamicRole = "filesystem-reference";
+        else
+          tokens[argument.index] = {
+            ...token,
+            kind: "filesystem-reference",
+            value: argument.value ?? token.value,
+          };
+        break;
+      case "unknown":
+        break;
+    }
+  }
 }
 
 // printf consumes format/data, not filenames. Leave variable-assignment and
@@ -282,101 +603,6 @@ function topLevelCdTarget(node: unknown): string | undefined {
     if (value !== undefined && !value.startsWith("-")) return value;
   }
   return "~";
-}
-
-function classifyRipgrepPatterns(
-  words: Word[],
-  tokens: ClassifiedShellToken[],
-): void {
-  let seenSearchPattern = false;
-  for (let index = 0; index < words.length; index++) {
-    const value = staticWordValue(words[index]);
-    if (!value) continue;
-
-    if (value === "--") {
-      seenSearchPattern = true;
-      continue;
-    }
-
-    if (value === "--ignore-file" || value === "--file" || value === "-f") {
-      tokens[index].kind = "proven-non-path";
-      const file = tokens[index + 1];
-      if (file) {
-        if (file.kind === "dynamic") file.dynamicRole = "filesystem-reference";
-        else file.kind = "filesystem-reference";
-      }
-      index++;
-      continue;
-    }
-
-    const attachedFileOption = ["--ignore-file=", "--file="].find((prefix) =>
-      value.startsWith(prefix),
-    );
-    if (attachedFileOption) {
-      tokens[index] = {
-        ...tokens[index],
-        kind: "filesystem-reference",
-        value: value.slice(attachedFileOption.length),
-      };
-      continue;
-    }
-
-    if (value.startsWith("-f") && value !== "-f") {
-      tokens[index] = {
-        ...tokens[index],
-        kind: "filesystem-reference",
-        value: value.slice(2),
-      };
-      continue;
-    }
-
-    if (value === "--glob" || value === "-g") {
-      const pattern = tokens[index + 1];
-      if (pattern) {
-        if (pattern.kind === "dynamic") pattern.dynamicRole = "argument";
-        pattern.kind = "pattern";
-      }
-      index++;
-      continue;
-    }
-
-    if (value === "--regexp" || value === "-e") {
-      const pattern = tokens[index + 1];
-      if (pattern) {
-        if (pattern.kind === "dynamic") pattern.dynamicRole = "argument";
-        pattern.kind = "pattern";
-      }
-      seenSearchPattern = true;
-      index++;
-      continue;
-    }
-
-    if (value.startsWith("--glob=")) {
-      tokens[index] = {
-        ...tokens[index],
-        kind: "pattern",
-        value: value.slice("--glob=".length),
-      };
-      continue;
-    }
-
-    if (value.startsWith("-g") && value !== "-g") {
-      tokens[index] = {
-        ...tokens[index],
-        kind: "pattern",
-        value: value.slice(2),
-      };
-      continue;
-    }
-
-    if (!value.startsWith("-") && !seenSearchPattern) {
-      tokens[index] = {
-        ...tokens[index],
-        kind: "pattern",
-      };
-      seenSearchPattern = true;
-    }
-  }
 }
 
 function classifyGitArguments(

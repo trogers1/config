@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   extractCommandSubstitutions,
   extractShellCommands,
@@ -11,6 +11,7 @@ import {
   displayPath,
   evaluatePathByPattern,
   isOutside,
+  loadPathPolicies,
   matchesGlobPattern,
   resolveRequestedPath,
   type PathPolicyDecision,
@@ -64,6 +65,14 @@ describe("shell path policy", () => {
       { pattern: "/tmp/**", decision: "allow" },
     ],
   } satisfies ProfilePolicy;
+
+  beforeEach(() => {
+    loadPathPolicies({
+      scopeRules: [],
+      policies: [policy],
+      startupCwd: process.cwd(),
+    });
+  });
 
   it("matches root, nested, and outside glob paths", () => {
     expect(matchesGlobPattern("**/.env", ".env")).toBe(true);
@@ -144,7 +153,8 @@ describe("shell path policy", () => {
       ),
     ).toMatchObject({
       decision: "deny",
-      path: "/workspace/repository",
+      // Reported as the kernel receives it: `..` applies to what precedes it.
+      path: [root, "..", "repository"].join("/"),
     });
   });
 

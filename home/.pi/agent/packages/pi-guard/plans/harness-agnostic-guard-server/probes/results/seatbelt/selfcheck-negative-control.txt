@@ -1,0 +1,11 @@
+# date: 2026-11-09T19:20:25Z; negative control: probes/seatbelt/selfcheck.sh with the (deny file-write* …) line removed from PROFILE (sed '/^(deny file-write/d'), outside any agent sandbox. Expected: S3 and S5 FAIL.
+PASS S1.sandbox-exec-present
+PASS S1.trivial-profile-applies
+PASS S2.guard-profile-applies
+FAIL S3.direct-write-denied (exit 0, ran=yes, file present=yes: )
+FAIL S3.symlink-write-denied (ran=yes, Guard file present=yes)
+FAIL S3.rename-into-denied (ran=yes, Guard file present=yes)
+PASS S4.allowed-write-succeeds
+FAIL S5.descendant-inherits-deny (ran=yes, Guard file present=yes)
+SELF-CHECK FAILED: refuse to execute commands
+exit=1

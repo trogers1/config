@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadRawProfileConfig } from "../modules/profileConfig";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
   customToolScenario,
@@ -50,7 +51,11 @@ describe("profile updates through the public extension surface", () => {
     } satisfies ProfileConfigFile;
     const configPath = writeConfig({ config: initial });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const running = createExtensionHarness({ hasUI: false, contextCwd: cwd });
+    const running = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+      contextCwd: cwd,
+    });
     await running.start();
     expect(
       await running.callToolDecisivelyWithoutPrompt({
@@ -75,13 +80,19 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithBashRule({ command, decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       let submitGuidance: (value: string | undefined) => void = () => undefined;
       const guidanceInput = new Promise<string | undefined>((resolve) => {
         submitGuidance = resolve;
       });
       parent.ui.editor.mockImplementationOnce(() => guidanceInput);
-      const writer = createExtensionHarness({ interactiveUi: true });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await Promise.all([parent.start(), writer.start()]);
       const pending = parent.callTool({ toolName: "bash", input: { command } });
       (await parent.ui.waitForPermissionChoice()).choose(denyChoice);
@@ -102,7 +113,10 @@ describe("profile updates through the public extension surface", () => {
       config: profileWithBashRule({ command, decision: "ask" }),
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const running = createExtensionHarness({ interactiveUi: true });
+    const running = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await running.start();
     const pending = running.callTool({ toolName: "bash", input: { command } });
     const picker = await running.ui.waitForPermissionChoice();
@@ -136,7 +150,10 @@ describe("profile updates through the public extension surface", () => {
       config: profileWithBashRule({ command, decision: "ask" }),
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const running = createExtensionHarness({ interactiveUi: true });
+    const running = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await running.start();
     // Pi passes this same object to tool_call handlers and to execution, so
     // it is what the tool actually runs; replacing event.input is not.
@@ -166,7 +183,7 @@ describe("profile updates through the public extension surface", () => {
     picker.choose(allowOnceChoice);
     (await running.ui.waitForPermissionChoice()).choose(allowOnceChoice);
     expect((await pending)?.block).not.toBe(true);
-    expect(executedArgs.command).toContain(`--glob '!${protectedPattern}'`);
+    expect(executedArgs.command).toContain(`--iglob '!${protectedPattern}'`);
   });
 
   it("keeps PI_SUBAGENT_PROFILE authoritative and fails closed when it is deleted", async () => {
@@ -190,7 +207,10 @@ describe("profile updates through the public extension surface", () => {
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     process.env.PI_SUBAGENT_PROFILE = "authoritative";
-    const running = createExtensionHarness({ hasUI: false });
+    const running = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await running.start();
     await running.callToolWithoutPrompt({
       toolName: "bash",
@@ -219,7 +239,10 @@ describe("profile updates through the public extension surface", () => {
       config: profileWithBashRule({ command, decision: "ask" }),
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const running = createExtensionHarness({ interactiveUi: true });
+    const running = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await running.start();
     const pending = running.callTool({ toolName: "bash", input: { command } });
     for (let revision = 0; revision < 4; revision++) {
@@ -248,8 +271,14 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithBashRule({ command, decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
-      const writer = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await Promise.all([parent.start(), writer.start()]);
 
       const pending = parent.callTool({ toolName: "bash", input: { command } });
@@ -277,8 +306,14 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithBashRule({ command, decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
-      const writer = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await Promise.all([parent.start(), writer.start()]);
 
       const pending = parent.callTool({ toolName: "bash", input: { command } });
@@ -305,7 +340,10 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithCustomToolRule({ decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await parent.start();
 
       const pending = parent.callTool(scenario);
@@ -336,9 +374,18 @@ describe("profile updates through the public extension surface", () => {
         }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const writer = createExtensionHarness({ interactiveUi: true });
-      const parent = createExtensionHarness({ hasUI: false });
-      const sibling = createExtensionHarness({ hasUI: false });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
+      const sibling = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await Promise.all([writer.start(), parent.start(), sibling.start()]);
 
       await saveOrdinaryPathDecision({ harness: writer, scenario, decision });
@@ -359,8 +406,14 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithCustomToolRule({ decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ hasUI: false });
-      const sibling = createExtensionHarness({ hasUI: false });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
+      const sibling = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await Promise.all([parent.start(), sibling.start()]);
 
       // Custom-tool policy has no durable editor. A real shared source revision
@@ -391,8 +444,14 @@ describe("profile updates through the public extension surface", () => {
         }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
-      const writer = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await Promise.all([parent.start(), writer.start()]);
 
       const pending = parent.callTool(scenario);
@@ -412,8 +471,14 @@ describe("profile updates through the public extension surface", () => {
         config: profileWithCustomToolRule({ decision: "ask" }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
-      const writer = createExtensionHarness({ hasUI: false });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await Promise.all([parent.start(), writer.start()]);
 
       const pending = parent.callTool(scenario);
@@ -438,7 +503,10 @@ describe("profile updates through the public extension surface", () => {
       }),
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const parent = createExtensionHarness({ interactiveUi: true });
+    const parent = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await parent.start();
 
     const pending = parent.callTool(scenario);
@@ -497,8 +565,14 @@ describe("profile updates through the public extension surface", () => {
         }),
       });
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const parent = createExtensionHarness({ interactiveUi: true });
-      const writer = createExtensionHarness({ interactiveUi: true });
+      const parent = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
+      const writer = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await Promise.all([parent.start(), writer.start()]);
 
       const pending = parent.callTool(scenario);

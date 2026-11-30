@@ -1,0 +1,28 @@
+# 2026-11-09 rerun after review: grep now includes plugins and apps. cmd: sh 00-offline-inventory.sh
+probe root: $TMPDIR//codex-guard-probe.2tRfBy
+codex-cli 0.162.0-alpha.17.2
+50ab38ba21d0d9f8346f32f41848382f15b556190f3c7a07e885a4fb73e379c8  /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex: code object is not signed at all
+Identifier=com.openai.codex
+TeamIdentifier=2DC432GLL2
+Runtime Version=26.0.0
+apps                                     stable             true
+browser_use                              stable             true
+code_mode_host                           stable             true
+computer_use                             stable             true
+daemon_auto_start                        stable             true
+hooks                                    stable             true
+multi_agent                              stable             true
+network_proxy                            experimental       false
+plugins                                  stable             true
+shell_zsh_fork                           under development  false
+unified_exec                             stable             true
+HookEventName: ['preToolUse', 'permissionRequest', 'postToolUse', 'preCompact', 'postCompact', 'sessionStart', 'sessionEnd', 'userPromptSubmit', 'subagentStart', 'subagentStop', 'stop', 'interrupt']
+HookSource: ['system', 'user', 'project', 'mdm', 'sessionFlags', 'plugin', 'cloudRequirements', 'cloudManagedConfig', 'legacyManagedConfigFile', 'legacyManagedConfigMdm', 'unknown']
+ThreadItem types: ['userMessage', 'hookPrompt', 'agentMessage', 'functionCallOutput', 'plan', 'reasoning', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'imageView', 'sleep', 'imageGeneration', 'enteredReviewMode', 'exitedReviewMode', 'contextCompaction']
+requirements {'supportsIndependentSpeedModes': True, 'requirements': None}
+hook preToolUse matcher= .* trust= untrusted enabled= True timeoutSec= 900 source= user
+hook permissionRequest matcher= .* trust= untrusted enabled= True timeoutSec= 99999 source= user
+hook sessionStart matcher= .* trust= untrusted enabled= True timeoutSec= 1 source= user
+hook userPromptSubmit matcher= None trust= untrusted enabled= True timeoutSec= 600 source= user
+warnings [] errors []

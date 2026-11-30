@@ -379,7 +379,9 @@ describe("sandbox unavailable-backend lifecycle", () => {
     },
   );
 
-  it("uses explicit warn fallback visibly for both Bash entry points", async () => {
+  // RPL: `onUnavailable: "warn"` becomes an explicit diagnostic instead of an
+  // unsandboxed fallback (Phase 4 step 11).
+  it("RPL: uses explicit warn fallback visibly for both Bash entry points", async () => {
     setSandboxBackendForTesting(unavailableBackend());
     process.env.PI_GUARD_PROFILE_CONFIG = writeTempProfileConfig({
       defaultProfile: "warn",

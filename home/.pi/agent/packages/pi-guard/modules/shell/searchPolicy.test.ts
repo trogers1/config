@@ -1,8 +1,36 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   injectGrepProtectedPathGlob,
   injectRipgrepProtectedPathGlobs,
 } from "./searchPolicy";
+
+/** Where the searches start: this package, which every relative rule names. */
+const locations = {
+  cwd: process.cwd(),
+  searchCwd: process.cwd(),
+  startupCwd: process.cwd(),
+};
+
+/** The command after Guard appends its exclusions; throws if it refuses. */
+function searchCommand({
+  command,
+  protectedPathRules,
+}: Pick<
+  Parameters<typeof injectRipgrepProtectedPathGlobs>[0],
+  "command" | "protectedPathRules"
+>): string {
+  const injected = injectRipgrepProtectedPathGlobs({
+    command,
+    cwd: locations.cwd,
+    startupCwd: locations.startupCwd,
+    protectedPathRules,
+  });
+  if ("reason" in injected) throw new Error(injected.reason);
+  return injected.command;
+}
 
 const rules = [
   { pattern: "**/.env*", decision: "deny" as const },
@@ -27,71 +55,114 @@ describe("shell search policy", () => {
     // Exception files remain reachable because ripgrep searches explicitly
     // named paths regardless of globs.
     expect(
-      injectRipgrepProtectedPathGlobs(
-        "rg --glob '**/*.ts' DATABASE_URL .",
-        rules,
-      ),
+      searchCommand({
+        command: "rg --glob '**/*.ts' DATABASE_URL .",
+        protectedPathRules: rules,
+      }),
     ).toBe(
-      "rg --glob '**/*.ts' DATABASE_URL . --glob '!**/.env*' --glob '!**/.git/**'",
+      "rg --glob '**/*.ts' DATABASE_URL . --iglob '!**/.env*' --iglob '!**/.git/**'",
     );
   });
 
   it("mutates the common TypeScript glob search safely", () => {
     expect(
-      injectRipgrepProtectedPathGlobs("rg --glob '**/*.ts' PATTERN .", rules),
+      searchCommand({
+        command: "rg --glob '**/*.ts' PATTERN .",
+        protectedPathRules: rules,
+      }),
     ).toBe(
-      "rg --glob '**/*.ts' PATTERN . --glob '!**/.env*' --glob '!**/.git/**'",
+      "rg --glob '**/*.ts' PATTERN . --iglob '!**/.env*' --iglob '!**/.git/**'",
     );
   });
 
   it("derives search globs from non-env profile patterns", () => {
     expect(
-      injectRipgrepProtectedPathGlobs("rg TOKEN .", [
+      searchCommand({
+        command: "rg TOKEN .",
+        protectedPathRules: [
+          { pattern: "**/.db", decision: "deny" },
+          { pattern: "**/credentials.json", decision: "deny" },
+        ],
+      }),
+    ).toBe("rg TOKEN . --iglob '!**/.db' --iglob '!**/credentials.json'");
+    const input: { path: string; glob?: string } = { path: "." };
+    injectGrepProtectedPathGlob({
+      input,
+      ...locations,
+      protectedPathRules: [
         { pattern: "**/.db", decision: "deny" },
         { pattern: "**/credentials.json", decision: "deny" },
-      ]),
-    ).toBe("rg TOKEN . --glob '!**/.db' --glob '!**/credentials.json'");
-    const input: { path: string; glob?: string } = { path: "." };
-    injectGrepProtectedPathGlob(input, [
-      { pattern: "**/.db", decision: "deny" },
-      { pattern: "**/credentials.json", decision: "deny" },
-    ]);
+      ],
+    });
     expect(input.glob).toBe("!{**/.db,**/credentials.json}");
   });
 
   it("does not inject globs when the profile has no protected paths", () => {
-    expect(injectRipgrepProtectedPathGlobs("rg TOKEN .", [])).toBe(
-      "rg TOKEN .",
-    );
+    expect(
+      searchCommand({ command: "rg TOKEN .", protectedPathRules: [] }),
+    ).toBe("rg TOKEN .");
     const input: { path: string; glob?: string } = { path: "." };
-    expect(injectGrepProtectedPathGlob(input, [])).toBeUndefined();
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: [],
+      }),
+    ).toBeUndefined();
     expect(input.glob).toBeUndefined();
   });
 
   it("does not inject search globs for allow-only protected rules", () => {
-    expect(injectRipgrepProtectedPathGlobs("rg TOKEN .", allowOnlyRules)).toBe(
-      "rg TOKEN .",
-    );
+    expect(
+      searchCommand({
+        command: "rg TOKEN .",
+        protectedPathRules: allowOnlyRules,
+      }),
+    ).toBe("rg TOKEN .");
     const input: { path: string; glob?: string } = { path: "." };
-    expect(injectGrepProtectedPathGlob(input, allowOnlyRules)).toBeUndefined();
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: allowOnlyRules,
+      }),
+    ).toBeUndefined();
     expect(input.glob).toBeUndefined();
   });
 
   it("still injects deny globs for an allowed directory with a denied descendant", () => {
+    // rg's paths under a root inside its cwd are relative to that cwd, so the
+    // relative rule is re-spelled there (plus its absolute fallback).
+    const directory = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-search-")),
+    );
+    onTestFinished(() => fs.rmSync(directory, { recursive: true }));
+    fs.mkdirSync(path.join(directory, "safe"));
     const input: { path: string; glob?: string } = { path: "safe" };
     expect(
-      injectGrepProtectedPathGlob(
+      injectGrepProtectedPathGlob({
         input,
-        allowedDirectoryWithDeniedDescendantRules,
-      ),
+        cwd: directory,
+        searchCwd: directory,
+        startupCwd: directory,
+        protectedPathRules: allowedDirectoryWithDeniedDescendantRules,
+      }),
     ).toBeUndefined();
-    expect(input.glob).toBe("!safe/.env.secret");
+    expect(input.glob).toBe(
+      `!{**${path.join(directory, "safe/.env.secret")},safe/.env.secret}`,
+    );
   });
 
   it("builds the built-in grep exclusion from every configured pattern", () => {
     const input: { path: string; glob?: string } = { path: "." };
 
-    expect(injectGrepProtectedPathGlob(input, rules)).toBeUndefined();
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: rules,
+      }),
+    ).toBeUndefined();
     expect(input.glob).toBe("!{**/.env*,**/.git/**}");
   });
 
@@ -101,12 +172,20 @@ describe("shell search policy", () => {
       glob: "**/*",
     };
 
-    expect(injectGrepProtectedPathGlob(input, rules)).toContain(
-      "Pi's built-in grep forwards only one --glob to ripgrep",
-    );
-    expect(injectGrepProtectedPathGlob(input, rules)).toContain(
-      "rg --glob '**/*.ts' 'PATTERN' .",
-    );
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: rules,
+      }),
+    ).toContain("Pi's built-in grep forwards only one --glob to ripgrep");
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: rules,
+      }),
+    ).toContain("rg --glob '**/*.ts' 'PATTERN' .");
     expect(input.glob).toBe("**/*");
   });
 
@@ -114,7 +193,13 @@ describe("shell search policy", () => {
     const input: { path: string; glob?: string } = {
       path: "nested/.env.template",
     };
-    expect(injectGrepProtectedPathGlob(input, rules)).toBeUndefined();
+    expect(
+      injectGrepProtectedPathGlob({
+        input,
+        ...locations,
+        protectedPathRules: rules,
+      }),
+    ).toBeUndefined();
     expect(input.glob).toBe("!{**/.env*,**/.git/**}");
   });
 });

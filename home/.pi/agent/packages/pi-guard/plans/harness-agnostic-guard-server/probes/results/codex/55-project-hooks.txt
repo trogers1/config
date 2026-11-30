@@ -1,0 +1,2 @@
+OBSERVED project hook [-s workspace-write -c approval_policy=never]: hook runs=2 deny-step=blocked rewrite-seatbelt=not-run
+OBSERVED project hook [-s danger-full-access -c approval_policy=never]: hook runs=2 deny-step=blocked rewrite-seatbelt=RAN

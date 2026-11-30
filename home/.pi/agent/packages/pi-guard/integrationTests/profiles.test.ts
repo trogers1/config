@@ -23,17 +23,23 @@ import {
   createExtensionHarness,
   lastCallArgument,
 } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
+import { classifyShell } from "../modules/shell/classify";
+import { protectedSearchGlobs } from "../modules/shell/pathPolicy";
 import { profileDraftDiscardTitle } from "../modules/profileAuthoringPresentation";
 import { defaultProtectedPathRules } from "../modules/protectedPaths";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 
-const defaultProtectedDenyPatterns = defaultProtectedPathRules
-  .filter((rule) => rule.decision === "deny")
-  .map((rule) => rule.pattern);
-const defaultProtectedSearchGlob = `!{${defaultProtectedDenyPatterns.join(",")}}`;
-const defaultProtectedRipgrepArguments = defaultProtectedDenyPatterns
-  .map((pattern) => `--glob '!${pattern}'`)
-  .join(" ");
+/** The exclusions the default rules add to every search, whatever its roots. */
+function defaultProtectedExclusions(): readonly string[] {
+  return protectedSearchGlobs({
+    roots: undefined,
+    cwd: undefined,
+    searchCwd: undefined,
+    startupCwd: process.cwd(),
+    protectedPathRules: defaultProtectedPathRules,
+  }).map((glob) => `!${glob}`);
+}
 
 const missingProfileConfigPath = path.resolve(
   "integrationTests/fixtures/does-not-exist.jsonc",
@@ -77,6 +83,7 @@ async function createShortcutHarness({
   });
   const sessionManager = SessionManager.inMemory(cwd);
   const harness = createExtensionHarness({
+    extensionTools: otherExtensionTools,
     ...options,
     contextCwd: cwd,
     sessionManager,
@@ -125,7 +132,9 @@ describe("permissions extension", () => {
 
   it("selects the subagent profile from the environment", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:read-only");
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
 
     await harness.start();
 
@@ -168,7 +177,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const denied = await harness.callTool({
@@ -205,7 +216,10 @@ describe("permissions extension", () => {
       ),
     );
 
-    const interactive = createExtensionHarness({ confirm: false });
+    const interactive = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await interactive.start();
     await expect(
       interactive.callToolWithoutPrompt({
@@ -214,7 +228,10 @@ describe("permissions extension", () => {
       }),
     ).resolves.toBeUndefined();
 
-    const nonInteractive = createExtensionHarness({ hasUI: false });
+    const nonInteractive = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await nonInteractive.start();
     await expect(
       nonInteractive.callTool({
@@ -246,7 +263,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -346,7 +365,10 @@ describe("permissions extension", () => {
           }),
         ),
       );
-      const harness = createExtensionHarness({ confirm: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        confirm: false,
+      });
       await harness.start();
 
       const result = await harness.callTool({
@@ -395,7 +417,10 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness({ confirm: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: true,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -430,7 +455,10 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness({ confirm: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: true,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -465,7 +493,10 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness({ confirm: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: true,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -506,7 +537,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -529,7 +562,9 @@ describe("permissions extension", () => {
 
   it("uses the shipped base profile when no custom profile module exists", async () => {
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", missingProfileConfigPath);
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     expect(
@@ -551,7 +586,9 @@ describe("permissions extension", () => {
   });
 
   it("explains the exact built-in composition chain through the registered command", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await harness.runCommand({
@@ -560,13 +597,15 @@ describe("permissions extension", () => {
     });
 
     expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toContain(
-      "Composition: ruleset:codemode → ruleset:subagents → ruleset:shell → ruleset:git → ruleset:packageManagers → ruleset:deps-mutations-guard → ruleset:shell-guards → ruleset:path-guards → ruleset:go-runtime-commands → ruleset:rust-test → builtin:default",
+      "Composition: ruleset:codemode → ruleset:subagents → ruleset:shell → ruleset:git → ruleset:packageManagers → ruleset:deps-mutations-guard → ruleset:shell-guards → ruleset:path-guards → ruleset:go-runtime-commands → ruleset:rust-test → ruleset:harness-config-ask → builtin:default",
     );
   });
 
   it("explains a denial from PI_SUBAGENT_PERMISSIBLE_GLOBS through the registered command", async () => {
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "src/**");
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const enforced = await harness.callTool({
@@ -609,7 +648,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const enforced = await harness.callTool({
@@ -662,7 +703,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await expect(
@@ -704,7 +747,9 @@ describe("permissions extension", () => {
     "explains the exact non-default composition chain for %s through the registered command",
     async (profileName, expectedChain) => {
       vi.stubEnv("PI_SUBAGENT_PROFILE", profileName);
-      const harness = createExtensionHarness();
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+      });
       await harness.start();
 
       await harness.runCommand({
@@ -745,7 +790,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await harness.runCommand({
@@ -764,7 +811,10 @@ describe("permissions extension", () => {
     // extension and selection took effect.
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", customProfileConfigPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", "fixture-read-only");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
@@ -778,7 +828,10 @@ describe("permissions extension", () => {
   it("keeps protected exceptions subject to ordinary policy and reports protected-path guidance", async () => {
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", customProfileConfigPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", "protected-matrix");
-    const harness = createExtensionHarness({ confirm: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await harness.start();
 
     const exceptionResult = await harness.callTool({
@@ -824,7 +877,10 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness({ confirm: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await harness.start();
 
     const authored = await harness.callTool({
@@ -869,7 +925,10 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness({ confirm: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await harness.start();
 
     const result = await harness.callTool({
@@ -919,9 +978,15 @@ describe("permissions extension", () => {
 
     try {
       vi.stubEnv("PI_GUARD_PROFILE_CONFIG", firstConfigPath);
-      const firstHarness = createExtensionHarness({ hasUI: false });
+      const firstHarness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       vi.stubEnv("PI_GUARD_PROFILE_CONFIG", secondConfigPath);
-      createExtensionHarness({ hasUI: false });
+      createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
 
       await firstHarness.start();
       await expect(
@@ -936,7 +1001,9 @@ describe("permissions extension", () => {
   });
 
   it("does not require directory globs for a profile to be selected", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     expect(
@@ -969,6 +1036,7 @@ describe("permissions extension", () => {
 
     vi.spyOn(process, "cwd").mockReturnValue("/workspace/coaching/example");
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       contextCwd: "/workspace/coaching/example",
     });
     await harness.start();
@@ -1001,7 +1069,10 @@ describe("permissions extension", () => {
       "nested",
     );
     vi.spyOn(process, "cwd").mockReturnValue(startupDirectory);
-    const harness = createExtensionHarness({ contextCwd: startupDirectory });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      contextCwd: startupDirectory,
+    });
     await harness.start();
 
     expect(
@@ -1034,7 +1105,10 @@ describe("permissions extension", () => {
       "fixtures",
     );
     vi.spyOn(process, "cwd").mockReturnValue(startupDirectory);
-    const harness = createExtensionHarness({ contextCwd: startupDirectory });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      contextCwd: startupDirectory,
+    });
     await harness.start();
 
     expect(
@@ -1061,6 +1135,7 @@ describe("permissions extension", () => {
 
     vi.spyOn(process, "cwd").mockReturnValue("/workspace/project");
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       contextCwd: "/workspace/project",
       entries: [
         {
@@ -1083,7 +1158,10 @@ describe("permissions extension", () => {
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", customProfileConfigPath);
 
     vi.spyOn(process, "cwd").mockReturnValue("/workspace");
-    const harness = createExtensionHarness({ contextCwd: "/workspace" });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      contextCwd: "/workspace",
+    });
     await harness.start();
 
     expect(
@@ -1091,9 +1169,12 @@ describe("permissions extension", () => {
     ).toContain("address-comments");
   });
 
-  it("lets PI_SUBAGENT_PROFILE override a persisted profile on resume", async () => {
+  // RPL: environment variables cannot grant authority; the daemon takes the
+  // worker profile from lineage, not PI_SUBAGENT_PROFILE (D10, D17).
+  it("RPL: lets PI_SUBAGENT_PROFILE override a persisted profile on resume", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       hasUI: false,
       entries: [
         {
@@ -1117,12 +1198,15 @@ describe("permissions extension", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("lets PI_SUBAGENT_PROFILE override a configured profile directory", async () => {
+  // RPL: environment variables cannot grant authority; the daemon takes the
+  // worker profile from lineage, not PI_SUBAGENT_PROFILE (D10, D17).
+  it("RPL: lets PI_SUBAGENT_PROFILE override a configured profile directory", async () => {
     // The checked-in fixture binds review-tools to /workspace.
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", customProfileConfigPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
 
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       contextCwd: "/workspace/project",
       hasUI: false,
     });
@@ -1142,7 +1226,10 @@ describe("permissions extension", () => {
   it("treats a plain PI_SUBAGENT_PERMISSIBLE_GLOBS path as including its descendants", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
@@ -1169,7 +1256,10 @@ describe("permissions extension", () => {
   it("leaves dedicated read tools at the profile's normal read access under PI_SUBAGENT_PERMISSIBLE_GLOBS", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     // The scope layer narrows edit/write and Bash only; dedicated read tools
@@ -1194,7 +1284,10 @@ describe("permissions extension", () => {
   it("does not let a permissive subagent write glob widen the selected profile", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:read-only");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     const denied = await harness.callTool({
@@ -1216,7 +1309,10 @@ describe("permissions extension", () => {
 
   it("provides a non-interactive worker profile", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
@@ -1237,7 +1333,10 @@ describe("permissions extension", () => {
   it("allows Go formatting while preserving delegated scope and protected paths", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "tests/cli/**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
@@ -1263,7 +1362,10 @@ describe("permissions extension", () => {
       path.resolve("../../pi-guard/profiles.jsonc"),
     );
     vi.stubEnv("PI_SUBAGENT_PROFILE", "sidecar-comments");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
@@ -1293,7 +1395,10 @@ describe("permissions extension", () => {
   it("does not mistake Go and mise arguments for paths under a narrow subagent scope", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/allowed.ts");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     for (const command of [
@@ -1380,7 +1485,10 @@ describe("permissions extension", () => {
       "git log HEAD.. --",
       "git diff ..HEAD --",
     ])("allows non-filesystem operands: %s", async (command) => {
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       await expect(
         harness.callToolWithoutPrompt({
@@ -1421,7 +1529,11 @@ describe("permissions extension", () => {
       expect(git({ args: ["diff", "--name-only", revisionRange] }).trim()).toBe(
         revisionRange,
       );
-      const harness = createExtensionHarness({ hasUI: false, contextCwd: cwd });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+        contextCwd: cwd,
+      });
       await harness.start();
       const denied = await harness.callTool({
         toolName: "bash",
@@ -1442,7 +1554,10 @@ describe("permissions extension", () => {
     });
 
     it("reports the actual discovery root in the original combined command", async () => {
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       const denied = await harness.callTool({
         toolName: "bash",
@@ -1467,7 +1582,10 @@ describe("permissions extension", () => {
       "git diff ./outside..HEAD",
       "git diff ../outside..HEAD",
     ])("still denies filesystem operands: %s", async (command) => {
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
       const denied = await harness.callTool({
         toolName: "bash",
@@ -1482,15 +1600,18 @@ describe("permissions extension", () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv(
       "PI_SUBAGENT_PERMISSIBLE_GLOBS",
-      "modules/allowed.ts,tests/unit/**,.env",
+      "modules/policy.ts,tests/unit/**,.env",
     );
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
       harness.callToolWithoutPrompt({
         toolName: "write",
-        input: { path: "modules/allowed.ts", content: "allowed" },
+        input: { path: "modules/policy.ts", content: "allowed" },
       }),
     ).resolves.toBeUndefined();
     await expect(
@@ -1502,13 +1623,13 @@ describe("permissions extension", () => {
     await expect(
       harness.callToolWithoutPrompt({
         toolName: "bash",
-        input: { command: "git log --oneline > modules/allowed.ts" },
+        input: { command: "git log --oneline > modules/policy.ts" },
       }),
     ).resolves.toBeUndefined();
     await expect(
       harness.callToolWithoutPrompt({
         toolName: "bash",
-        input: { command: "rg needle modules/allowed.ts" },
+        input: { command: "rg needle modules/policy.ts" },
       }),
     ).resolves.toBeUndefined();
 
@@ -1562,13 +1683,16 @@ describe("permissions extension", () => {
   it("enforces basename, redirection, and --no-index operands under PI_SUBAGENT_PERMISSIBLE_GLOBS=modules/**", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
       harness.callToolWithoutPrompt({
         toolName: "bash",
-        input: { command: "rg needle modules/allowed.ts" },
+        input: { command: "rg needle modules/policy.ts" },
       }),
     ).resolves.toBeUndefined();
 
@@ -1590,7 +1714,10 @@ describe("permissions extension", () => {
   it("blocks dynamic Git diff operands under PI_SUBAGENT_PERMISSIBLE_GLOBS", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     const denied = await harness.callTool({
@@ -1604,20 +1731,25 @@ describe("permissions extension", () => {
   it("allows a basename after entering a directory inside the subagent scope", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/**");
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
 
     await expect(
       harness.callToolWithoutPrompt({
         toolName: "bash",
-        input: { command: "cd modules; rg needle package.json" },
+        input: { command: "cd modules; rg needle policy.ts" },
       }),
     ).resolves.toBeUndefined();
   });
 
   it("fails startup for an unknown subagent profile", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "missing");
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
 
     await expect(harness.start()).resolves.toBeUndefined();
     expect(harness.errors).toHaveLength(0);
@@ -1645,6 +1777,7 @@ describe("permissions extension", () => {
     try {
       vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
       const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
         entries: [
           {
             type: "custom",
@@ -1686,7 +1819,10 @@ describe("permissions extension", () => {
     try {
       vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
       vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
-      const harness = createExtensionHarness({ hasUI: false });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
       await harness.start();
 
       expect(lastCallArgument({ mock: harness.ui.setStatus, index: 1 })).toBe(
@@ -1705,7 +1841,9 @@ describe("permissions extension", () => {
   });
 
   it("rejects commands and tools before start", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
 
     await expect(
       harness.callTool({ toolName: "bash", input: { command: "git status" } }),
@@ -1716,7 +1854,9 @@ describe("permissions extension", () => {
   });
 
   it("starts in the configured default profile and clears its status on shutdown", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
 
     await harness.start();
 
@@ -1735,7 +1875,9 @@ describe("permissions extension", () => {
   });
 
   it("opens the picker, validates, autocompletes, and switches profiles through /profile-select", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await harness.runCommand({ name: "profile-select" });
@@ -1788,46 +1930,62 @@ describe("permissions extension", () => {
     ).toContain("builtin:read-only");
   });
 
-  it("keeps synchronous profile completions stale until a guarded refresh adopts a changed source", async () => {
-    const profileSource = ({ name }: { readonly name: string }) =>
-      JSON.stringify({
-        defaultProfile: name,
-        profiles: {
-          [name]: {
-            description: `Completion profile ${name}.`,
-            extends: ["builtin:default"],
+  // The chmod probe below proves nothing as root, which can read any file.
+  // Residual: completions that caught EACCES and fell back to the snapshot
+  // would also pass.
+  it.skipIf(process.getuid?.() === 0)(
+    "keeps synchronous profile completions stale until a guarded refresh adopts a changed source",
+    async () => {
+      const profileSource = ({ name }: { readonly name: string }) =>
+        JSON.stringify({
+          defaultProfile: name,
+          profiles: {
+            [name]: {
+              description: `Completion profile ${name}.`,
+              extends: ["builtin:default"],
+            },
           },
-        },
+        });
+      const configPath = writeTempConfig(profileSource({ name: "first" }));
+      vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
       });
-    const configPath = writeTempConfig(profileSource({ name: "first" }));
-    vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
-    const harness = createExtensionHarness();
-    await harness.start();
-    fs.writeFileSync(configPath, profileSource({ name: "second" }));
-    const read = vi.spyOn(fs, "readFileSync");
-    read.mockClear();
+      await harness.start();
+      fs.writeFileSync(configPath, profileSource({ name: "second" }));
 
-    const stale = await harness
-      .command({ name: "profile-select" })
-      .getArgumentCompletions?.("");
-    expect(stale?.map((completion) => completion.value)).toContain("first");
-    expect(stale?.map((completion) => completion.value)).not.toContain(
-      "second",
-    );
-    expect(read).not.toHaveBeenCalled();
+      // Completions must not read the source: while it is unreadable, any read
+      // throws, so they can only succeed from the adopted snapshot.
+      fs.chmodSync(configPath, 0o000);
+      const stale = await (async () => {
+        try {
+          return await harness
+            .command({ name: "profile-select" })
+            .getArgumentCompletions?.("");
+        } finally {
+          fs.chmodSync(configPath, 0o600);
+        }
+      })();
+      expect(stale?.map((completion) => completion.value)).toContain("first");
+      expect(stale?.map((completion) => completion.value)).not.toContain(
+        "second",
+      );
 
-    await harness.callToolWithoutPrompt({
-      toolName: "bash",
-      input: { command: "git status --short" },
-    });
-    const adopted = await harness
-      .command({ name: "profile-select" })
-      .getArgumentCompletions?.("");
-    expect(adopted?.map((completion) => completion.value)).toContain("second");
-    expect(adopted?.map((completion) => completion.value)).not.toContain(
-      "first",
-    );
-  });
+      await harness.callToolWithoutPrompt({
+        toolName: "bash",
+        input: { command: "git status --short" },
+      });
+      const adopted = await harness
+        .command({ name: "profile-select" })
+        .getArgumentCompletions?.("");
+      expect(adopted?.map((completion) => completion.value)).toContain(
+        "second",
+      );
+      expect(adopted?.map((completion) => completion.value)).not.toContain(
+        "first",
+      );
+    },
+  );
 
   it("opens and cancels profile authoring from its shortcut without mutations", async () => {
     const configSource = JSON.stringify({
@@ -1951,11 +2109,14 @@ describe("permissions extension", () => {
   });
 
   it("restores the persisted read-only profile and its tool policy", async () => {
-    const firstSession = createExtensionHarness();
+    const firstSession = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await firstSession.start();
     await firstSession.runCommand({ name: "read-only" });
 
     const resumedSession = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       entries: firstSession.entries,
     });
     await resumedSession.start({ reason: "resume" });
@@ -1972,7 +2133,9 @@ describe("permissions extension", () => {
   });
 
   it("allows and denies real default-profile bash rules through tool_call", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await expect(
@@ -1991,7 +2154,9 @@ describe("permissions extension", () => {
   });
 
   it("allows safe default-profile git inspection commands without allowing mutating variants", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     for (const command of [
@@ -2033,7 +2198,9 @@ describe("permissions extension", () => {
   });
 
   it("applies default write paths to Bash output redirection", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await expect(
@@ -2075,7 +2242,10 @@ describe("permissions extension", () => {
   });
 
   it("applies the same Bash path policy to input redirections", async () => {
-    const harness = createExtensionHarness({ confirm: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await harness.start();
 
     await expect(
@@ -2094,7 +2264,9 @@ describe("permissions extension", () => {
   });
 
   it("denies write-capable find forms in the default profile", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     for (const command of [
@@ -2111,7 +2283,9 @@ describe("permissions extension", () => {
   });
 
   it("protects .env* paths while permitting .env.template", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     for (const toolName of ["read", "grep", "ls"] as const) {
@@ -2134,7 +2308,9 @@ describe("permissions extension", () => {
   });
 
   it("blocks accidental cloud and SSH credential exposure", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     for (const secretPath of [
@@ -2158,7 +2334,9 @@ describe("permissions extension", () => {
   });
 
   it("validates shell reader inputs before broad command allow rules", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     for (const command of [
@@ -2210,7 +2388,10 @@ describe("permissions extension", () => {
       });
       expect(denied).toMatchObject({ block: true });
     }
-    const nonInteractive = createExtensionHarness({ hasUI: false });
+    const nonInteractive = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await nonInteractive.start();
     await expect(
       nonInteractive.callTool({
@@ -2266,7 +2447,9 @@ describe("permissions extension", () => {
       ),
     );
 
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
     const readInput = { path: ".env" };
     const editInput = {
@@ -2305,7 +2488,9 @@ describe("permissions extension", () => {
   });
 
   it("automatically excludes env files from searches", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const builtInGrepInput: {
@@ -2319,7 +2504,11 @@ describe("permissions extension", () => {
         input: builtInGrepInput,
       }),
     ).resolves.toBeUndefined();
-    expect(builtInGrepInput.glob).toBe(defaultProtectedSearchGlob);
+    // Pi's grep forwards one glob, so every exclusion shares one brace.
+    const grepExclusions = builtInGrepInput.glob?.match(/^!\{(.*)\}$/)?.[1];
+    expect(grepExclusions?.split(",").map((glob) => `!${glob}`)).toEqual(
+      expect.arrayContaining([...defaultProtectedExclusions()]),
+    );
 
     const safeGlobInput = {
       path: ".",
@@ -2347,8 +2536,12 @@ describe("permissions extension", () => {
     await expect(
       harness.callToolWithoutPrompt({ toolName: "bash", input: ripgrepInput }),
     ).resolves.toBeUndefined();
-    expect(ripgrepInput.command).toBe(
-      `rg DATABASE_URL . ${defaultProtectedRipgrepArguments}`,
+    const searched = classifyShell(ripgrepInput.command).tokens.filter(
+      ({ kind }) => kind === "pattern",
+    );
+    expect(searched[0]?.value).toBe("DATABASE_URL");
+    expect(searched.slice(1).map(({ value }) => value)).toEqual(
+      expect.arrayContaining([...defaultProtectedExclusions()]),
     );
 
     for (const command of ["grep -R DATABASE_URL .", "git grep DATABASE_URL"]) {
@@ -2375,7 +2568,9 @@ describe("permissions extension", () => {
 
   it("applies profile-specific production overrides", async () => {
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", customProfileConfigPath);
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const defaultCommit = await harness.callTool({
@@ -2408,7 +2603,9 @@ describe("permissions extension", () => {
   });
 
   it("provides a read-only profile for non-destructive git history inspection", async () => {
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     await harness.runCommand({ name: "read-only" });
@@ -2489,7 +2686,7 @@ describe("permissions extension", () => {
 
     const outsideFind = await harness.callTool({
       toolName: "find",
-      input: { path: path.resolve(process.cwd(), "../outside") },
+      input: { path: path.resolve(process.cwd(), "../outside"), pattern: "*" },
     });
     expect(outsideFind).toMatchObject({ block: true });
 
@@ -2506,11 +2703,20 @@ describe("permissions extension", () => {
       expect(denied).toMatchObject({ block: true });
     }
 
-    for (const toolName of ["edit", "write"]) {
-      const denied = await harness.callTool({
-        toolName,
+    for (const request of [
+      {
+        toolName: "edit",
+        input: {
+          path: "notes.md",
+          edits: [{ oldText: "old", newText: "not allowed" }],
+        },
+      },
+      {
+        toolName: "write",
         input: { path: "notes.md", content: "not allowed" },
-      });
+      },
+    ]) {
+      const denied = await harness.callTool(request);
       expect(denied).toMatchObject({ block: true });
     }
 
@@ -2525,7 +2731,10 @@ describe("permissions extension", () => {
       await expect(
         harness.callToolWithoutPrompt({
           toolName: "edit",
-          input: { path: file, oldText: "allowed", newText: "updated" },
+          input: {
+            path: file,
+            edits: [{ oldText: "allowed", newText: "updated" }],
+          },
         }),
       ).resolves.toBeUndefined();
     }
@@ -2539,7 +2748,10 @@ describe("permissions extension", () => {
   });
 
   it("uses readPaths for proven Bash readers and dedicated reads under read-only", async () => {
-    const harness = createExtensionHarness({ hasUI: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await harness.start();
     await harness.runCommand({ name: "read-only" });
 
@@ -2568,7 +2780,10 @@ describe("permissions extension", () => {
   });
 
   it("asks for unspecified commands and fails closed without a UI", async () => {
-    const interactive = createExtensionHarness({ confirm: true });
+    const interactive = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: true,
+    });
     await interactive.start();
     await expect(
       interactive.callTool({
@@ -2578,7 +2793,10 @@ describe("permissions extension", () => {
     ).resolves.toBeUndefined();
     expect(interactive.ui.custom).toHaveBeenCalledOnce();
 
-    const nonInteractive = createExtensionHarness({ hasUI: false });
+    const nonInteractive = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await nonInteractive.start();
     const blocked = await nonInteractive.callTool({
       toolName: "bash",
@@ -2589,7 +2807,10 @@ describe("permissions extension", () => {
   });
 
   it("gates outside paths and denies protected paths through path tools", async () => {
-    const harness = createExtensionHarness({ confirm: false });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      confirm: false,
+    });
     await harness.start();
 
     const outside = await harness.callTool({
@@ -2635,7 +2856,9 @@ describe("permissions extension", () => {
         }),
       ),
     );
-    const harness = createExtensionHarness();
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+    });
     await harness.start();
 
     const denied = await harness.callTool({
@@ -2650,7 +2873,9 @@ describe("permissions extension", () => {
 
   describe("tool selection", () => {
     it("preserves Pi's default active tools on session start", async () => {
-      const harness = createExtensionHarness();
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+      });
       await harness.start();
 
       expect(harness.errors).toHaveLength(0);
@@ -2665,6 +2890,7 @@ describe("permissions extension", () => {
 
     it("preserves the active tool set across profile switches", async () => {
       const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
         activeTools: ["read", "bash", "edit", "write", "webfetch"],
         registeredTools: [
           "read",

@@ -339,6 +339,8 @@ describe("profile updates through the public extension surface", () => {
         switch (tool) {
           case "grep":
             return { path: requestedPath, pattern: "needle" };
+          case "find":
+            return { path: requestedPath, pattern: "*" };
           case "edit":
             return { path: requestedPath, edits: [] };
           case "write":

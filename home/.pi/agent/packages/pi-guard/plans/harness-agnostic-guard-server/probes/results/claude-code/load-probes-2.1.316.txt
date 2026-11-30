@@ -1,0 +1,20 @@
+# Claude Code CLI 2.1.316, rerun 2026-11-09. cmd: WORK_ROOT=$TMPDIR/cc-load2 sh probes/claude-code/run_load_probes.sh  (LD1-LD7)
+OBSERVED LD1.project-mcp.default                        server-started=yes tool-ran=yes 1 deny-ish debug lines
+OBSERVED LD1.project-mcp.user-enableAllProjectMcpServers-true server-started=yes tool-ran=yes 1 deny-ish debug lines
+OBSERVED LD1.project-mcp.user-enableAllProjectMcpServers-false server-started=yes tool-ran=yes 1 deny-ish debug lines
+OBSERVED LD1.project-mcp.user-deniedMcpServers          server-started=no tool-ran=no 15 deny-ish debug lines
+OBSERVED LD1.project-mcp.user-disabledMcpjsonServers    server-started=no tool-ran=no 15 deny-ish debug lines
+OBSERVED LD1.project-mcp.strict-mcp-config              server-started=no tool-ran=no 1 deny-ish debug lines
+OBSERVED LD2.flag-mcp.default                           server-started=yes tool-ran=yes 1 deny-ish debug lines
+OBSERVED LD2.flag-mcp.user-deniedMcpServers             server-started=no tool-ran=no 15 deny-ish debug lines
+OBSERVED LD2.flag-mcp.user-allowedMcpServers-other      server-started=no tool-ran=no 1 deny-ish debug lines
+OBSERVED LD3.plugin.default                             plugin-hook-ran=yes
+OBSERVED LD3.plugin.user-enabledPlugins-false           plugin-hook-ran=no
+OBSERVED LD3.plugin.safe-mode                           plugin-hook-ran=no
+OBSERVED LD3.plugin.user-disableAllHooks                plugin-hook-ran=no
+OBSERVED LD4.project-allowedMcpServers-over-user-allowlist server-started=yes tool-ran=yes 1 deny-ish debug lines
+OBSERVED LD4.project-enabledPlugins-over-user-false     plugin-hook-ran=yes
+OBSERVED LD5.flag-allowlist+deny-over-project-allowlist server-started=no tool-ran=no 1 deny-ish debug lines
+OBSERVED LD5.flag-enabledPlugins-false-over-project-true plugin-hook-ran=no
+OBSERVED LD6.project-reallow-over-user-deniedMcpServers server-started=no tool-ran=no 1 deny-ish debug lines
+OBSERVED LD7.flag-deniedMcpServers-vs-project-mcpjson   server-started=no tool-ran=no 15 deny-ish debug lines

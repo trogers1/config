@@ -15,8 +15,8 @@ import {
 } from "../ruleSets.lib/index";
 import type { RuntimeRequirementName } from "../runtimeRequirements";
 import {
-  baseCompositionChain,
-  baseProfile,
+  defaultCompositionChain,
+  defaultProfile,
   defaultWithNetCompositionChain,
   defaultWithNetProfile,
 } from "./base";
@@ -52,7 +52,7 @@ import {
 } from "./testWorkflows";
 
 const builtinCompositionChains = {
-  "builtin:default": baseCompositionChain,
+  "builtin:default": defaultCompositionChain,
   "builtin:default-with-net": defaultWithNetCompositionChain,
   "builtin:worker": workerCompositionChain,
   "builtin:read-only": readOnlyCompositionChain,
@@ -215,7 +215,7 @@ const configuredPolicy = definePolicyConfig({
   defaultProfile: "builtin:default",
   profiles: {
     "builtin:default": resolvedBuiltin({
-      policy: baseProfile,
+      policy: defaultProfile,
       chain: builtinCompositionChains["builtin:default"],
     }),
     "builtin:default-with-net": resolvedBuiltin({

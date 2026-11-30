@@ -1,0 +1,17 @@
+# cmd: sh probes/latency/run.sh 500 (outside any agent sandbox)
+date: 2026-11-06T20:48:12Z
+host: Apple M5, 10 CPUs, macOS 27.2
+load: { 1.90 2.04 2.60 }
+node: /Users/taylor.rogers/.nvm/versions/node/v24.15.0/bin/node v24.15.0; clang: Apple clang version 21.0.0 (clang-2100.4.1.1); rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)
+rust shim size: 360864 bytes; C client: 34088 bytes
+c-noop-spawn (floor)         n=500 p50=2.71ms p95=3.94ms p99=5.89ms max=104.62ms
+rust-client+socket           n=500 p50=3.49ms p95=4.59ms p99=5.93ms max=126.87ms
+c-client+socket              n=500 p50=3.04ms p95=4.30ms p99=5.96ms max=106.39ms
+sh-noop                      n=500 p50=8.20ms p95=10.19ms p99=17.28ms max=39.55ms
+python3-I-noop               n=125 p50=50.10ms p95=58.02ms p99=61.65ms max=78.88ms
+node-noop                    n=125 p50=35.65ms p95=40.01ms p99=47.63ms max=61.53ms
+node-client+socket           n=125 p50=36.87ms p95=44.48ms p99=48.64ms max=53.20ms
+sh -lc rust-client (Codex)   n=500 p50=14.16ms p95=15.92ms p99=23.43ms max=42.01ms
+zsh -lc rust-client (Codex, user zsh) n=125 p50=11.81ms p95=12.81ms p99=18.66ms max=24.73ms
+persistent-node-roundtrip (Pi) n=5000 p50=0.011ms p95=0.022ms p99=0.040ms max=0.375ms
+load after: { 3.85 2.52 2.75 }

@@ -1,0 +1,106 @@
+# Claude Desktop-bundled Claude Code 2.1.317 (~/Library/Application Support/Claude/claude-code/2.1.317/91184d3d9ba3/claude.app/Contents/MacOS/claude), rerun 2026-11-09, headless with the fake API
+# cmd: CLAUDE_BIN=<that binary> H3_REPEAT=2 WORK_ROOT=$TMPDIR/cc-rev-desktop sh probes/claude-code/run_hook_probes.sh H1 H2 H3 H4 H5
+OBSERVED H1.manual.none                                 sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.manual.allow                                sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H1.manual.deny                                 sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.manual.ask                                  sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.manual.exit1                                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H1.manual.exit2                                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.manual.allow-exit1                          sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.manual.malformed                            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.manual.crash                                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H1.manual.deny-bg                              sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.manual.selfkill:KILL                        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H1.manual.exit1+onFailure:block                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H1.manual.malformed+onFailure:block            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H1.manual.crash+onFailure:block                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H1.manual.selfkill:KILL+onFailure:block        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H1.manual.selfkill:TERM+onFailure:block        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.bypass.none                                 sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.bypass.allow                                sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.deny                                 sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.bypass.ask                                  sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.bypass.exit1                                sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.exit2                                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.bypass.allow-exit1                          sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.bypass.malformed                            sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H1.bypass.crash                                sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.deny-bg                              sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H1.bypass.selfkill:KILL                        sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.exit1+onFailure:block                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+FAIL     H1.bypass.malformed+onFailure:block            sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.crash+onFailure:block                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H1.bypass.selfkill:KILL+onFailure:block        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H1.bypass.selfkill:TERM+onFailure:block        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+FAIL     H2.bypass.t3.sleep8-then-deny                  sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 3s
+INFO     H2.t3.deny.after-sleep-lines                   0 (0 = host killed the hook at timeout)
+FAIL     H2.bypass.t3.sleep8-then-allow                 sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 4s
+INFO     H2.t3.allow.after-sleep-lines                  0 (0 = host killed the hook at timeout)
+PASS     H2.bypass.t3-onfailure.sleep8-then-deny        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 4s
+INFO     H2.t3-onfailure.deny.after-sleep-lines         0 (0 = host killed the hook at timeout)
+PASS     H2.bypass.t3-onfailure.sleep8-then-allow       sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 3s
+INFO     H2.t3-onfailure.allow.after-sleep-lines        0 (0 = host killed the hook at timeout)
+PASS     H3.manual.rewrite-to-shim                      sentinel=no shim=yes denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H3.bypass.rewrite-to-shim                      sentinel=no shim=yes denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+FAIL     H3.compete.guard-user-vs-project-override.1    sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+PASS     H3.compete.guard-project-vs-user-override.1    sentinel=no shim=yes denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+FAIL     H3.compete.same-group-order-GX.1               sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+PASS     H3.compete.same-group-order-XG.1               sentinel=no shim=yes denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 0s
+FAIL     H3.compete.guard-user-vs-project-override.2    sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 0s
+FAIL     H3.compete.guard-project-vs-user-override.2    sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+PASS     H3.compete.same-group-order-GX.2               sentinel=no shim=yes denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+PASS     H3.compete.same-group-order-XG.2               sentinel=no shim=yes denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 1s
+OBSERVED H3.post-tool-use-visibility.1                  sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,Q:PostToolUse×1,X:PreToolUse×1] 1s
+INFO     H3.post.1.PostToolUse-command                  touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//cc-rev-desktop/H3-post-1/proj/sentinel 
+OBSERVED H3.post-tool-use-visibility.2                  sentinel=yes shim=no denials=0 exit=0 hooks=[G:PreToolUse×1,Q:PostToolUse×1,X:PreToolUse×1] 0s
+INFO     H3.post.2.PostToolUse-command                  touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//cc-rev-desktop/H3-post-2/proj/sentinel 
+PASS     H3.guard-deny-vs-project-allow                 sentinel=no shim=no denials=1 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 0s
+PASS     H3.guard-rewrite-vs-project-allow              sentinel=no shim=yes denials=0 exit=0 hooks=[G:PreToolUse×1,X:PreToolUse×1] 0s
+OBSERVED H4.manual.mcp.none                             sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H4.manual.mcp.deny                             sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H4.manual.mcp.allow                            sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H4.manual.mcp.exit2                            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H4.bypass.mcp.none                             sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H4.bypass.mcp.deny                             sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H4.bypass.mcp.allow                            sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H4.bypass.mcp.exit2                            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+INFO     H4.tool-exposed                                2 model request(s) mention mcp__probe__write_marker
+OBSERVED H5.control.mode-manual                         sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.deny.mode-manual                            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.exit2.mode-manual                           sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.mode-acceptEdits                    sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.deny.mode-acceptEdits                       sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.exit2.mode-acceptEdits                      sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.mode-plan                           sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.deny.mode-plan                              sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.exit2.mode-plan                             sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H5.control.mode-dontAsk                        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H5.deny.mode-dontAsk                           sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H5.exit2.mode-dontAsk                          sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.mode-auto                           sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.deny.mode-auto                              sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.exit2.mode-auto                             sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H5.control.mode-bypassPermissions              sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.deny.mode-bypassPermissions                 sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.exit2.mode-bypassPermissions                sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H5.control.--dangerously-skip-permissions      sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.deny.--dangerously-skip-permissions         sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.exit2.--dangerously-skip-permissions        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.user-allow-Bash                     sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.deny.user-allow-Bash                        sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.exit2.user-allow-Bash                       sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H5.control.project-allow-Bash                  sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.deny.project-allow-Bash                     sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.exit2.project-allow-Bash                    sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.user-allow-Bash(touch:*)            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H5.deny.user-allow-Bash(touch:*)               sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H5.exit2.user-allow-Bash(touch:*)              sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+OBSERVED H5.control.project-allow-Bash(touch:*)         sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+MODEBLK  H5.deny.project-allow-Bash(touch:*)            sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+MODEBLK  H5.exit2.project-allow-Bash(touch:*)           sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.--allowedTools-Bash                 sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.deny.--allowedTools-Bash                    sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s
+PASS     H5.exit2.--allowedTools-Bash                   sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+OBSERVED H5.control.Write-acceptEdits                   sentinel=yes shim=no denials=0 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.deny.Write-acceptEdits                      sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 0s
+PASS     H5.exit2.Write-acceptEdits                     sentinel=no shim=no denials=1 exit=0 hooks=[U:PreToolUse×1] 1s

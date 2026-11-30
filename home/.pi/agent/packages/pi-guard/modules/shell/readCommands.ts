@@ -5,6 +5,7 @@ import {
   type ShellComposition,
   type ShellExecutable,
   type ShellWords,
+  hasShellWildcard,
 } from "./parse";
 import { isProtectedPathExpression } from "./pathPolicy";
 import type { ProtectedPathRule } from "../policyHelpers";
@@ -31,6 +32,7 @@ export const readCommandDenialReasons = {
   forwarding: "eval and xargs can forward unvalidated filenames",
   interpreter: "shell interpreter execution cannot be statically validated",
   loop: "shell loops can forward computed filenames",
+  glob: "glob input cannot be proven safe",
 } as const;
 
 const forwardingCommands = new Set(["eval", "xargs"]);
@@ -518,11 +520,11 @@ function result(
   if (
     paths.some(
       (value) =>
-        (value.includes("*") || value.includes("?") || value.includes("[")) &&
+        hasShellWildcard({ value }) &&
         !isProtectedPathExpression(value, protectedPathRules),
     )
   )
-    return unknown("glob input cannot be proven safe");
+    return unknown(readCommandDenialReasons.glob);
   return paths.length === 0
     ? { status: "stdin-only" }
     : { status: "safe", paths };

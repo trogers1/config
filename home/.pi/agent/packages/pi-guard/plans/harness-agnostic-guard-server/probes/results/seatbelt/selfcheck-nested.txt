@@ -1,0 +1,7 @@
+# date: 2026-11-09T18:21:03Z; cmd: sh probes/seatbelt/selfcheck.sh run inside Claude Code's Bash Seatbelt sandbox (nesting)
+PASS S1.sandbox-exec-present
+FAIL S1.trivial-profile-applies (exit 71: sandbox-exec: sandbox_apply: Operation not permitted)
+FAIL S2.guard-profile-applies (exit 71: sandbox-exec: sandbox_apply: Operation not permitted)
+SKIP S3-S5: sandbox does not apply
+SELF-CHECK FAILED: refuse to execute commands
+exit=1

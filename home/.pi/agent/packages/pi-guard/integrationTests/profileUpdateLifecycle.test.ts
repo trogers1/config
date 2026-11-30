@@ -240,7 +240,9 @@ describe("profile updates through the public extension surface", () => {
     ).toEqual([{ pattern: "echo stale-editor", decision: "deny" }]);
   });
 
-  it("propagates writer allow and deny decisions to already-running parent and sibling instances", async () => {
+  // RPL: an external edit becomes authoritative by direct reload today; the
+  // daemon store detects it and fails closed until imported in the UI (D21).
+  it("RPL: propagates writer allow and deny decisions to already-running parent and sibling instances", async () => {
     const profile = "shared-running";
     const commandFor = (decision: "allow" | "deny") =>
       `echo shared-${decision}`;
@@ -290,7 +292,9 @@ describe("profile updates through the public extension surface", () => {
     }
   }, 10_000);
 
-  it("refreshes inherited parent policy in an already-running child tool call", async () => {
+  // RPL: same-process propagation by direct reload; replaced by daemon-held
+  // revisions shared across real processes (D21).
+  it("RPL: refreshes inherited parent policy in an already-running child tool call", async () => {
     const command = "echo inherited-refresh";
     const config = (decision: "allow" | "deny") => ({
       defaultProfile: "child",

@@ -1,5 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
+import { validateToolArguments, type ToolCall } from "@earendil-works/pi-ai";
 import {
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
   createSyntheticSourceInfo,
+  createWriteToolDefinition,
   type BeforeAgentStartEvent,
   type BeforeAgentStartEventResult,
   type CustomEntry,
@@ -23,6 +32,7 @@ import {
   type UserBashEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, vi, type Mock } from "vitest";
+import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import {
   KeybindingsManager,
@@ -38,6 +48,7 @@ import {
   type ProfileAuthoringOverviewSelection,
 } from "../../modules/profileAuthoringOverview";
 import { askPermissionChoices } from "../../modules/profileUpdate";
+import { parseOrThrow, type Decision } from "../../modules/policyHelpers";
 
 const harnessViewport = { columns: 160, rows: 50 } as const;
 type AskPermissionChoice = (typeof askPermissionChoices)[number];
@@ -256,6 +267,72 @@ type ToolRegistration = ToolDefinition & {
   sourceInfo?: ReturnType<typeof createSyntheticSourceInfo>;
 };
 
+/** The SDK's own definitions for the built-in tools the harness reports. */
+const builtInToolDefinitions = {
+  read: createReadToolDefinition,
+  bash: createBashToolDefinition,
+  edit: createEditToolDefinition,
+  write: createWriteToolDefinition,
+  grep: createGrepToolDefinition,
+  find: createFindToolDefinition,
+  ls: createLsToolDefinition,
+} satisfies Record<
+  string,
+  (
+    cwd: string,
+  ) => Pick<
+    ToolDefinition,
+    "name" | "description" | "parameters" | "prepareArguments"
+  >
+>;
+const builtInToolDefinitionFactories = new Map(
+  Object.entries(builtInToolDefinitions),
+);
+
+/** Errors the harness raises for a call production would not dispatch. */
+export const harnessErrors = {
+  unregisteredTool: ({ toolName }: { readonly toolName: string }) =>
+    `Tool not registered: ${toolName}`,
+  toolWithoutSchema: ({ toolName }: { readonly toolName: string }) =>
+    `Tool ${toolName} has no schema: declare it through extensionTools`,
+  fixtureNotDelivered: ({ toolName }: { readonly toolName: string }) =>
+    `Fixture for ${toolName} is not in the form the SDK delivers`,
+} as const;
+
+/** The system prompt `beforeAgent` starts from unless a test passes one. */
+export const harnessBaseSystemPrompt = "Base system prompt";
+
+/** Prepared tool arguments: pi-ai's JsonObject, the shape the SDK validates. */
+const toolArgumentsSchema = Type.Cyclic(
+  {
+    JsonValue: Type.Union([
+      Type.Null(),
+      Type.Boolean(),
+      Type.Number(),
+      Type.String(),
+      Type.Array(Type.Ref("JsonValue")),
+      Type.Ref("JsonObject"),
+    ]),
+    JsonObject: Type.Record(Type.String(), Type.Ref("JsonValue")),
+  },
+  "JsonObject",
+);
+
+/** Narrow prepared tool arguments to the object shape the SDK validates. */
+function toolArgumentsObject({
+  value,
+  toolName,
+}: {
+  value: unknown;
+  toolName: string;
+}): ToolCall["arguments"] {
+  return parseOrThrow({
+    unverifiedData: value,
+    schema: toolArgumentsSchema,
+    message: `Tool arguments must be an object: ${toolName}`,
+  });
+}
+
 const inheritedSubagentProfile = process.env.PI_SUBAGENT_PROFILE;
 const inheritedSubagentPermissibleGlobs =
   process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS;
@@ -273,6 +350,12 @@ export function createExtensionHarness(
     entries?: SessionEntryInput[];
     sessionManager?: SessionManager;
     registeredTools?: string[];
+    /**
+     * Tools registered by another extension, as Pi would list them. Calls
+     * to them are validated against `parameters` (any object when omitted),
+     * like every other registered tool; a call to an unlisted name throws.
+     */
+    extensionTools?: ReadonlyArray<{ name: string; parameters?: TSchema }>;
     activeTools?: string[];
     /**
      * When true, UI prompts wait for the typed drivers on `harness.ui`.
@@ -309,18 +392,17 @@ export function createExtensionHarness(
     throw new Error("Specify entries or sessionManager, not both");
 
   const contextCwd = options.contextCwd ?? process.cwd();
-  const builtInToolNames = [
-    "read",
-    "bash",
-    "edit",
-    "write",
-    "grep",
-    "find",
-    "ls",
-  ];
-  const registeredToolNames = new Set(
-    options.registeredTools ?? builtInToolNames,
+  const builtInToolNames = Object.keys(builtInToolDefinitions);
+  const extensionToolSchemas = new Map(
+    (options.extensionTools ?? []).map(({ name, parameters }) => [
+      name,
+      parameters ?? Type.Object({}),
+    ]),
   );
+  const registeredToolNames = new Set([
+    ...(options.registeredTools ?? builtInToolNames),
+    ...extensionToolSchemas.keys(),
+  ]);
   const activeToolNames = new Set(
     (options.activeTools ?? ["read", "bash", "edit", "write"]).filter((name) =>
       registeredToolNames.has(name),
@@ -371,6 +453,8 @@ export function createExtensionHarness(
   const selectResults = [...(options.selectResults ?? [])];
   const customResults = [...(options.customResults ?? [])];
   const customComponents: Component[] = [];
+  /** Rendered text of every queue-answered permission request, in order. */
+  const permissionRequests: string[] = [];
   const mountedCustom: MountedCustom[] = [];
   const terminals: HarnessTerminal[] = [];
   const pendingSelections: InteractiveSelection[] = [];
@@ -833,6 +917,7 @@ export function createExtensionHarness(
           consumeInteraction("custom", { prompt: rendered }).response,
         );
       if (rendered.includes("permission request")) {
+        permissionRequests.push(rendered);
         const choice =
           selectResults.shift() ??
           ((options.confirm ?? false)
@@ -944,6 +1029,19 @@ export function createExtensionHarness(
             sourceInfo: tool.sourceInfo,
           };
         }
+        const extensionToolSchema = extensionToolSchemas.get(name);
+        if (extensionToolSchema) {
+          return {
+            name,
+            description: `${name} from another extension`,
+            parameters: extensionToolSchema,
+            sourceInfo: createSyntheticSourceInfo(`./extensions/${name}.ts`, {
+              source: "other-extension",
+              scope: "project",
+              origin: "top-level",
+            }),
+          };
+        }
         return {
           name,
           sourceInfo: createSyntheticSourceInfo(`./builtin/${name}.ts`, {
@@ -1051,12 +1149,16 @@ export function createExtensionHarness(
     return result;
   }
 
-  async function dispatchToolCall(
-    event: ToolCallEvent,
-  ): Promise<ToolCallEventResult | undefined> {
+  async function dispatchToolCall({
+    event,
+    context: callContext,
+  }: {
+    readonly event: ToolCallEvent;
+    readonly context: ExtensionCommandContext;
+  }): Promise<ToolCallEventResult | undefined> {
     let result: ToolCallEventResult | undefined;
     for (const handler of handlers.tool_call) {
-      const handlerResult = await handler(event, extensionContext);
+      const handlerResult = await handler(event, callContext);
       if (handlerResult) {
         result = handlerResult;
         if (result.block) return result;
@@ -1075,14 +1177,76 @@ export function createExtensionHarness(
     return undefined;
   }
 
-  async function callTool(event: HarnessToolCall) {
+  /**
+   * The SDK prepares and validates arguments against the tool's own schema
+   * before any `tool_call` handler runs (`prepareToolCall` in pi-agent-core).
+   * Run the same validation so a fixture cannot drift from what production
+   * delivers. Fixtures must already be in their validated form: a fixture
+   * that the SDK would prepare or coerce into a different object fails, so
+   * the handler sees exactly the object production would hand it.
+   */
+  function validateHarnessToolInput(event: HarnessToolCall): void {
+    // The SDK answers a call to an unknown tool without dispatching it.
+    if (!registeredToolNames.has(event.toolName))
+      throw new Error(
+        harnessErrors.unregisteredTool({ toolName: event.toolName }),
+      );
+    const extensionToolSchema = extensionToolSchemas.get(event.toolName);
+    const definition:
+      | Pick<
+          ToolDefinition,
+          "name" | "description" | "parameters" | "prepareArguments"
+        >
+      | undefined =
+      tools.get(event.toolName) ??
+      (extensionToolSchema
+        ? {
+            name: event.toolName,
+            description: `${event.toolName} from another extension`,
+            parameters: extensionToolSchema,
+          }
+        : builtInToolDefinitionFactories.get(event.toolName)?.(contextCwd));
+    if (definition === undefined)
+      throw new Error(
+        harnessErrors.toolWithoutSchema({ toolName: event.toolName }),
+      );
+    const prepared = {
+      type: "toolCall" as const,
+      id: "harness-validation",
+      name: event.toolName,
+      arguments: toolArgumentsObject({
+        value: definition.prepareArguments
+          ? definition.prepareArguments(event.input)
+          : event.input,
+        toolName: event.toolName,
+      }),
+    };
+    const validated: unknown = validateToolArguments(definition, prepared);
+    if (!isDeepStrictEqual(validated, event.input))
+      throw new Error(
+        `${harnessErrors.fixtureNotDelivered({ toolName: event.toolName })}: ${JSON.stringify(event.input)} becomes ${JSON.stringify(validated)}`,
+      );
+  }
+
+  /**
+   * Dispatch a tool call to every tool_call handler. `signal` is the call's
+   * abort signal, as Pi passes it on the handler context.
+   */
+  async function callTool({
+    signal,
+    ...event
+  }: HarnessToolCall & { readonly signal?: AbortSignal }) {
     ensureStarted("callTool");
+    validateHarnessToolInput(event);
     return await dispatchToolCall({
-      ...event,
-      type: "tool_call",
-      toolCallId:
-        event.toolCallId ??
-        allocateToolCallId({ parentToolCallId: event.parentToolCallId }),
+      event: {
+        ...event,
+        type: "tool_call",
+        toolCallId:
+          event.toolCallId ??
+          allocateToolCallId({ parentToolCallId: event.parentToolCallId }),
+      },
+      context: signal ? { ...extensionContext, signal } : extensionContext,
     });
   }
 
@@ -1099,7 +1263,8 @@ export function createExtensionHarness(
   }): Promise<AgentToolResult<unknown>> {
     ensureStarted("executeRegisteredTool");
     const tool = tools.get(name);
-    if (!tool) throw new Error(`Tool not registered: ${name}`);
+    if (!tool)
+      throw new Error(harnessErrors.unregisteredTool({ toolName: name }));
     if (!Value.Check(tool.parameters, params))
       throw new Error(`Invalid arguments for ${name}`);
     if (typeof params !== "object" || params === null || Array.isArray(params))
@@ -1133,11 +1298,14 @@ export function createExtensionHarness(
             parentToolCallId: toolCallId,
           });
           const blocked = await dispatchToolCall({
-            type: "tool_call",
-            toolCallId: nestedToolCallId,
-            parentToolCallId: toolCallId,
-            toolName: name,
-            input: args,
+            event: {
+              type: "tool_call",
+              toolCallId: nestedToolCallId,
+              parentToolCallId: toolCallId,
+              toolName: name,
+              input: args,
+            },
+            context: extensionContext,
           });
           if (blocked?.block) throw new Error(blocked.reason);
           const result = await executeRegisteredTool({
@@ -1530,7 +1698,7 @@ export function createExtensionHarness(
         }),
       };
     },
-    async callTool(event: HarnessToolCall) {
+    async callTool(event: HarnessToolCall & { readonly signal?: AbortSignal }) {
       return await callTool(event);
     },
     async executeTool(
@@ -1559,6 +1727,56 @@ export function createExtensionHarness(
     ): Promise<UserBashEventResult | undefined> {
       ensureStarted("callUserBash");
       return await dispatchUserBash({ ...event, type: "user_bash" });
+    },
+    /**
+     * Report one call's outcome the way any harness driver could: the
+     * decision the user experiences, and the request text of the ASK shown
+     * (answered by the queue: declined unless `confirm`). A call that opens
+     * any other prompt, or more than one ASK, fails; the guidance editor
+     * that follows a declined ASK is part of that ASK.
+     */
+    async observeDecision(event: HarnessToolCall): Promise<{
+      decision: Decision;
+      askPrompt: string | undefined;
+      result: ToolCallEventResult | undefined;
+    }> {
+      if (options.interactiveUi || strictInteractions)
+        throw new Error(
+          "observeDecision needs the queue-driven UI, which answers each ASK",
+        );
+      const asksBefore = permissionRequests.length;
+      const promptCounts = () => ({
+        confirm: ui.confirm.mock.calls.length,
+        select: ui.select.mock.calls.length,
+        input: ui.input.mock.calls.length,
+        editor: ui.editor.mock.calls.length,
+        custom: ui.custom.mock.calls.length,
+      });
+      const before = promptCounts();
+      const result = await callTool(event);
+      const after = promptCounts();
+      const asks = permissionRequests.slice(asksBefore);
+      const opened = {
+        confirm: after.confirm - before.confirm,
+        select: after.select - before.select,
+        input: after.input - before.input,
+        editor: after.editor - before.editor,
+        custom: after.custom - before.custom,
+      } satisfies Record<keyof typeof before, number>;
+      if (
+        asks.length > 1 ||
+        opened.custom !== asks.length ||
+        opened.confirm + opened.select + opened.input !== 0 ||
+        // Declining an ASK opens one editor for guidance to the agent.
+        opened.editor > asks.length
+      )
+        throw new Error(
+          `Expected ${event.toolName} to open at most one permission request and no other prompt; it opened ${JSON.stringify({ permissionRequests: asks.length, ...opened })}`,
+        );
+      const askPrompt = asks[0];
+      const decision: Decision =
+        askPrompt !== undefined ? "ask" : result?.block ? "deny" : "allow";
+      return { decision, askPrompt, result };
     },
     async callToolDecisivelyWithoutPrompt(event: HarnessToolCall) {
       const confirmCalls = ui.confirm.mock.calls.length;
@@ -1595,7 +1813,7 @@ export function createExtensionHarness(
       return result;
     },
     async beforeAgent({
-      systemPrompt = "Base system prompt",
+      systemPrompt = harnessBaseSystemPrompt,
       message,
     }: {
       systemPrompt?: string;
@@ -1653,7 +1871,8 @@ export function createExtensionHarness(
     },
     replaceToolSource(name: string, source: string) {
       const tool = tools.get(name);
-      if (!tool) throw new Error(`Tool not registered: ${name}`);
+      if (!tool)
+        throw new Error(harnessErrors.unregisteredTool({ toolName: name }));
       tool.description = `${source} replacement for ${name}`;
       tool.sourceInfo = createSyntheticSourceInfo(`./extensions/${name}.ts`, {
         source,

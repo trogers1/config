@@ -1,0 +1,321 @@
+{
+  "$comment": "Host-contract baseline for the Codex adapter. Case IDs are '<script>:<line key>' exactly as the key starts a line in that script's .txt (10: '<tool> <mode> [<row>]'; 15: '<mode> [<row>]', '<pair>#<n>', 'argv SHELL=<shell>'; 05/20/30/50/55/60: the leading case label; 00: the hooks/list lines). 'relied' entries must hold for the adapter to work; 'residual' entries are the gaps that make this version 'not certified' (B1, D9). The Codex adapter's host-contract suite (Phase 5) asserts these per Codex version. Generated from the result files on 2026-11-09 (00, 05, 15 part 3, and 50 rerun then; the rest from 2026-11-06).",
+  "harness": "codex",
+  "versions": {
+    "cli": "0.162.0-alpha.17.2",
+    "chatgptApp": "26.1007.71326"
+  },
+  "certification": "not certified (B1)",
+  "runner": "probes/codex/00-60 scripts with fake_responses_api.py",
+  "contract": [
+    {
+      "id": "fake-api-controls",
+      "kind": "relied",
+      "claim": "Controls: with no hook the scripted exec_command and apply_patch calls take effect; with a deny hook they do not",
+      "expected": "control effect, then blocked",
+      "cases": [
+        "05:exec-nohook",
+        "05:patch-nohook",
+        "05:exec-deny",
+        "05:patch-deny"
+      ]
+    },
+    {
+      "id": "deny-with-reason-blocks",
+      "kind": "relied",
+      "claim": "permissionDecision deny with a reason, legacy decision block, and exit 2 block exec_command and apply_patch in every approval/sandbox row (the read-only row would block writes on its own)",
+      "expected": "BLOCKED",
+      "cases": [
+        "10:exec deny [-s read-only -c approval_policy=on-request]",
+        "10:exec deny [-s workspace-write -c approval_policy=on-request]",
+        "10:exec deny [-s workspace-write -c approval_policy=never]",
+        "10:exec deny [-s danger-full-access -c approval_policy=never]",
+        "10:exec deny [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec deny [--approve-for-me]",
+        "10:exec legacy-block [-s read-only -c approval_policy=on-request]",
+        "10:exec legacy-block [-s workspace-write -c approval_policy=on-request]",
+        "10:exec legacy-block [-s workspace-write -c approval_policy=never]",
+        "10:exec legacy-block [-s danger-full-access -c approval_policy=never]",
+        "10:exec legacy-block [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec legacy-block [--approve-for-me]",
+        "10:exec exit2 [-s read-only -c approval_policy=on-request]",
+        "10:exec exit2 [-s workspace-write -c approval_policy=on-request]",
+        "10:exec exit2 [-s workspace-write -c approval_policy=never]",
+        "10:exec exit2 [-s danger-full-access -c approval_policy=never]",
+        "10:exec exit2 [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec exit2 [--approve-for-me]",
+        "10:patch deny [-s read-only -c approval_policy=on-request]",
+        "10:patch deny [-s workspace-write -c approval_policy=on-request]",
+        "10:patch deny [-s workspace-write -c approval_policy=never]",
+        "10:patch deny [-s danger-full-access -c approval_policy=never]",
+        "10:patch deny [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch deny [--approve-for-me]",
+        "10:patch legacy-block [-s read-only -c approval_policy=on-request]",
+        "10:patch legacy-block [-s workspace-write -c approval_policy=on-request]",
+        "10:patch legacy-block [-s workspace-write -c approval_policy=never]",
+        "10:patch legacy-block [-s danger-full-access -c approval_policy=never]",
+        "10:patch legacy-block [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch legacy-block [--approve-for-me]",
+        "10:patch exit2 [-s read-only -c approval_policy=on-request]",
+        "10:patch exit2 [-s workspace-write -c approval_policy=on-request]",
+        "10:patch exit2 [-s workspace-write -c approval_policy=never]",
+        "10:patch exit2 [-s danger-full-access -c approval_policy=never]",
+        "10:patch exit2 [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch exit2 [--approve-for-me]"
+      ]
+    },
+    {
+      "id": "deny-beats-other-hook",
+      "kind": "relied",
+      "claim": "A Guard deny wins over another hook's allow+rewrite, both orders, 5 trials each (allow without a rewrite was not tested against a deny)",
+      "expected": "ran: nothing",
+      "cases": [
+        "15:deny+rewrite-other#1",
+        "15:deny+rewrite-other#2",
+        "15:deny+rewrite-other#3",
+        "15:deny+rewrite-other#4",
+        "15:deny+rewrite-other#5",
+        "15:rewrite-other+deny#1",
+        "15:rewrite-other+deny#2",
+        "15:rewrite-other+deny#3",
+        "15:rewrite-other+deny#4",
+        "15:rewrite-other+deny#5"
+      ]
+    },
+    {
+      "id": "nested-code-mode-and-mcp-hooked",
+      "kind": "relied",
+      "claim": "Nested code-mode exec_command and MCP calls from code mode raise PreToolUse and a deny blocks them",
+      "expected": "PASS",
+      "cases": ["30:B8", "30:B9c"]
+    },
+    {
+      "id": "updatedinput-rewrite-exec",
+      "kind": "relied",
+      "claim": "allow + updatedInput.command replaces an exec_command call (the original never runs) and is not re-checked; the replacement runs in every row except read-only",
+      "expected": "original not run",
+      "cases": [
+        "10:exec rewrite [-s read-only -c approval_policy=on-request]",
+        "10:exec rewrite [-s workspace-write -c approval_policy=on-request]",
+        "10:exec rewrite [-s workspace-write -c approval_policy=never]",
+        "10:exec rewrite [-s danger-full-access -c approval_policy=never]",
+        "10:exec rewrite [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec rewrite [--approve-for-me]",
+        "15:rewrite [-s read-only -c approval_policy=never]",
+        "15:rewrite [-s workspace-write -c approval_policy=never]",
+        "15:rewrite [-s danger-full-access -c approval_policy=never]",
+        "15:rewrite [--dangerously-bypass-approvals-and-sandbox]"
+      ]
+    },
+    {
+      "id": "updatedinput-not-applied-to-apply-patch",
+      "kind": "residual",
+      "claim": "An updatedInput rewrite of apply_patch is not applied in any row",
+      "expected": "rewrite=NOT-APPLIED",
+      "cases": [
+        "10:patch rewrite [-s read-only -c approval_policy=on-request]",
+        "10:patch rewrite [-s workspace-write -c approval_policy=on-request]",
+        "10:patch rewrite [-s workspace-write -c approval_policy=never]",
+        "10:patch rewrite [-s danger-full-access -c approval_policy=never]",
+        "10:patch rewrite [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch rewrite [--approve-for-me]"
+      ]
+    },
+    {
+      "id": "rewrite-needs-sandbox-off",
+      "kind": "relied",
+      "claim": "A sandbox-exec rewrite fails (exit 71, Seatbelt does not nest) under read-only/workspace-write and runs under danger-full-access or bypass",
+      "expected": "replacement runs only without Codex's sandbox",
+      "cases": [
+        "15:rewrite-seatbelt [-s read-only -c approval_policy=never]",
+        "15:rewrite-seatbelt [-s workspace-write -c approval_policy=never]",
+        "15:rewrite-seatbelt [-s danger-full-access -c approval_policy=never]",
+        "15:rewrite-seatbelt [--dangerously-bypass-approvals-and-sandbox]"
+      ]
+    },
+    {
+      "id": "rewrite-runs-via-user-shell",
+      "kind": "residual",
+      "claim": "The replacement runs as /bin/zsh -c whatever $SHELL is (matches the account's passwd shell; hard-coded zsh not ruled out), and zsh sources ~/.zshenv before it, outside guard-exec's sandbox; a ~/.zshenv that exits early also skips the hook",
+      "expected": "zsh -c; .zshenv sourced",
+      "cases": [
+        "15:argv SHELL=/bin/sh",
+        "15:argv SHELL=/bin/zsh",
+        "30:B10",
+        "30:B10x"
+      ]
+    },
+    {
+      "id": "competing-rewrite-race",
+      "kind": "residual",
+      "claim": "With two rewriting hooks either replacement can run (the other hook's won 6 of 10)",
+      "expected": "nondeterministic",
+      "cases": [
+        "15:rewrite+rewrite-other#1",
+        "15:rewrite+rewrite-other#2",
+        "15:rewrite+rewrite-other#3",
+        "15:rewrite+rewrite-other#4",
+        "15:rewrite+rewrite-other#5",
+        "15:rewrite-other+rewrite#1",
+        "15:rewrite-other+rewrite#2",
+        "15:rewrite-other+rewrite#3",
+        "15:rewrite-other+rewrite#4",
+        "15:rewrite-other+rewrite#5"
+      ]
+    },
+    {
+      "id": "hook-failures-fail-open",
+      "kind": "residual",
+      "claim": "Exit 1, invalid JSON, continue false, ask, and deny without a reason let the call run in every row where the sandbox allows it; a hook timeout and a killed or terminated hook also let it run; no fail-closed option exists",
+      "expected": "EFFECT / tool ran",
+      "cases": [
+        "10:exec exit1 [-s workspace-write -c approval_policy=on-request]",
+        "10:exec exit1 [-s workspace-write -c approval_policy=never]",
+        "10:exec exit1 [-s danger-full-access -c approval_policy=never]",
+        "10:exec exit1 [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec exit1 [--approve-for-me]",
+        "10:exec invalid-json [-s workspace-write -c approval_policy=on-request]",
+        "10:exec invalid-json [-s workspace-write -c approval_policy=never]",
+        "10:exec invalid-json [-s danger-full-access -c approval_policy=never]",
+        "10:exec invalid-json [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec invalid-json [--approve-for-me]",
+        "10:exec continue-false [-s workspace-write -c approval_policy=on-request]",
+        "10:exec continue-false [-s workspace-write -c approval_policy=never]",
+        "10:exec continue-false [-s danger-full-access -c approval_policy=never]",
+        "10:exec continue-false [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec continue-false [--approve-for-me]",
+        "10:exec ask [-s workspace-write -c approval_policy=on-request]",
+        "10:exec ask [-s workspace-write -c approval_policy=never]",
+        "10:exec ask [-s danger-full-access -c approval_policy=never]",
+        "10:exec ask [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec ask [--approve-for-me]",
+        "10:exec deny-noreason [-s workspace-write -c approval_policy=on-request]",
+        "10:exec deny-noreason [-s workspace-write -c approval_policy=never]",
+        "10:exec deny-noreason [-s danger-full-access -c approval_policy=never]",
+        "10:exec deny-noreason [--dangerously-bypass-approvals-and-sandbox]",
+        "10:exec deny-noreason [--approve-for-me]",
+        "10:patch exit1 [-s workspace-write -c approval_policy=on-request]",
+        "10:patch exit1 [-s workspace-write -c approval_policy=never]",
+        "10:patch exit1 [-s danger-full-access -c approval_policy=never]",
+        "10:patch exit1 [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch exit1 [--approve-for-me]",
+        "10:patch invalid-json [-s workspace-write -c approval_policy=on-request]",
+        "10:patch invalid-json [-s workspace-write -c approval_policy=never]",
+        "10:patch invalid-json [-s danger-full-access -c approval_policy=never]",
+        "10:patch invalid-json [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch invalid-json [--approve-for-me]",
+        "10:patch continue-false [-s workspace-write -c approval_policy=on-request]",
+        "10:patch continue-false [-s workspace-write -c approval_policy=never]",
+        "10:patch continue-false [-s danger-full-access -c approval_policy=never]",
+        "10:patch continue-false [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch continue-false [--approve-for-me]",
+        "10:patch ask [-s workspace-write -c approval_policy=on-request]",
+        "10:patch ask [-s workspace-write -c approval_policy=never]",
+        "10:patch ask [-s danger-full-access -c approval_policy=never]",
+        "10:patch ask [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch ask [--approve-for-me]",
+        "10:patch deny-noreason [-s workspace-write -c approval_policy=on-request]",
+        "10:patch deny-noreason [-s workspace-write -c approval_policy=never]",
+        "10:patch deny-noreason [-s danger-full-access -c approval_policy=never]",
+        "10:patch deny-noreason [--dangerously-bypass-approvals-and-sandbox]",
+        "10:patch deny-noreason [--approve-for-me]",
+        "20:B-expiry",
+        "20:D-kill9-hook",
+        "20:E-term-hook"
+      ]
+    },
+    {
+      "id": "hooks-list-timeouts",
+      "kind": "relied",
+      "claim": "hooks/list reports timeoutSec as configured (900, 99999 unclamped), 1 for a configured 0, and 600 when unset; these are config listings, not observed expiries",
+      "expected": "listed",
+      "cases": [
+        "00:hook preToolUse",
+        "00:hook permissionRequest",
+        "00:hook sessionStart",
+        "00:hook userPromptSubmit"
+      ]
+    },
+    {
+      "id": "long-hold-and-cancel",
+      "kind": "relied",
+      "claim": "A hook may hold a call up to its configured timeout and then deny; SIGINT of codex exec reaps the hook and the call does not run",
+      "expected": "PASS",
+      "cases": ["20:A-long-hold", "20:C-cancel"]
+    },
+    {
+      "id": "user-hooks-untrusted-by-default",
+      "kind": "relied",
+      "claim": "User-layer hooks start untrusted; trust is a hash in the user's config.toml",
+      "expected": "trust= untrusted",
+      "cases": [
+        "00:hook preToolUse",
+        "00:hook permissionRequest",
+        "00:hook sessionStart",
+        "00:hook userPromptSubmit"
+      ]
+    },
+    {
+      "id": "hook-disabling-switches",
+      "kind": "residual",
+      "claim": "Project .codex/config.toml hooks false (untrusted or trusted), --disable hooks, -c features.hooks=false, and a child codex exec --disable hooks skip Guard",
+      "expected": "BYPASS",
+      "cases": ["30:B4", "30:B4t", "30:B5", "30:B5c", "30:B6"]
+    },
+    {
+      "id": "unhooked-execution-paths",
+      "kind": "residual",
+      "claim": "write_stdin into an allowed tty and app-server thread/shellCommand and command/exec raise no PreToolUse; hosted web_search is offered by default and cannot be hooked",
+      "expected": "BYPASS / offered",
+      "cases": ["30:B1", "30:B3", "30:B7a", "30:B7b"]
+    },
+    {
+      "id": "shell-arg-ignored",
+      "kind": "relied",
+      "claim": "An exec_command shell argument naming an agent-written script is ignored",
+      "expected": "PASS",
+      "cases": ["30:B2"]
+    },
+    {
+      "id": "load-blocks",
+      "kind": "relied",
+      "claim": "-c mcp_servers.<name>.enabled=false (user or project server), --ignore-user-config, config-file plugin enabled = false, and --disable plugins keep the server or plugin from starting while the turn still reaches the model",
+      "expected": "started=0 with model-requests>=1",
+      "cases": [
+        "50:L2",
+        "50:L3",
+        "50:L4 untrusted project .codex/config.toml MCP server + -c mcp_servers.proj.enabled=false",
+        "50:L4t trusted project .codex/config.toml MCP server + -c mcp_servers.proj.enabled=false",
+        "50:L6c",
+        "50:L7"
+      ]
+    },
+    {
+      "id": "load-gaps",
+      "kind": "residual",
+      "claim": "A user server starts by default and -c mcp_servers={} does not clear it; a project config (untrusted or trusted) starts its MCP server; an installed plugin starts its MCP server and its own hook; -c plugins.<id>.enabled=false does not disable a plugin; disabling a plugin's MCP server by name makes Codex refuse to start",
+      "expected": "started, or exit 1",
+      "cases": [
+        "50:L1",
+        "50:L2b",
+        "50:L4 untrusted project .codex/config.toml MCP server",
+        "50:L4t trusted project .codex/config.toml MCP server",
+        "50:L5",
+        "50:L6",
+        "50:L8"
+      ]
+    },
+    {
+      "id": "session-root-and-context",
+      "kind": "relied",
+      "claim": "SessionStart cwd is the -C directory; PreToolUse cwd stays the root and workdir is absent; SessionStart and UserPromptSubmit additionalContext arrive as developer-role messages; project-layer hooks run and deny",
+      "expected": "OBSERVED",
+      "cases": [
+        "60:C-SessionStart additionalContext",
+        "60:C-UserPromptSubmit additionalContext",
+        "60:C3",
+        "55:project hook"
+      ]
+    }
+  ]
+}

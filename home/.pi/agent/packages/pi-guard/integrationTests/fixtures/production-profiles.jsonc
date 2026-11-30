@@ -1,0 +1,1050 @@
+// Production-profile fixture (Phase 2 backlog 16). A copy, taken 2026-11-10
+// from home/.pi/agent/pi-guard/profiles.jsonc at guard-server 930e35d, of
+// the profiles infraProfile and gitlabSkillsProfile exercise plus their
+// custom extends closure, so those tests stop loading the repository's
+// personal profiles file. One change: socrates' promptFile (a path in the
+// user's home) is dropped; decisions never read it.
+// repositoryProfiles.test.ts compares this copy with the source when
+// PI_GUARD_CHECK_REPOSITORY_PROFILES=1. This is also a migration sample
+// for the Phase 7 schema-versioned store (D22).
+{
+  "rulesets": {
+    "config-symlink-boundaries": {
+      "readPaths": [
+        {
+          "pattern": "/Users/*/.pi/agent/packages",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/packages/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/usage",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/usage/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/pi-guard",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/pi-guard/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Read the source under home/.pi/agent/... instead.",
+        },
+      ],
+      "writePaths": [
+        {
+          "pattern": "/Users/*/.pi/agent/packages",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/packages/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/usage",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/usage/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/pi-guard",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+        {
+          "pattern": "/Users/*/.pi/agent/pi-guard/**",
+          "decision": "deny",
+          "guidance": "Pi packages/settings here are symlinks to this configuration checkout. Write to the source under home/.pi/agent/... instead.",
+        },
+      ],
+    },
+    "flow-review": {
+      "tools": {
+        "bash": [
+          {
+            "pattern": "node ~/.agents/skills/flow-review/dist/scripts/render_flow_html.js *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "node /Users/*/.agents/skills/flow-review/dist/scripts/render_flow_html.js *",
+            "decision": "allow",
+          },
+        ],
+      },
+      "writePaths": [
+        {
+          "pattern": "/Users/*/.agents/skills/flow-review/dist/scripts/render_flow_html.js",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+      ],
+    },
+    "infra-mutation-deny": {
+      "tools": {
+        "bash": [
+          {
+            "pattern": "az",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "az *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/az",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/az *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "gcloud",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "gcloud *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/gcloud",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/gcloud *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "gsutil",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "gsutil *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/gsutil",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/gsutil *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "bq",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "bq *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/bq",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/bq *",
+            "decision": "ask",
+            "guidance": "Cloud provider CLI requires explicit approval. Review the account or project, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "aws",
+            "decision": "ask",
+            "guidance": "AWS CLI requires explicit approval. Review the account, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "aws *",
+            "decision": "ask",
+            "guidance": "AWS CLI requires explicit approval. Review the account, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/aws",
+            "decision": "ask",
+            "guidance": "AWS CLI requires explicit approval. Review the account, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "*/aws *",
+            "decision": "ask",
+            "guidance": "AWS CLI requires explicit approval. Review the account, region, operation, and arguments before running; read operations can also disclose secrets.",
+          },
+          {
+            "pattern": "terraform apply*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform destroy*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform import*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform refresh*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform taint*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform untaint*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform state *",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform force-unlock*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform test*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform * apply*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "terraform * destroy*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*aws-tf apply*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*aws-tf destroy*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*auth0-tf apply*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*auth0-tf destroy*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/activate-env*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/apply*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/deploy*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/destroy-preview*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/init-env*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+          {
+            "pattern": "*scripts/infra/sync-secrets*",
+            "decision": "deny",
+            "guidance": "Infrastructure mutations are disabled in custom profiles. Do not change real infrastructure through Terraform, its wrappers, or infrastructure orchestrators.",
+          },
+        ],
+      },
+    },
+  },
+  "profiles": {
+    "config-maintenance": {
+      "description": "Configuration maintenance profile for the Pi setup repository.",
+      "extends": [
+        "builtin:default",
+        "ruleset:vitest",
+        "customruleset:infra-mutation-deny",
+        "customruleset:config-symlink-boundaries",
+      ],
+      "sandbox": false,
+      "directoryGlobs": ["~/Code/config", "~/code/config"],
+      "readPaths": [
+        {
+          "pattern": "/Users/*/.nvm/versions/**/lib/node_modules/@earendil-works/pi-coding-agent/**",
+          "decision": "allow",
+        },
+        {
+          "pattern": "/var/folders/pc/*/T/*",
+          "decision": "allow",
+        },
+        {
+          "pattern": "~/.pi",
+          "decision": "deny",
+          "guidance": "There's no reason to read from ~. The local files at ./home/.pi/ are symlinked to there",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/**/open_source/*",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/**/open_source/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/.nvm/versions/node/v24.15.0/lib/node_modules/@earendil-works/*",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/.nvm/versions/node/v24.15.0/lib/node_modules/@earendil-works",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "/var/folders/pc/*/T/**",
+          "decision": "allow",
+        },
+        {
+          "pattern": "/dev/null",
+          "decision": "allow",
+        },
+        {
+          "pattern": "~/**/open_source/pi-interactive-subagents/**",
+          "decision": "allow",
+          "contexts": ["grep"],
+        },
+        {
+          "pattern": "~/**/config/.pi/orchestration/*",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/config/.agents/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/config/.pi/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/config/.pi/**",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/**/config/home/.pi/agent/*",
+          "decision": "deny",
+          "guidance": "Those files are symlinks to the real ones at ./home/.pi",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/config/home/.pi/agent/pi-guard/profiles.jsonc",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/sidecar-comments/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/**/sidecar-comments",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+      ],
+      "writePaths": [
+        {
+          "pattern": "/Users/*/Code/config/**",
+          "decision": "allow",
+        },
+        {
+          "pattern": "/Users/*/code/config/**",
+          "decision": "allow",
+        },
+        {
+          "pattern": "/var/folders/pc/*/T/*",
+          "decision": "allow",
+        },
+        {
+          "pattern": "~/.nvm/versions/node/v24.15.0/lib/node_modules/@earendil-works/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "/var/folders/pc/*/T/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "/dev/null",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "~/**/sidecar-comments/**",
+          "decision": "allow",
+          "contexts": ["write"],
+        },
+      ],
+      "tools": {
+        "bash": [
+          {
+            "pattern": "npx prettier --check *",
+            "decision": "deny",
+            "guidance": "Use `npm run prettier:fix` instead of checking.",
+          },
+          {
+            "pattern": "npx vitest run *",
+            "decision": "deny",
+            "guidance": "Use `npm test` and `npm test -- <file>` instead",
+          },
+          {
+            "pattern": "npx tsc --noEmit",
+            "decision": "allow",
+          },
+          {
+            "pattern": "npm root -g",
+            "decision": "allow",
+          },
+          {
+            "pattern": "npx prettier --write *",
+            "decision": "deny",
+            "guidance": "Just use `npm run fix:prettier`",
+          },
+          {
+            "pattern": "./node_modules/.bin/prettier *",
+            "decision": "deny",
+            "guidance": "Use `npm run prettier:fix` or `npm run fix:prettier`",
+          },
+          {
+            "pattern": "npx vitest",
+            "decision": "deny",
+            "guidance": "Use npm test instead",
+          },
+          {
+            "pattern": "node_modules/prettier/bin/prettier.cjs",
+            "decision": "deny",
+            "guidance": "Use npm run fix:prettier",
+          },
+          {
+            "pattern": "node_modules/prettier/bin/prettier.cjs *",
+            "decision": "deny",
+            "guidance": "Use npm run fix:prettier",
+          },
+          {
+            "pattern": "npx tsc",
+            "decision": "deny",
+            "guidance": "Use npm run check:all",
+          },
+          {
+            "pattern": "npx tsc *",
+            "decision": "deny",
+            "guidance": "Use npm run check:all",
+          },
+          {
+            "pattern": "npx prettier *",
+            "decision": "deny",
+            "guidance": "Use npm run fix:prettier",
+          },
+          {
+            "pattern": "npx vitest *",
+            "decision": "deny",
+            "guidance": "Just use `npm test -- `",
+          },
+          {
+            "pattern": "npm * --ignore-scripts *",
+            "decision": "deny",
+            "guidance": "Do not use --ignore-scripts",
+          },
+          {
+            "pattern": "npm --ignore-scripts test *",
+            "decision": "deny",
+            "guidance": "Do not use --ignore-scripts",
+          },
+          {
+            "pattern": "./node_modules/.bin/vitest *",
+            "decision": "deny",
+            "guidance": "Just use `npm test --` instead",
+          },
+          {
+            "pattern": "node -e * prettier *",
+            "decision": "deny",
+            "guidance": "Just use `npm run fix:prettier` to format",
+          },
+          {
+            "pattern": "printf *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "node --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "npm --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "echo *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "prettier --write *",
+            "decision": "deny",
+            "guidance": "Just use `npm run fix:prettier`",
+          },
+          {
+            "pattern": "* CI=1 *",
+            "decision": "deny",
+            "guidance": "You're not in CI, do not set that env var",
+          },
+          {
+            "pattern": "home/.pi/agent/packages/pi-guard/node_modules/.bin/vitest *",
+            "decision": "deny",
+            "guidance": "Just use `npm test` or `npm test -- <file>`",
+          },
+          {
+            "pattern": "CI=1 *",
+            "decision": "deny",
+            "guidance": "You're not in CI, so don't set that env var",
+          },
+          {
+            "pattern": "**/node_modules/.bin/prettier *",
+            "decision": "deny",
+            "guidance": "Just use `npm run fix:prettier`",
+          },
+          {
+            "pattern": "npm --prefix home/.pi/agent/packages/* run fix:prettier",
+            "decision": "allow",
+          },
+          {
+            "pattern": "npm --prefix home/.pi/agent/packages/* run *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "cp *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "mv *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "pi --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash tests/**",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash -n **",
+            "decision": "allow",
+          },
+          {
+            "pattern": "python3 tests/**",
+            "decision": "allow",
+          },
+          {
+            "pattern": "pi --help",
+            "decision": "allow",
+          },
+          {
+            "pattern": "claude --help",
+            "decision": "allow",
+          },
+          {
+            "pattern": "-v *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "jira-ticket *",
+            "decision": "allow",
+          },
+        ],
+      },
+    },
+    "config-maintenance-committer": {
+      "description": "Git-capable config-maintence profile",
+      "emoji": "⚠️",
+      "extends": ["config-maintenance", "builtin:committer"],
+      "color": "yellow",
+      "sandbox": false,
+    },
+    "gitlab-skills": {
+      "description": "GitLab skill scripts with network access and gate-only .git access for merge-request workflows.",
+      "extends": ["builtin:default-with-net"],
+      "sandbox": {
+        "extraWritePaths": ["~/.local/state/dev"],
+      },
+      "tools": {
+        "bash": [
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/refresh-robot-comments-md.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/refresh-all-comments-md.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/fetch-mr-discussions.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/enrich-discussions.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/render-comments-md.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/preview-replies.sh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/post-replies.sh *",
+            "decision": "ask",
+            "guidance": "This can post replies to GitLab MR threads. Run preview-replies.sh first, show Taylor the full preview, and only run post-replies.sh --post after explicit approval in chat.",
+          },
+        ],
+      },
+      "readPaths": [
+        {
+          "pattern": "/**/home/.pi/agent/packages/**",
+          "decision": "allow",
+        },
+      ],
+      "writePaths": [
+        {
+          "pattern": "/**/home/.pi/agent/packages/**",
+          "decision": "allow",
+        },
+        {
+          "pattern": "/**/home/.agents/skills/address-comments/scripts/*.sh",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "/**/.agents/skills/address-comments/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+      ],
+    },
+    "mcp": {
+      "description": "MCP default profile with local coding workflow guardrails.",
+      "directoryGlobs": ["~/**/mcp"],
+      "extends": [
+        "builtin:default",
+        "ruleset:vitest",
+        "customruleset:infra-mutation-deny",
+        "gitlab-skills",
+        "customruleset:flow-review",
+      ],
+      "sandbox": {
+        "network": "allow",
+        "allowAppleEvents": true,
+        "extraWritePaths": [
+          "/var/folders/*/*/T/**",
+          "~/.local/share/lightcast-mcp/tokens/**",
+          "~/.local/state/dev",
+        ],
+        "kernelUnenforcedProtectedPaths": [
+          "**/.env*",
+          "**/.git",
+          "**/.git/**",
+          "**/.npmrc",
+          "**/*.tfvars",
+        ],
+      },
+      "tools": {
+        "bash": [
+          {
+            "pattern": "npx prettier",
+            "decision": "deny",
+            "guidance": "Do not invoke Prettier through npx. Use the repository's configured formatter or make targeted edits with Pi's edit tool.\n\nSuggested alternatives:\n- npm run prettier:write\n- npm run fix:prettier\n- Use the edit tool for targeted changes",
+          },
+          {
+            "pattern": "npx prettier *",
+            "decision": "deny",
+            "guidance": "Do not invoke Prettier through npx. Use the repository's configured formatter or make targeted edits with Pi's edit tool.\n\nSuggested alternatives:\n- npm run prettier:write\n- npm run fix:prettier\n- Use the edit tool for targeted changes",
+          },
+          {
+            "pattern": "**/node_modules/.bin/*",
+            "decision": "deny",
+            "guidance": "Do not invoke packages directly. Use the repository's configured scripts.\n\nSuggested alternatives:\n- npm run prettier:write\n- npm run fix:prettier\n- npm test\n- Use the edit tool to add needed scripts to package.json (or equivalent)",
+          },
+          {
+            "pattern": "npx vitest",
+            "decision": "deny",
+            "guidance": "Do not invoke Vitest through npx. Inspect package.json and use the repository's configured test script instead.\n\nSuggested alternatives:\n- npm test\n- npm test -- <requested test filters>",
+          },
+          {
+            "pattern": "npx vitest *",
+            "decision": "deny",
+            "guidance": "Do not invoke Vitest through npx. Inspect package.json and use the repository's configured test script instead.\n\nSuggested alternatives:\n- npm test -- <requested test filters>",
+          },
+          {
+            "pattern": "env",
+            "decision": "deny",
+            "guidance": "You don't need to check that. Ask if you need anything specific.",
+          },
+          {
+            "pattern": "docker version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "docker info *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "echo *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "docker context *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "printf *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "nvm use",
+            "decision": "allow",
+          },
+          {
+            "pattern": "* npx vitest run *",
+            "decision": "deny",
+            "guidance": "Use `npm test -- <files>` instead",
+          },
+          {
+            "pattern": "node ~/.agents/skills/** *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "-v jiratui",
+            "decision": "allow",
+          },
+          {
+            "pattern": "jira",
+            "decision": "ask",
+          },
+          {
+            "pattern": "jira *",
+            "decision": "ask",
+          },
+          {
+            "pattern": "jiratui",
+            "decision": "ask",
+          },
+          {
+            "pattern": "jiratui *",
+            "decision": "ask",
+          },
+          {
+            "pattern": "jira-ticket *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "-v terraform",
+            "decision": "allow",
+          },
+          {
+            "pattern": "node --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "-v jira-ticket",
+            "decision": "allow",
+          },
+          {
+            "pattern": "dev tree *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "-v dev",
+            "decision": "allow",
+          },
+          {
+            "pattern": "pg_dump --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "psql --version",
+            "decision": "allow",
+          },
+          {
+            "pattern": "dev *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "git symbolic-ref --quiet --short HEAD",
+            "decision": "allow",
+          },
+          {
+            "pattern": "git check-ref-format --branch *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "sidecar *",
+            "decision": "allow",
+          },
+        ],
+      },
+      "readPaths": [
+        {
+          "pattern": "/var/folders/pc/*/T/**",
+          "decision": "allow",
+          "contexts": ["grep"],
+        },
+        {
+          "pattern": "~/.pi/agent/packages/pi-guard",
+          "decision": "deny",
+          "guidance": "Just update local files within this project (they should be symlinked in the setup scripts)",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/.pi/agent/packages/pi-guard-subagents",
+          "decision": "deny",
+          "guidance": "Just update local files within this project (they should be symlinked in the setup scripts)",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/Documents/bruno/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "/Users/taylor.rogers/bin/dev",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "/Users/taylor.rogers/bin/dev *",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "/Users/taylor.rogers/Code/config/tmux_and_worktrees/bin/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "/Users/taylor.rogers/.pi/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+      ],
+      "writePaths": [
+        {
+          "pattern": "/dev/null",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "~/.agents/skills/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "~/Documents/bruno/**",
+          "decision": "allow",
+          "contexts": ["write"],
+        },
+        {
+          "pattern": "~/Documents/bruno/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+        {
+          "pattern": "~/.local/share/lightcast-mcp/tokens/**",
+          "decision": "allow",
+          "contexts": ["bash"],
+        },
+      ],
+    },
+    "mcp-committer": {
+      "description": "MCP git-commit capable",
+      "emoji": "✍️",
+      "extends": ["mcp", "builtin:committer", "ruleset:git-refs"],
+      "sandbox": {
+        "network": "allow",
+      },
+      "color": "yellow",
+      "tools": {
+        "bash": [
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/ltc%2Fask-lightcast-ai%2Fmcp/jobs/*'",
+            "decision": "allow",
+          },
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*' --jq *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*/pipelines?**' --jq *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*'",
+            "decision": "allow",
+          },
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*/pipelines?*'",
+            "decision": "allow",
+          },
+          {
+            "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/jobs/*/trace' *",
+            "decision": "allow",
+          },
+        ],
+      },
+    },
+    "performance-review": {
+      "description": "Performance review profile with GitHub and GitLab access.",
+      "extends": ["builtin:default", "customruleset:infra-mutation-deny"],
+      "sandbox": {
+        "network": "allow",
+        "extraWritePaths": ["~/.local/state/dev"],
+      },
+      "color": "red",
+      "emoji": "📋",
+      "tools": {
+        "bash": [
+          {
+            "pattern": "glab *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "gh *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "jq *",
+            "decision": "allow",
+          },
+        ],
+      },
+    },
+    "sidecar-comments": {
+      "description": "Sidecar-specific profile (can see config repo)",
+      "emoji": "🛵",
+      "extends": ["mcp", "ruleset:go-runtime-commands"],
+      "directoryGlobs": ["~/**/sidecar-comments"],
+      "color": "yellow",
+      "tools": {
+        "bash": [
+          {
+            "pattern": "make *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "GOTOOLCHAIN=local go test *",
+            "decision": "allow",
+          },
+          {
+            "pattern": "SIDECAR_BIN=\"$PWD/bin/sidecar\" go test *",
+            "decision": "allow",
+          },
+        ],
+      },
+      "readPaths": [
+        {
+          "pattern": "~/**/homebrew-tap",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "../homebrew-tap",
+          "decision": "allow",
+          "contexts": ["ls"],
+        },
+        {
+          "pattern": "~/**/homebrew-tap/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+        {
+          "pattern": "~/*/homebrew-tap/**",
+          "decision": "allow",
+          "contexts": ["read"],
+        },
+      ],
+      "writePaths": [
+        {
+          "pattern": "../homebrew-tap/**",
+          "decision": "allow",
+          "contexts": ["write"],
+        },
+      ],
+    },
+    "socrates": {
+      "description": "Read-only Socratic coaching profile.",
+      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny"],
+      "sandbox": {
+        "extraWritePaths": ["~/.local/state/dev"],
+      },
+      "color": "cyan",
+      "emoji": "🧠",
+    },
+  },
+}

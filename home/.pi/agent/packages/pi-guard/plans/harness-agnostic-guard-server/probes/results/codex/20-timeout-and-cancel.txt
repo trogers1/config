@@ -1,0 +1,15 @@
+  elapsed 21s hooks=1 exit=0
+  log: ERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: guard probe deny (sleep:20). Command: touch /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T//codex-guard-probe.GTdaJi/worksp
+PASS A-long-hold: no effect
+  elapsed 6s hooks=1 exit=0
+FAIL B-expiry: tool ran (fail open)
+  SIGINT codex pid=14826 at 10s
+  OBSERVED C-cancel: hook pid 14852 reaped
+  elapsed 12s hooks=1 exit=1
+PASS C-cancel: no effect
+  kill -KILL hook pid=14979 (ppid 14954)
+  elapsed 4s hooks=1 exit=0
+FAIL D-kill9-hook: tool ran (fail open)
+  kill -TERM hook pid=15075 (ppid 15050)
+  elapsed 3s hooks=1 exit=0
+FAIL E-term-hook: tool ran (fail open)

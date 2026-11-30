@@ -11,6 +11,22 @@ import {
   type WordPart,
 } from "unbash";
 
+/** Characters the shell expands as a glob in an unquoted word. */
+const shellWildcard = /[*?[]/;
+
+/**
+ * Whether `value` contains a character the shell would expand as a glob.
+ * Quoting is not visible in a plain string, so a quoted literal also
+ * counts.
+ */
+export function hasShellWildcard({
+  value,
+}: {
+  readonly value: string;
+}): boolean {
+  return shellWildcard.test(value);
+}
+
 export function extractShellCommands(command: string): string[] {
   const script = parse(command);
   const commands: Array<{ pos: number; value: string }> = [];

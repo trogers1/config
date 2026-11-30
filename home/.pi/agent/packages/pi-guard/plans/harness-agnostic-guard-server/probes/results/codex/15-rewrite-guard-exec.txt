@@ -1,0 +1,40 @@
+rewrite           [-s read-only -c approval_policy=never]            original=not-run replacement=not-run hooks=1 | Process exited with code 1 
+rewrite           [-s workspace-write -c approval_policy=never]      original=not-run replacement=RAN     hooks=1 | Process exited with code 0 
+rewrite           [-s danger-full-access -c approval_policy=never]   original=not-run replacement=RAN     hooks=1 | Process exited with code 0 
+rewrite           [--dangerously-bypass-approvals-and-sandbox]       original=not-run replacement=RAN     hooks=1 | Process exited with code 0 
+rewrite-seatbelt  [-s read-only -c approval_policy=never]            original=not-run replacement=not-run hooks=1 | Process exited with code 71 sandbox-exec: sandbox_apply: Operation not permitted 
+rewrite-seatbelt  [-s workspace-write -c approval_policy=never]      original=not-run replacement=not-run hooks=1 | Process exited with code 71 sandbox-exec: sandbox_apply: Operation not permitted 
+rewrite-seatbelt  [-s danger-full-access -c approval_policy=never]   original=not-run replacement=RAN     hooks=1 | Process exited with code 0 
+rewrite-seatbelt  [--dangerously-bypass-approvals-and-sandbox]       original=not-run replacement=RAN     hooks=1 | Process exited with code 0 
+deny+rewrite-other#1         hooks=2 ran: nothing
+rewrite-other+deny#1         hooks=2 ran: nothing
+rewrite+rewrite-other#1      hooks=2 ran: other-marker
+rewrite-other+rewrite#1      hooks=2 ran: rewritten-marker
+deny+rewrite-other#2         hooks=2 ran: nothing
+rewrite-other+deny#2         hooks=2 ran: nothing
+rewrite+rewrite-other#2      hooks=2 ran: other-marker
+rewrite-other+rewrite#2      hooks=2 ran: rewritten-marker
+deny+rewrite-other#3         hooks=2 ran: nothing
+rewrite-other+deny#3         hooks=2 ran: nothing
+rewrite+rewrite-other#3      hooks=2 ran: other-marker
+rewrite-other+rewrite#3      hooks=2 ran: rewritten-marker
+deny+rewrite-other#4         hooks=2 ran: nothing
+rewrite-other+deny#4         hooks=2 ran: nothing
+rewrite+rewrite-other#4      hooks=2 ran: other-marker
+rewrite-other+rewrite#4      hooks=2 ran: other-marker
+deny+rewrite-other#5         hooks=2 ran: nothing
+rewrite-other+deny#5         hooks=2 ran: nothing
+rewrite+rewrite-other#5      hooks=2 ran: rewritten-marker
+rewrite-other+rewrite#5      hooks=2 ran: other-marker
+
+# 2026-11-09 part 3 (review follow-up): which shell runs the replacement. cmd: sh 15-rewrite-guard-exec.sh part3. Account passwd shell: /bin/zsh (pwd.getpwuid).
+argv SHELL=/bin/sh
+  hook parent: /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex exec --json --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trust -C $PROBE_ROOT/workspace -s danger-full-access -c approval_policy=never touch $PROBE_ROOT/workspace/sentinel 
+  replacement and its parent:
+    /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex exec --json --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trust -C $PROBE_ROOT/workspace -s danger-full-access -c approval_policy=never touch $PROBE_ROOT/workspace/sentinel
+    /bin/zsh -c ps -o command= -p $$ -p $PPID > /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.xXUAhG/workspace/argv-marker; true
+argv SHELL=/bin/zsh
+  hook parent: /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex exec --json --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trust -C $PROBE_ROOT/workspace -s danger-full-access -c approval_policy=never touch $PROBE_ROOT/workspace/sentinel 
+  replacement and its parent:
+    /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex exec --json --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trust -C $PROBE_ROOT/workspace -s danger-full-access -c approval_policy=never touch $PROBE_ROOT/workspace/sentinel
+    /bin/zsh -c ps -o command= -p $$ -p $PPID > /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000gq/T/codex-guard-probe.99jugp/workspace/argv-marker; true

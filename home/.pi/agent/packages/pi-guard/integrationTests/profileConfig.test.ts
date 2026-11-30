@@ -1,22 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  BeforeAgentStartEvent,
-  BeforeAgentStartEventResult,
-  ExtensionContext,
-  ExtensionHandler,
-  ToolResultEvent,
-  ToolResultEventResult,
-  SessionShutdownEvent,
-  SessionStartEvent,
-  ToolCallEvent,
-  ToolCallEventResult,
-  UserBashEvent,
-  UserBashEventResult,
-} from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import permissionsExtension, { decideBash } from "../extensions/guard";
+import { decideBash } from "../extensions/guard";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
 import {
   formatPolicyRuleConflictSummary,
@@ -32,6 +18,7 @@ import {
   loadProfileConfig,
   loadRawProfileDeclarations,
 } from "../modules/profileConfig";
+import { createExtensionHarness } from "./support/extensionHarness";
 
 const temporaryDirectories: string[] = [];
 
@@ -818,186 +805,23 @@ describe("profile configuration", () => {
   });
 });
 
-function createHarness(options: { hasUI: boolean; cwd?: string }) {
-  const handlers = new Map<string, unknown[]>();
-  const commands: string[] = [];
-  const statuses: Array<{ key: string; text: string | undefined }> = [];
-  const notifications: Array<{
-    message: string;
-    type?: "info" | "warning" | "error";
-  }> = [];
+/** The session working directory the configuration-failure harnesses use. */
+const harnessCwd = path.join(os.tmpdir(), "pi-guard-cwd");
 
-  const ui = {
-    confirm: () => Promise.resolve(true),
-    input: () => Promise.resolve(undefined),
-    notify: (message: string, type?: "info" | "warning" | "error") => {
-      notifications.push({ message, type });
-    },
-    onTerminalInput: () => () => undefined,
-    setStatus: (key: string, text: string | undefined) => {
-      statuses.push({ key, text });
-    },
-    setWorkingMessage: () => undefined,
-    setWorkingVisible: () => undefined,
-    setWorkingIndicator: () => undefined,
-    setHiddenThinkingLabel: () => undefined,
-    setWidget: () => undefined,
-    setFooter: () => undefined,
-    setHeader: () => undefined,
-    setTitle: () => undefined,
-    custom: () => Promise.resolve(undefined),
-    pasteToEditor: () => undefined,
-    setEditorText: () => undefined,
-    getEditorText: () => "",
-    editor: () => Promise.resolve(undefined),
-    addAutocompleteProvider: () => undefined,
-    setEditorComponent: () => undefined,
-    getEditorComponent: () => undefined,
-    get theme() {
-      return undefined;
-    },
-    getAllThemes: () => [],
-    getTheme: () => undefined,
-    setTheme: () => ({ success: true }),
-    getToolsExpanded: () => false,
-    setToolsExpanded: () => undefined,
-  };
-
-  const ctx = {
-    ui,
-    hasUI: options.hasUI,
-    cwd: options.cwd ?? path.join(os.tmpdir(), "pi-guard-cwd"),
-    sessionManager: {
-      getEntries: () => [],
-    },
-    modelRegistry: {},
-    model: undefined,
-    mode: "tui",
-    scopedModels: [],
-    isProjectTrusted: () => true,
-    isIdle: () => true,
-    signal: undefined,
-    abort: () => undefined,
-    hasPendingMessages: () => false,
-    shutdown: () => undefined,
-    getContextUsage: () => undefined,
-    compact: () => undefined,
-    getSystemPrompt: () => "",
-  };
-
-  function on(
-    event: "session_start",
-    handler: (event: SessionStartEvent, ctx: ExtensionContext) => unknown,
-  ): void;
-  function on(
-    event: "session_shutdown",
-    handler: (event: SessionShutdownEvent, ctx: ExtensionContext) => unknown,
-  ): void;
-  function on(
-    event: "before_agent_start",
-    handler: (
-      event: BeforeAgentStartEvent,
-      ctx: ExtensionContext,
-    ) =>
-      BeforeAgentStartEventResult | Promise<BeforeAgentStartEventResult> | void,
-  ): void;
-  function on(
-    event: "user_bash",
-    handler: (
-      event: UserBashEvent,
-      ctx: ExtensionContext,
-    ) => UserBashEventResult | Promise<UserBashEventResult> | void,
-  ): void;
-  function on(
-    event: "tool_call",
-    handler: (
-      event: ToolCallEvent,
-      ctx: ExtensionContext,
-    ) => ToolCallEventResult | Promise<ToolCallEventResult> | void,
-  ): void;
-  function on(
-    event: "tool_result",
-    handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult>,
-  ): void;
-  function on(event: string, handler: unknown): void {
-    handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-  }
-
-  const api = {
-    on,
-    registerCommand(name: string) {
-      commands.push(name);
-    },
-    registerShortcut: () => undefined,
-    registerFlag: () => undefined,
-    getFlag: () => undefined,
-    registerMessageRenderer: () => undefined,
-    registerEntryRenderer: () => undefined,
-    sendMessage: () => undefined,
-    sendUserMessage: () => undefined,
-    appendEntry: () => undefined,
-    registerTool: () => undefined,
-    getActiveTools: () => ["read", "bash", "edit", "write"],
-    getAllTools: () =>
-      ["read", "bash", "edit", "write", "grep", "find", "ls"].map((name) => ({
-        name,
-      })),
-    setActiveTools: () => undefined,
-  } satisfies Parameters<typeof permissionsExtension>[0];
-
-  permissionsExtension(api);
-
-  return { handlers, commands, statuses, notifications, ctx };
+async function startConfiguredHarness({ hasUI }: { readonly hasUI: boolean }) {
+  const harness = createExtensionHarness({ hasUI, contextCwd: harnessCwd });
+  await harness.start();
+  return harness;
 }
 
-function isHarnessCallable(argument: { readonly value: unknown }): argument is {
-  readonly value: (event: unknown, ctx: unknown) => unknown;
-} {
-  return typeof argument.value === "function";
-}
-
-function invokeHarnessHandler({
-  handler,
-  event,
-  ctx,
+async function readReadme({
+  harness,
 }: {
-  readonly handler: unknown;
-  readonly event: unknown;
-  readonly ctx: unknown;
-}): unknown {
-  const handlerArgument = { value: handler };
-  if (!isHarnessCallable(handlerArgument))
-    throw new Error("invalid harness handler");
-  return handlerArgument.value(event, ctx);
-}
-
-async function emitSessionStart(
-  harness: ReturnType<typeof createHarness>,
-): Promise<void> {
-  const handler = harness.handlers.get("session_start")?.[0];
-  expect(handler).toBeDefined();
-  await invokeHarnessHandler({
-    handler,
-    event: {
-      type: "session_start",
-      reason: "startup",
-    } satisfies SessionStartEvent,
-    ctx: harness.ctx,
-  });
-}
-
-async function emitToolCall(harness: ReturnType<typeof createHarness>) {
-  const handler = harness.handlers.get("tool_call")?.[0];
-  expect(handler).toBeDefined();
-  return await invokeHarnessHandler({
-    handler,
-    event: {
-      type: "tool_call",
-      toolCallId: "tool-1",
-      toolName: "read",
-      input: { path: "README.md" },
-    } satisfies ToolCallEvent,
-    ctx: harness.ctx,
+  readonly harness: ReturnType<typeof createExtensionHarness>;
+}) {
+  return await harness.callTool({
+    toolName: "read",
+    input: { path: "README.md" },
   });
 }
 
@@ -1082,51 +906,44 @@ describe("extension harness profile configuration failures", () => {
       const configPath = writeConfig(testCase.contents);
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
 
-      const uiHarness = createHarness({ hasUI: true });
-      expect(uiHarness.commands).toEqual([
+      const uiHarness = await startConfiguredHarness({ hasUI: true });
+      // The commands a user needs to inspect, repair, or narrow the session
+      // stay registered even though the configuration failed to load.
+      for (const name of [
         "profile-warnings",
-        "profile-add",
         "profile-edit",
         "profile-select",
-        "read-only",
-        "sandbox-on",
-        "sandbox-off",
-        "sandbox-on-force",
         "posture",
-        "sandbox",
+        "read-only",
+        "sandbox-off",
+      ])
+        expect(uiHarness.command({ name }).handler).toBeTypeOf("function");
+      expect(uiHarness.ui.setStatus).toHaveBeenLastCalledWith(
         "permissions",
-        "socrates",
-        "socrates-off",
-      ]);
-      expect(uiHarness.handlers.has("tool_call")).toBe(true);
+        "invalid-permissions",
+      );
+      // Every notification the UI session shows is this load error.
+      const notifications = uiHarness.ui.notify.mock.calls;
+      expect(notifications).not.toEqual([]);
+      for (const [message, type] of notifications) {
+        expect(type).toBe("error");
+        expect(message).toContain(configPath);
+        expect(message).toContain(testCase.messageFragment);
+      }
 
-      await emitSessionStart(uiHarness);
-      expect(uiHarness.statuses.at(-1)).toEqual({
-        key: "permissions",
-        text: "invalid-permissions",
-      });
-      expect(uiHarness.notifications).toHaveLength(1);
-      const notification = uiHarness.notifications[0];
-      expect(notification?.type).toBe("error");
-      expect(notification?.message).toContain(configPath);
-      expect(notification?.message).toContain(testCase.messageFragment);
-
-      const uiToolResult = (await emitToolCall(uiHarness)) as
-        { block?: boolean; reason?: string } | undefined;
+      const uiToolResult = await readReadme({ harness: uiHarness });
       expect(uiToolResult?.block).toBe(true);
       expect(uiToolResult?.reason).toContain(configPath);
       expect(uiToolResult?.reason).toContain(testCase.messageFragment);
 
-      const nonUiHarness = createHarness({ hasUI: false });
-      await emitSessionStart(nonUiHarness);
-      expect(nonUiHarness.notifications).toHaveLength(0);
-      expect(nonUiHarness.statuses.at(-1)).toEqual({
-        key: "permissions",
-        text: "invalid-permissions",
-      });
+      const nonUiHarness = await startConfiguredHarness({ hasUI: false });
+      expect(nonUiHarness.ui.notify).not.toHaveBeenCalled();
+      expect(nonUiHarness.ui.setStatus).toHaveBeenLastCalledWith(
+        "permissions",
+        "invalid-permissions",
+      );
 
-      const nonUiToolResult = (await emitToolCall(nonUiHarness)) as
-        { block?: boolean; reason?: string } | undefined;
+      const nonUiToolResult = await readReadme({ harness: nonUiHarness });
       expect(nonUiToolResult?.block).toBe(true);
       expect(nonUiToolResult?.reason).toContain(configPath);
       expect(nonUiToolResult?.reason).toContain(testCase.messageFragment);
@@ -1140,30 +957,14 @@ describe("extension harness profile configuration failures", () => {
     temporaryDirectories.push(directory);
     const missingConfigPath = path.join(directory, "does-not-exist.jsonc");
     process.env.PI_GUARD_PROFILE_CONFIG = missingConfigPath;
-    // The worker harness itself is launched under an orchestration-only
-    // subagent profile. It is not shipped configuration, so exclude it while
-    // verifying a missing config falls back gracefully to shipped profiles.
-    const inheritedSubagentProfile = process.env.PI_SUBAGENT_PROFILE;
-    const inheritedPermissibleGlobs = process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS;
-    delete process.env.PI_SUBAGENT_PROFILE;
-    delete process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS;
-    try {
-      const harness = createHarness({ hasUI: true });
-      await emitSessionStart(harness);
 
-      expect(harness.notifications).toHaveLength(0);
-      expect(harness.statuses.at(-1)).not.toEqual({
-        key: "permissions",
-        text: "invalid-permissions",
-      });
-    } finally {
-      if (inheritedSubagentProfile === undefined)
-        delete process.env.PI_SUBAGENT_PROFILE;
-      else process.env.PI_SUBAGENT_PROFILE = inheritedSubagentProfile;
-      if (inheritedPermissibleGlobs === undefined)
-        delete process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS;
-      else
-        process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS = inheritedPermissibleGlobs;
-    }
+    const harness = await startConfiguredHarness({ hasUI: true });
+
+    expect(harness.ui.notify).not.toHaveBeenCalled();
+    expect(harness.ui.setStatus).not.toHaveBeenLastCalledWith(
+      "permissions",
+      "invalid-permissions",
+    );
+    expect(harness.ui.setStatus).toHaveBeenCalled();
   });
 });

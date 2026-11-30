@@ -60,6 +60,12 @@ describe("profile prompt files", () => {
         home: directory,
       }),
     ).toBe(absolute);
+    expect(
+      resolveUserPromptFilePath({
+        declaredPath: `~///${fixture.fileName}`,
+        home: directory,
+      }),
+    ).toBe(absolute);
     expect(() =>
       resolveUserPromptFilePath({ declaredPath: fixture.fileName }),
     ).toThrow("absolute or begin with ~/");

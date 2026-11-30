@@ -242,7 +242,9 @@ describe("switchable startup profile lifecycle", () => {
     },
   );
 
-  it("rejects a conflicting authoritative subagent even when the override grants writes", async () => {
+  // RPL: env-carried worker authority (PI_SUBAGENT_PROFILE) is replaced by
+  // daemon lineage (D10, D17).
+  it("RPL: rejects a conflicting authoritative subagent even when the override grants writes", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", profileNames.automatic);
     const harness = createExtensionHarness({
       flags: flags({ profile: profileNames.explicit }),
@@ -515,7 +517,9 @@ describe("switchable startup profile lifecycle", () => {
     { hasUI: true, workerId: "", error: "PI_SUBAGENT_SESSION_ID" },
     { hasUI: true, workerId: "../escape", error: "binding" },
   ])(
-    "rejects an untrusted worker selection ($hasUI, $workerId)",
+    // RPL: `hasUI` is the trust signal today; per D20 only a trusted-UI
+    // selection with Touch ID may widen a worker profile.
+    "RPL: rejects an untrusted worker selection ($hasUI, $workerId)",
     async ({ hasUI, workerId, error }) => {
       vi.stubEnv("PI_SUBAGENT_PROFILE", profileNames.automatic);
       vi.stubEnv("PI_SUBAGENT_SESSION_ID", workerId);

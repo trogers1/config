@@ -1,0 +1,11 @@
+# date: 2026-11-09T18:20:37Z; macOS 27.2 (26B123); cmd: sh probes/seatbelt/selfcheck.sh (outside any agent sandbox)
+PASS S1.sandbox-exec-present
+PASS S1.trivial-profile-applies
+PASS S2.guard-profile-applies
+PASS S3.direct-write-denied
+PASS S3.symlink-write-denied
+PASS S3.rename-into-denied
+PASS S4.allowed-write-succeeds
+PASS S5.descendant-inherits-deny
+SELF-CHECK OK
+exit=0

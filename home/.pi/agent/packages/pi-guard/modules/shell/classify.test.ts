@@ -129,7 +129,10 @@ describe("unbash shell classification", () => {
     expect(result.tokens).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: "pattern", value: "src/**" }),
-        expect.objectContaining({ kind: "ambiguous", value: "./source" }),
+        expect.objectContaining({
+          kind: "filesystem-reference",
+          value: "./source",
+        }),
         expect.objectContaining({
           kind: "redirection-target",
           value: "/tmp/errors",

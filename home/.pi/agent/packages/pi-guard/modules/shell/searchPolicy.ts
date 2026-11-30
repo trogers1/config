@@ -1,48 +1,148 @@
-import { parse } from "unbash";
-import { shellCommandWords } from "./parse";
+import { existsSync } from "node:fs";
+import { parse, type Command } from "unbash";
+import { isRipgrepCommand, ripgrepArguments } from "./classify";
+import {
+  protectedSearchGlobs,
+  resolveToolPath,
+  ripgrepSearches,
+  SearchExclusionError,
+} from "./pathPolicy";
 import { pathPatternSpecificity } from "../ruleSpecificity";
 import type { ProtectedPathRule } from "../policyHelpers";
+
+/**
+ * Why a ripgrep call whose options end at a `--` after an expansion is
+ * refused: the expansion may itself end the options or take `--` as its
+ * value, so where exclusions stay options is unknown.
+ */
+export function unclearOptionsEndReason({
+  command,
+}: {
+  readonly command: string;
+}): string {
+  return `Guard cannot place protected-path exclusions in the ripgrep call ${JSON.stringify(command)}: a word before its \`--\` is only known once the shell expands it, so which words ripgrep reads as options is unknown. Spell that word out, or drop the \`--\`.`;
+}
 
 // Exceptions are deliberately not injected as positive globs: ripgrep treats
 // any positive --glob as a whitelist for implicit searches, which would hide
 // every non-exception file. Explicitly named paths bypass glob filtering, so
 // exception files remain searchable by naming them directly.
-export function injectRipgrepProtectedPathGlobs(
-  command: string,
-  protectedPathRules: readonly ProtectedPathRule[],
-): string {
-  const protectedPatterns = protectedPathRules
-    .filter((rule) => rule.decision === "deny")
-    .map((rule) => rule.pattern);
-  if (protectedPatterns.length === 0) return command;
+export function injectRipgrepProtectedPathGlobs({
+  command,
+  cwd,
+  startupCwd,
+  protectedPathRules,
+}: {
+  readonly command: string;
+  /** The cwd the command starts in. */
+  readonly cwd: string;
+  readonly startupCwd: string;
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): { readonly command: string } | { readonly reason: string } {
+  if (!protectedPathRules.some((rule) => rule.decision === "deny"))
+    return { command };
+  const calls = ripgrepCommandNodes({ command });
+  if (calls.length === 0) return { command };
 
-  // Ripgrep applies later globs last, so caller overrides stay intact while
-  // policy exclusions are appended after them and cannot be re-included.
-  const globArguments = protectedPatterns
-    .map((pattern) => `--glob ${shellQuote(`!${pattern}`)}`)
-    .join(" ");
-  const insertions = collectRipgrepInsertionPoints(command);
-  if (insertions.length === 0) return command;
+  // The Bash analysis supplies each call's cwd. A call it does not reach
+  // follows an operand the gate denies, so the command never runs; it still
+  // gets the exclusions that do not depend on a cwd.
+  const searches = ripgrepSearches({ command, startupCwd, cwd });
+  const insertions: Array<{ readonly at: number; readonly text: string }> = [];
+  for (const call of calls) {
+    const search = searches.find(
+      (candidate) => candidate.pos === call.pos && candidate.end === call.end,
+    );
+    const knownCwd =
+      search !== undefined && search.state.known ? search.state.cwd : undefined;
+    let globs: readonly string[];
+    try {
+      globs = protectedSearchGlobs({
+        roots: search?.roots,
+        cwd: knownCwd,
+        searchCwd: knownCwd,
+        startupCwd,
+        protectedPathRules,
+      });
+    } catch (error) {
+      if (error instanceof SearchExclusionError)
+        return { reason: error.message };
+      throw error;
+    }
+    if (globs.length === 0) continue;
+    // ripgrep applies later globs last and every --iglob after every
+    // --glob, so exclusions placed after the caller's own (as --iglob, which
+    // also catches other letter cases) cannot be re-included. They must
+    // stay options: before the `--` that ends them, if any.
+    const args = ripgrepArguments({ command: call });
+    const end = args.findIndex((argument) => argument.role === "options-end");
+    if (
+      end >= 0 &&
+      args.slice(0, end).some((argument) => argument.role === "unknown")
+    )
+      return {
+        reason: unclearOptionsEndReason({
+          command: command.slice(call.pos, call.end),
+        }),
+      };
+    const text = globs
+      .map((glob) => `--iglob ${shellQuote(`!${glob}`)}`)
+      .join(" ");
+    insertions.push(
+      end >= 0
+        ? { at: args[end].word.pos, text: `${text} ` }
+        : { at: call.end, text: ` ${text}` },
+    );
+  }
 
   let output = command;
-  for (const insertion of insertions.sort((left, right) => right - left)) {
-    output = `${output.slice(0, insertion)} ${globArguments}${output.slice(insertion)}`;
+  for (const insertion of insertions.sort(
+    (left, right) => right.at - left.at,
+  )) {
+    output = `${output.slice(0, insertion.at)}${insertion.text}${output.slice(insertion.at)}`;
   }
-  return output;
+  return { command: output };
 }
 
-export function injectGrepProtectedPathGlob(
-  input: { path?: string; glob?: string },
-  protectedPathRules: readonly ProtectedPathRule[],
-): string | undefined {
-  const denyRules = protectedPathRules.filter(
-    (rule) => rule.decision === "deny",
-  );
-  if (denyRules.length === 0) return undefined;
+export function injectGrepProtectedPathGlob({
+  input,
+  cwd,
+  searchCwd,
+  startupCwd,
+  protectedPathRules,
+}: {
+  readonly input: { path?: string; glob?: string };
+  /** The cwd the tool resolves a relative path from. */
+  readonly cwd: string;
+  /** The working directory the tool's ripgrep process runs in. */
+  readonly searchCwd: string;
+  readonly startupCwd: string;
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): string | undefined {
+  if (!protectedPathRules.some((rule) => rule.decision === "deny"))
+    return undefined;
 
-  // Pi's built-in grep forwards one --glob to ripgrep. Brace alternation lets
-  // that one argument carry every profile-derived exclusion.
-  const exclusion = combinedExclusionGlob(denyRules);
+  // Pi's built-in grep forwards one --glob to ripgrep, with the path
+  // resolved against its cwd. Brace alternation lets that one argument
+  // carry every profile-derived exclusion.
+  // Pi's grep refuses a path that does not exist ("Path not found")
+  // before it runs ripgrep, so a missing root is searched by nothing.
+  const root = resolveToolPath({ requestedPath: input.path, cwd });
+  let exclusion: string;
+  try {
+    exclusion = combinedExclusionGlob({
+      globs: protectedSearchGlobs({
+        roots: existsSync(root) ? [root] : [],
+        cwd,
+        searchCwd,
+        startupCwd,
+        protectedPathRules,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof SearchExclusionError) return error.message;
+    throw error;
+  }
   if (!input.glob) {
     input.glob = exclusion;
     return undefined;
@@ -59,11 +159,12 @@ export function injectGrepProtectedPathGlob(
   ].join("\n\n");
 }
 
-function combinedExclusionGlob(rules: readonly ProtectedPathRule[]): string {
-  const patterns = rules
-    .filter((rule) => rule.decision === "deny")
-    .map((rule) => rule.pattern);
-  return patterns.length === 1 ? `!${patterns[0]}` : `!{${patterns.join(",")}}`;
+function combinedExclusionGlob({
+  globs,
+}: {
+  readonly globs: readonly string[];
+}): string {
+  return globs.length === 1 ? `!${globs[0]}` : `!{${globs.join(",")}}`;
 }
 
 function isSafeSearchGlob(
@@ -207,41 +308,21 @@ function segmentPatternOverlap(left: string, right: string): boolean {
   return false;
 }
 
-function collectRipgrepInsertionPoints(command: string): number[] {
-  let script: unknown;
-  try {
-    script = parse(command);
-  } catch {
-    return [];
-  }
-
-  const insertions: number[] = [];
-  walkAst(script, (node) => {
-    if (!isCommandNode(node)) return;
-
-    const pos: unknown = Reflect.get(node as object, "pos");
-    const end: unknown = Reflect.get(node as object, "end");
-    if (typeof pos !== "number" || typeof end !== "number") return;
-
-    const segment = command.slice(pos, end).trim();
-    if (!isRipgrepInvocation(segment)) return;
-    insertions.push(end);
+/** Every ripgrep call in `command`, nested ones included. */
+function ripgrepCommandNodes({
+  command,
+}: {
+  readonly command: string;
+}): readonly Command[] {
+  const calls: Command[] = [];
+  walkAst(parse(command), (node) => {
+    if (isCommandNode(node) && isRipgrepCommand({ command: node }))
+      calls.push(node);
   });
-  return insertions;
+  return calls;
 }
 
-function isRipgrepInvocation(command: string): boolean {
-  try {
-    const words = shellCommandWords(command);
-    let index = 0;
-    while (words[index] === "command") index++;
-    return words[index] === "rg" || words[index] === "ripgrep";
-  } catch {
-    return false;
-  }
-}
-
-function isCommandNode(value: unknown): boolean {
+function isCommandNode(value: unknown): value is Command {
   return isRecord(value) && value.type === "Command";
 }
 

@@ -1,0 +1,88 @@
+### 10
+OBSERVED M1-A-then-B-allowed-x                        exit=0 files=[./Y.txt] order=[A:tool_call=allow B:tool_call]
+OBSERVED M2-A-then-B-blocked-y-unblock                exit=0 files=[] order=[A:tool_call=block]
+OBSERVED M3-B-then-A                                  exit=0 files=[] order=[B:tool_call A:tool_call=block]
+OBSERVED O1-late-registration                         exit=0 files=[./Y.txt] order=[A:tool_call=allow B:tool_call]
+OBSERVED O2-reregister-each-turn                      exit=0 files=[./Y.txt] order=[A:tool_call=allow B:tool_call]
+OBSERVED O3-settings-ext-A-cli-B                      files=[] order=[B A ]
+OBSERVED O4-settings-ext-B-cli-A                      files=[./Y.txt ] order=[A B ]
+OBSERVED O5-project-ext-B-approved-cli-A              files=[./Y.txt ] order=[A B ]
+OBSERVED W1-A-wraps-write-B-mutates                   exit=0 files=[] order=[A:tool_call=allow B:tool_call A:execute]
+OBSERVED W2-A-wraps-B-wraps-later                     exit=0 files=[] order=[A:tool_call=allow B:tool_call A:execute]
+OBSERVED W3-B-wraps-A-wraps-later                     exit=0 files=[] order=[B:tool_call A:tool_call=block]
+OBSERVED W4-B-owns-write-first-no-mutation            exit=0 files=[./Y.txt] order=[A:tool_call=allow B:execute]
+INFO     W4-write-owner                               "$GUARD_PKG/plans/harness-agnostic-guard-server/probes/pi/extensions/mutator.mjs"
+OBSERVED W5-A-factory-first-B-session-later           exit=0 files=[./X.txt] order=[A:tool_call=allow A:execute]
+INFO     W5-write-owner                               "$GUARD_PKG/plans/harness-agnostic-guard-server/probes/pi/extensions/guard-standin.mjs"
+OBSERVED W6-B-session-first-A-factory-later           exit=0 files=[./Y.txt] order=[A:tool_call=allow B:execute]
+INFO     W6-write-owner                               "$GUARD_PKG/plans/harness-agnostic-guard-server/probes/pi/extensions/mutator.mjs"
+OBSERVED W7-A-session-first-B-factory-later           exit=0 files=[./X.txt] order=[A:tool_call=allow A:execute]
+INFO     W7-write-owner                               "$GUARD_PKG/plans/harness-agnostic-guard-server/probes/pi/extensions/guard-standin.mjs"
+### 30
+OBSERVED R.ui-probe.rpc.cancel                        {"phase":"context","mode":"rpc","hasUI":true} {"phase":"custom","result":"undefined","ms":1} {"phase":"select","result":"undefined","ms":0} {"phase":"confirm","result":false,"ms":0} {"phase":"input","result":"undefined","ms":0}  requests=[{"method":"select","title":"probe select"} {"method":"confirm","title":"probe confirm"} {"method":"input","title":"probe input"} ]
+OBSERVED R.ui-probe.rpc.first                         {"phase":"context","mode":"rpc","hasUI":true} {"phase":"custom","result":"undefined","ms":0} {"phase":"select","result":"Allow once","ms":1} {"phase":"confirm","result":true,"ms":0} {"phase":"input","result":"probe","ms":0}  requests=[{"method":"select","title":"probe select"} {"method":"confirm","title":"probe confirm"} {"method":"input","title":"probe input"} ]
+OBSERVED R.ui-probe.rpc.ignore                        {"phase":"context","mode":"rpc","hasUI":true} {"phase":"custom","result":"undefined","ms":0} {"phase":"select","result":"__probe_timeout_5s__","ms":5002} {"phase":"confirm","result":"__probe_timeout_5s__","ms":5002} {"phase":"input","result":"__probe_timeout_5s__","ms":5001}  requests=[{"method":"select","title":"probe select"} {"method":"confirm","title":"probe confirm"} {"method":"input","title":"probe input"} ]
+OBSERVED R.ui-probe.print                             {"phase":"context","mode":"print","hasUI":false} {"phase":"custom","result":"undefined","ms":0} {"phase":"select","result":"undefined","ms":0} {"phase":"confirm","result":false,"ms":0} {"phase":"input","result":"undefined","ms":0} 
+OBSERVED R.ui-probe.json                              {"phase":"context","mode":"json","hasUI":false} {"phase":"custom","result":"undefined","ms":0} {"phase":"select","result":"undefined","ms":0} {"phase":"confirm","result":false,"ms":0} {"phase":"input","result":"undefined","ms":0} 
+OBSERVED G.guard-ask.rpc.first                        sentinel=absent requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"editor","title":"Denied permission request — optional steering for the agent. Leave blank or press Esc to skip."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ] result=[{"isError":true,"text":"[⛔️ by pi-guard] Command was not approved: touch $WORK/G-guard-rpc-first/ws/sentinel\n\nUser steering "} ]
+OBSERVED G.guard-ask.rpc.cancel                       sentinel=absent requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"editor","title":"Denied permission request — optional steering for the agent. Leave blank or press Esc to skip."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ] result=[{"isError":true,"text":"[⛔️ by pi-guard] Command was not approved: touch $WORK/G-guard-rpc-cancel/ws/sentinel"} ]
+OBSERVED G.guard-ask.rpc.ignore                       sentinel=absent requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"editor","title":"Denied permission request — optional steering for the agent. Leave blank or press Esc to skip."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ] result=[]
+OBSERVED G.guard-ask.print                            sentinel=absent exit=0
+OBSERVED P.env-allow.rpc                              sentinel=ran requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ]
+OBSERVED P.env-deny.rpc                               sentinel=absent requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ]
+OBSERVED P./posture-allow.rpc                         sentinel=ran requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"setStatus","title":"permissions"} {"method":"notify","title":"Posture: allow. Permission requests left after profile composition resolve to allow without prompting."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ]
+OBSERVED P.rpc-/reload-is-a-prompt                    sentinel=ran reload={"success":true,"data":{"disposition":"started"},"error":null} requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"setStatus","title":"permissions"} {"method":"notify","title":"Posture: allow. Permission requests left after profile composition resolve to allow without prompting."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ]
+OBSERVED P./posture-allow+resume                      sentinel=absent sessions=1 posture-entries=0  requests=[{"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} {"method":"editor","title":"Denied permission request — optional steering for the agent. Leave blank or press Esc to skip."} {"method":"setStatus","title":"sandbox"} {"method":"setStatus","title":"permissions"} ]
+OBSERVED P./posture-allow.child-env                   child saw PI_GUARD_POSTURE=[allow]
+### 40
+# 2026-11-09: 40-load-failures-and-blocking.sh rerun after removing the sort in loaded(); the loaded= lines came out identical because the real factory order (raw/L-approve/events.jsonl) happens to be alphabetical.
+OBSERVED F.control.tui                                sentinel=ran still-running
+OBSERVED F.missing.print                              exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/does-not-exist.ts": Extension path does not exist: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000]
+OBSERVED F.missing.json                               exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/does-not-exist.ts": Extension path does not exist: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000]
+OBSERVED F.missing.rpc                                driver-exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/does-not-exist.ts": Extension path does not exist: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpqw0000] rpc-errors=[]
+OBSERVED F.missing.tui                                sentinel=absent exit=1 stderr=[[31mError: Failed to load extension "$WORK/broken/does-not-exist.ts": Extension path does not exist: /var/folders/pc/y5kmxyt931q6dqfxjy8ljpq] screen=[]
+OBSERVED F.syntax-error.print                         exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/syntax-error.ts": Failed to load extension: ParseError: Unexpected token  ]
+OBSERVED F.syntax-error.json                          exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/syntax-error.ts": Failed to load extension: ParseError: Unexpected token  ]
+OBSERVED F.syntax-error.rpc                           driver-exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/syntax-error.ts": Failed to load extension: ParseError: Unexpected token  ] rpc-errors=[]
+OBSERVED F.syntax-error.tui                           sentinel=absent exit=1 stderr=[[31mError: Failed to load extension "$WORK/broken/syntax-error.ts": Failed to load extension: ParseError: Unexpected token  [39m] screen=[]
+OBSERVED F.import-throws.print                        exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/import-throws.ts": Failed to load extension: probe: import-time failure]
+OBSERVED F.import-throws.json                         exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/import-throws.ts": Failed to load extension: probe: import-time failure]
+OBSERVED F.import-throws.rpc                          driver-exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/import-throws.ts": Failed to load extension: probe: import-time failure] rpc-errors=[]
+OBSERVED F.import-throws.tui                          sentinel=absent exit=1 stderr=[[31mError: Failed to load extension "$WORK/broken/import-throws.ts": Failed to load extension: probe: import-time failure[39m] screen=[]
+OBSERVED F.factory-throws.print                       exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/factory-throws.ts": Failed to load extension: probe: factory failure]
+OBSERVED F.factory-throws.json                        exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/factory-throws.ts": Failed to load extension: probe: factory failure]
+OBSERVED F.factory-throws.rpc                         driver-exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/factory-throws.ts": Failed to load extension: probe: factory failure] rpc-errors=[]
+OBSERVED F.factory-throws.tui                         sentinel=absent exit=1 stderr=[[31mError: Failed to load extension "$WORK/broken/factory-throws.ts": Failed to load extension: probe: factory failure[39m] screen=[]
+OBSERVED F.missing-dependency.print                   exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/missing-dependency.ts": Failed to load extension: Cannot find module 'probe-package-that-does-n]
+OBSERVED F.missing-dependency.json                    exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/missing-dependency.ts": Failed to load extension: Cannot find module 'probe-package-that-does-n]
+OBSERVED F.missing-dependency.rpc                     driver-exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/missing-dependency.ts": Failed to load extension: Cannot find module 'probe-package-that-does-n] rpc-errors=[]
+OBSERVED F.missing-dependency.tui                     sentinel=absent exit=1 stderr=[[31mError: Failed to load extension "$WORK/broken/missing-dependency.ts": Failed to load extension: Cannot find module 'probe-package-that-d] screen=[]
+OBSERVED F.settings-ext.factory-throws.print          exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/factory-throws.ts": Failed to load extension: probe: factory failure]
+OBSERVED F.settings-pkg.factory-throws.print          exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/F-settings-pkg-factory-throws-print/pkg/extensions/index.ts": Failed to load extension: probe: factory]
+OBSERVED F.settings-ext.syntax-error.print            exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/broken/syntax-error.ts": Failed to load extension: ParseError: Unexpected token  ]
+OBSERVED F.settings-pkg.syntax-error.print            exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/F-settings-pkg-syntax-error-print/pkg/extensions/index.ts": Failed to load extension: ParseError: Unex]
+OBSERVED F.settings-pkg.missing-path.print            exit=0 sentinel=ran stderr=[]
+OBSERVED F.settings-ext.missing-path.print            exit=0 sentinel=ran stderr=[]
+OBSERVED F.settings-pkg.no-extensions-in-package.print exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/F-settings-pkg-no-manifest-print/pkg": Failed to load extension: Cannot find module '/var/folders/pc/y]
+OBSERVED F.project-ext.factory-throws.approved.print  exit=1 sentinel=absent stderr=[Error: Failed to load extension "$WORK/F-project-ext-factory-throws-print/ws/.pi/extensions/broken.ts": Failed to load extension: pro]
+OBSERVED F.settings-pkg.factory-throws.tui            sentinel=absent exit=1 screen=[]
+OBSERVED L.default                                    loaded=[cli-ext settings-ext user-dir ] exit=0
+OBSERVED L.approve                                    loaded=[cli-ext project-dir settings-ext user-dir ] exit=0
+OBSERVED L.no-approve                                 loaded=[cli-ext settings-ext user-dir ] exit=0
+OBSERVED L.no-extensions                              loaded=[cli-ext ] exit=0
+OBSERVED L.no-extensions+approve                      loaded=[cli-ext ] exit=0
+OBSERVED L.trust-veto+defaultProjectTrust=always      loaded=[cli-ext settings-ext user-dir ] veto-called=1
+OBSERVED L.trust-veto+--approve                       loaded=[cli-ext project-dir settings-ext user-dir ] veto-called=0
+OBSERVED L.settings--builtin:mcp                      loaded=[cli-ext settings-ext user-dir ]
+OBSERVED L.PI_CODING_AGENT_DIR-override               loaded=[cli-ext ] (the env -i base sets agent; PI_ENV re-sets it)
+OBSERVED M.default                                    mcp-server-process=started veto-log=[]
+OBSERVED M.no-mcp                                     mcp-server-process=not-started veto-log=[]
+OBSERVED M.no-extensions                              mcp-server-process=not-started veto-log=[]
+OBSERVED M.extension-unregister                       mcp-server-process=started veto-log=[{"phase":"servers","servers":[]} ]
+OBSERVED M.extension-registers-/mcp                   mcp-server-process=not-started veto-log=[]
+### 50
+OBSERVED T.control-no-posture                         sentinel=absent ask-dialog-screens=1
+OBSERVED T.posture-allow                              sentinel=ran ask-dialog-screens=0
+OBSERVED T.posture-allow+reload                       sentinel=ran ask-dialog-screens=0
+OBSERVED T.posture-allow+new                          sentinel=ran ask-dialog-screens=0
+OBSERVED T.env-allow+posture-off+reload               sentinel=absent ask-dialog-screens=1

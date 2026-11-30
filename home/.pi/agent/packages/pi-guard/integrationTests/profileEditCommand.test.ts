@@ -7,20 +7,23 @@ import {
   profileConfigLockSettings,
   setProfileConfigLockWaitForTesting,
 } from "../modules/profileConfig";
-import type {
-  ProfileAuthoringOverviewSectionId,
-  ProfileAuthoringOverviewSelection,
+import {
+  ProfileAuthoringOverview,
+  type ProfileAuthoringOverviewSectionId,
+  type ProfileAuthoringOverviewSelection,
 } from "../modules/profileAuthoringOverview";
 import {
   generalSectionPresentation,
   metadataConfirmationTitle,
   postSaveActivationFailureMessage,
   profileAuthoringAction,
+  promptSectionPresentation,
   profileAuthoringInvalidMarker,
   profileDraftDiscardTitle,
   ruleSectionPresentation,
 } from "../modules/profileAuthoringPresentation";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
 import type { ReadPathRule } from "../modules/policyHelpers";
 
 const submitOverviewSelection = {
@@ -40,6 +43,72 @@ function renderedText(lines: readonly string[]): string {
   return lines
     .join("\n")
     .replace(/\x1b(?:_pi:[^\x07]*\x07|\[[0-?]*[ -/]*[@-~])/gu, "");
+}
+
+type Harness = ReturnType<typeof createExtensionHarness>;
+
+/** Name a rendered custom dialog by its stable type or its visible heading. */
+function customDialogLabel({
+  component,
+}: {
+  readonly component: Harness["customComponents"][number];
+}): string {
+  if (component instanceof ProfileAuthoringOverview) return "overview";
+  const heading = renderedText(component.render(160))
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (heading === undefined) throw new Error("Custom dialog rendered nothing");
+  return heading;
+}
+
+/**
+ * Every dialog the session opened, in the order the user saw them: custom
+ * modals by their rendered heading and stock confirmations by their title.
+ * Comparing the whole sequence fails on an extra or a missing dialog.
+ */
+function renderedDialogSequence({
+  harness,
+}: {
+  readonly harness: Harness;
+}): string[] {
+  const custom = harness.ui.custom.mock.invocationCallOrder.map(
+    (order, index) => {
+      const component = harness.customComponents[index];
+      if (component === undefined)
+        throw new Error(`Custom dialog ${index} has no rendered component`);
+      return { order, label: customDialogLabel({ component }) };
+    },
+  );
+  const confirmations = harness.ui.confirm.mock.calls.map(([title], index) => {
+    const order = harness.ui.confirm.mock.invocationCallOrder[index];
+    if (order === undefined)
+      throw new Error(`Confirmation ${index} has no call order`);
+    return { order, label: `confirm: ${String(title)}` };
+  });
+  return [...custom, ...confirmations]
+    .sort((left, right) => left.order - right.order)
+    .map(({ label }) => label);
+}
+
+/**
+ * The durable state a profile edit can leave in its config directory: each
+ * entry's bytes, inode, and mtime, and the directory's own mtime, which moves
+ * whenever an entry such as a lock or temporary file is created or removed.
+ */
+function durableState({ configPath }: { readonly configPath: string }) {
+  const directory = path.dirname(configPath);
+  return {
+    directoryMtimeMs: fs.statSync(directory).mtimeMs,
+    entries: fs
+      .readdirSync(directory)
+      .sort()
+      .map((name) => {
+        const file = path.join(directory, name);
+        const { ino, mtimeMs } = fs.statSync(file);
+        return { name, ino, mtimeMs, bytes: fs.readFileSync(file, "utf8") };
+      }),
+  };
 }
 
 const originalConfigPath = process.env.PI_GUARD_PROFILE_CONFIG;
@@ -75,6 +144,21 @@ afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
 });
 
+/**
+ * The dialogs a declined or aborted Force write shows after a General and a
+ * Prompt edit: each overview visit, both editors, one Force confirmation,
+ * then the retained draft's overview.
+ */
+const forceDeclineDialogSequence = [
+  "overview",
+  `${generalSectionPresentation.label} for edited`,
+  "overview",
+  `${promptSectionPresentation.label} for edited`,
+  "overview",
+  "confirm: Force write profile?",
+  "overview",
+];
+
 const inheritedSandbox = { mode: "inherit" } as const;
 const setDirectories = (value: string[]) => ({
   action: "save",
@@ -100,7 +184,10 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.runCommand("profile-edit");
     (await harness.ui.waitForProfileAuthoringOverview()).choose({
@@ -134,7 +221,10 @@ describe("/profile-edit public command", () => {
     fs.writeFileSync(lockPath, JSON.stringify({ token: "blocked" }));
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entriesBefore = [...harness.entries];
       const statusesBefore = [...harness.ui.setStatus.mock.calls];
@@ -172,15 +262,17 @@ describe("/profile-edit public command", () => {
         expect.stringContaining("emergency destructive action"),
         expect.anything(),
       );
-      expect(harness.ui.confirm).toHaveBeenCalledTimes(1);
       expect(fs.readFileSync(configPath, "utf8")).toBe(before);
       expect(fs.existsSync(lockPath)).toBe(true);
       expect(fs.existsSync(promptPath)).toBe(false);
       expect(harness.entries).toEqual(entriesBefore);
       expect(harness.ui.setStatus.mock.calls).toEqual(statusesBefore);
       expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBe(activeProfileBefore);
-      // Declining returns to the authoring retry loop rather than discarding the edited draft.
-      expect(harness.ui.custom).toHaveBeenCalledTimes(6);
+      // Declining returns to the authoring retry loop rather than discarding
+      // the edited draft, and never asks to Force a second time.
+      expect(renderedDialogSequence({ harness })).toEqual(
+        forceDeclineDialogSequence,
+      );
     } finally {
       resetWait();
     }
@@ -203,7 +295,10 @@ describe("/profile-edit public command", () => {
     fs.writeFileSync(lockPath, JSON.stringify({ token: "blocked" }));
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entriesBefore = [...harness.entries];
       const statusesBefore = [...harness.ui.setStatus.mock.calls];
@@ -246,8 +341,9 @@ describe("/profile-edit public command", () => {
       expect(harness.entries).toEqual(entriesBefore);
       expect(harness.ui.setStatus.mock.calls).toEqual(statusesBefore);
       expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBe(activeProfileBefore);
-      expect(harness.ui.confirm).toHaveBeenCalledTimes(1);
-      expect(harness.ui.custom).toHaveBeenCalledTimes(6);
+      expect(renderedDialogSequence({ harness })).toEqual(
+        forceDeclineDialogSequence,
+      );
     } finally {
       resetWait();
     }
@@ -271,6 +367,7 @@ describe("/profile-edit public command", () => {
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
       const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
         interactiveUi: true,
         pendingStockUi: true,
       });
@@ -332,7 +429,10 @@ describe("/profile-edit public command", () => {
     fs.writeFileSync(foreignSidecarPath, foreignSidecar);
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entriesBefore = [...harness.entries];
       const statusesBefore = [...harness.ui.setStatus.mock.calls];
@@ -402,7 +502,10 @@ describe("/profile-edit public command", () => {
     fs.writeFileSync(lockPath, JSON.stringify({ token: "observed" }));
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entriesBefore = [...harness.entries];
       const statusesBefore = [...harness.ui.setStatus.mock.calls];
@@ -469,7 +572,10 @@ describe("/profile-edit public command", () => {
     fs.writeFileSync(lockPath, JSON.stringify({ token: "observed" }));
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entriesBefore = [...harness.entries];
       const activeProfileBefore = process.env.PI_GUARD_ACTIVE_PROFILE;
@@ -557,6 +663,7 @@ describe("/profile-edit public command", () => {
     const resetWait = setProfileConfigLockWaitForTesting({ wait: () => {} });
     try {
       const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
         interactiveUi: true,
         confirm: true,
       });
@@ -620,7 +727,10 @@ describe("/profile-edit public command", () => {
     });
     const promptPath = path.join(path.dirname(configPath), "instructions.md");
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const createPrompt = harness.runCommand("profile-edit");
@@ -643,6 +753,12 @@ describe("/profile-edit public command", () => {
         .promptFile,
     ).toBe(promptPath);
     expect(harness.ui.confirm).not.toHaveBeenCalled();
+    // The authored prompt reaches the next turn's Guard section.
+    const authoredGuidance = "Authored guidance for the next turn.";
+    fs.writeFileSync(promptPath, `${authoredGuidance}\n`);
+    expect(
+      (await harness.beforeAgent()).systemPromptOptions.sections.pi_guard,
+    ).toContain(authoredGuidance);
 
     const disablePrompt = harness.runCommand("profile-edit");
     (await harness.ui.waitForProfileAuthoringOverview()).choose({
@@ -661,6 +777,9 @@ describe("/profile-edit public command", () => {
         .promptFile,
     ).toBeNull();
     expect(harness.ui.confirm).not.toHaveBeenCalled();
+    expect(
+      (await harness.beforeAgent()).systemPromptOptions.sections.pi_guard,
+    ).not.toContain(authoredGuidance);
   });
 
   it("selects builtin:committer compositionally through the public profile-edit command", async () => {
@@ -674,7 +793,10 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -712,6 +834,7 @@ describe("/profile-edit public command", () => {
     const before = fs.readFileSync(configPath, "utf8");
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       interactiveUi: true,
       tuiMode: true,
     });
@@ -776,9 +899,11 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const write = vi.spyOn(fs, "writeFileSync");
-    const rename = vi.spyOn(fs, "renameSync");
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const durableBefore = durableState({ configPath });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -819,10 +944,21 @@ describe("/profile-edit public command", () => {
       "renamed",
     ]);
     expect(saved?.profiles.similarlyNamed.extends).toEqual(["edited-more"]);
-    // The immutable owner generation and one config temporary file are written;
-    // hard-link publication/release does not rename the lock pathname.
-    expect(write).toHaveBeenCalledTimes(2);
-    expect(rename).toHaveBeenCalledTimes(1);
+    // The edit is published by atomically replacing the config file (a new
+    // inode), leaves no lock or temporary file behind, and keeps comments.
+    const durableAfter = durableState({ configPath });
+    expect(durableAfter.entries.map(({ name }) => name)).toEqual([
+      path.basename(configPath),
+    ]);
+    expect(durableBefore.entries.map(({ name }) => name)).toEqual([
+      path.basename(configPath),
+    ]);
+    expect(durableAfter.entries[0]?.ino).not.toBe(
+      durableBefore.entries[0]?.ino,
+    );
+    expect(durableAfter.entries[0]?.bytes).toContain(
+      "// Preserve this user-owned comment",
+    );
   });
 
   it("does not reopen an already committed draft when post-save activation fails", async () => {
@@ -836,7 +972,10 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -885,9 +1024,11 @@ describe("/profile-edit public command", () => {
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const before = fs.readFileSync(configPath, "utf8");
-    const write = vi.spyOn(fs, "writeFileSync");
-    const rename = vi.spyOn(fs, "renameSync");
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const durableBefore = durableState({ configPath });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -909,10 +1050,9 @@ describe("/profile-edit public command", () => {
     await pending;
 
     expect(fs.readFileSync(configPath, "utf8")).toBe(before);
-    // A no-op still writes/releases an owner generation, but never creates or
-    // replaces a configuration temporary file.
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(rename).toHaveBeenCalledTimes(0);
+    // The config file is untouched: same bytes, inode, and mtime, and no lock
+    // or temporary file is left beside it.
+    expect(durableState({ configPath }).entries).toEqual(durableBefore.entries);
   });
 
   it("edits all rule sections through their visible forms: ASK cycles, row add/remove, clear, Back, and protected constraints", async () => {
@@ -934,7 +1074,10 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
     const pending = harness.runCommand("profile-edit");
 
@@ -1024,7 +1167,10 @@ describe("/profile-edit public command", () => {
       },
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -1051,7 +1197,10 @@ describe("/profile-edit public command", () => {
       decision: "allow",
       match: { cwd: "/workspace/allowed/**" },
     });
-    const enforcement = createExtensionHarness({ hasUI: false });
+    const enforcement = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      hasUI: false,
+    });
     await enforcement.start();
     await enforcement.callToolWithoutPrompt({
       toolName: "subagent",
@@ -1088,6 +1237,7 @@ describe("/profile-edit public command", () => {
     );
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       customResults: [
         overviewSectionSelection({ id: "customTools" }),
         { action: "clear", rows: [] },
@@ -1125,6 +1275,7 @@ describe("/profile-edit public command", () => {
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
 
     const cancelled = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       customResults: [
         overviewSectionSelection({ id: "sandbox" }),
         { action: "save", draft: inheritedSandbox },
@@ -1135,7 +1286,10 @@ describe("/profile-edit public command", () => {
     await cancelled.runCommand("profile-edit");
     expect(fs.readFileSync(configPath, "utf8")).toBe(before);
 
-    const harness = createExtensionHarness({ interactiveUi: true });
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
     await harness.start();
 
     const pending = harness.runCommand("profile-edit");
@@ -1225,6 +1379,7 @@ describe("/profile-edit public command", () => {
     });
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       interactiveUi: true,
       confirm: true,
     });
@@ -1279,6 +1434,7 @@ describe("/profile-edit public command", () => {
     const before = fs.readFileSync(configPath, "utf8");
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       customResults: [
         overviewSectionSelection({ id: "sandbox" }),
         { action: "save", draft: inheritedSandbox },
@@ -1305,6 +1461,7 @@ describe("/profile-edit public command", () => {
     expect(profile?.sandbox).toBeUndefined(); // accept removes the restrictive child declaration.
 
     const directory = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       interactionScript: [
         {
           kind: "custom",
@@ -1429,9 +1586,11 @@ describe("/profile-edit public command", () => {
       });
       const before = fs.readFileSync(configPath, "utf8");
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const write = vi.spyOn(fs, "writeFileSync");
-      const rename = vi.spyOn(fs, "renameSync");
-      const harness = createExtensionHarness({ interactiveUi: true });
+      const durableBefore = durableState({ configPath });
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        interactiveUi: true,
+      });
       await harness.start();
       const entries = [...harness.entries];
       const statuses = [...harness.ui.setStatus.mock.calls];
@@ -1442,14 +1601,13 @@ describe("/profile-edit public command", () => {
       await pending;
 
       expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+      // Not even a lock was taken: no entry was created, removed, or touched.
+      expect(durableState({ configPath })).toEqual(durableBefore);
       expect(harness.entries).toEqual(entries);
       expect(harness.ui.setStatus.mock.calls).toEqual(statuses);
       expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBe(activeProfile);
-      expect(write).not.toHaveBeenCalled();
-      expect(rename).not.toHaveBeenCalled();
       expect(harness.ui.notify).not.toHaveBeenCalled();
       expect(harness.ui.custom).toHaveBeenCalledTimes(customCalls);
-      vi.restoreAllMocks();
     },
   );
 
@@ -1494,9 +1652,9 @@ describe("/profile-edit public command", () => {
       });
       const before = fs.readFileSync(configPath, "utf8");
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
-      const write = vi.spyOn(fs, "writeFileSync");
-      const rename = vi.spyOn(fs, "renameSync");
+      const durableBefore = durableState({ configPath });
       const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
         interactiveUi: true,
         pendingStockUi: true,
       });
@@ -1515,16 +1673,15 @@ describe("/profile-edit public command", () => {
       await pending;
 
       expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+      // Not even a lock was taken: no entry was created, removed, or touched.
+      expect(durableState({ configPath })).toEqual(durableBefore);
       expect(harness.entries).toEqual(entries);
       expect(harness.ui.setStatus.mock.calls).toEqual(statuses);
       expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBe(activeProfile);
-      expect(write).not.toHaveBeenCalled();
-      expect(rename).not.toHaveBeenCalled();
       expect(harness.ui.notify).not.toHaveBeenCalled();
       // Overview → retained editor → confirmation: Ctrl+C must not reopen
       // either the overview or a rejected-confirmation retry branch.
       expect(harness.ui.custom).toHaveBeenCalledTimes(3);
-      vi.restoreAllMocks();
     },
   );
 
@@ -1553,6 +1710,7 @@ describe("/profile-edit public command", () => {
     const configPath = writeConfig(config);
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;
     const ranked = createExtensionHarness({
+      extensionTools: otherExtensionTools,
       interactiveUi: true,
       confirm: true,
     });
@@ -1656,8 +1814,7 @@ describe("/profile-edit public command", () => {
       confirm: true,
     });
     await harness.start();
-    const write = vi.spyOn(fs, "writeFileSync");
-    const rename = vi.spyOn(fs, "renameSync");
+    const durableBefore = durableState({ configPath });
 
     const pending = harness.runCommand("profile-edit");
     (await harness.ui.waitForProfileAuthoringOverview()).choose({
@@ -1680,8 +1837,8 @@ describe("/profile-edit public command", () => {
     await pending;
 
     expect(fs.readFileSync(configPath, "utf8")).toBe(before);
-    expect(write).not.toHaveBeenCalled();
-    expect(rename).not.toHaveBeenCalled();
+    // Not even a lock was taken: no entry was created, removed, or touched.
+    expect(durableState({ configPath })).toEqual(durableBefore);
     expect(process.env.PI_SUBAGENT_PROFILE).toBe("edited");
   });
 

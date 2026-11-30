@@ -13,6 +13,8 @@ import {
 } from "./profileAuthoringFlow";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+  hasReadPathContext,
+  hasWritePathContext,
   readPathContexts,
   writePathContexts,
   type Decision,
@@ -1086,29 +1088,6 @@ function bashRows({
     return declaration;
   });
 }
-type PathContextArgument = { readonly context: PathContext };
-type ReadPathContextArgument = { readonly context: ReadPathContext };
-type WritePathContextArgument = { readonly context: WritePathContext };
-
-function isReadContext(
-  argument: PathContextArgument,
-): argument is ReadPathContextArgument {
-  return (
-    argument.context === "read" ||
-    argument.context === "grep" ||
-    argument.context === "find" ||
-    argument.context === "ls"
-  );
-}
-function isWriteContext(
-  argument: PathContextArgument,
-): argument is WritePathContextArgument {
-  return (
-    argument.context === "edit" ||
-    argument.context === "write" ||
-    argument.context === "bash"
-  );
-}
 function readContexts({
   contexts,
 }: {
@@ -1116,7 +1095,7 @@ function readContexts({
 }): ReadPathContext[] | undefined {
   if (contexts === undefined) return undefined;
   const argumentsForContexts = contexts.map((context) => ({ context }));
-  if (!argumentsForContexts.every(isReadContext))
+  if (!argumentsForContexts.every(hasReadPathContext))
     throw new Error("read rule contexts must be read contexts");
   return argumentsForContexts.map((argument) => argument.context);
 }
@@ -1127,7 +1106,7 @@ function writeContexts({
 }): WritePathContext[] | undefined {
   if (contexts === undefined) return undefined;
   const argumentsForContexts = contexts.map((context) => ({ context }));
-  if (!argumentsForContexts.every(isWriteContext))
+  if (!argumentsForContexts.every(hasWritePathContext))
     throw new Error("write rule contexts must be write contexts");
   return argumentsForContexts.map((argument) => argument.context);
 }
@@ -1318,7 +1297,7 @@ export function serializeProfileRuleSectionEdit({
     durableRows.some(
       (row) =>
         row.contexts !== undefined &&
-        row.contexts.some((context) => !isReadContext({ context })),
+        row.contexts.some((context) => !hasReadPathContext({ context })),
     )
   )
     throw new Error("read rule contexts must be read contexts");
@@ -1327,7 +1306,7 @@ export function serializeProfileRuleSectionEdit({
     durableRows.some(
       (row) =>
         row.contexts !== undefined &&
-        row.contexts.some((context) => !isWriteContext({ context })),
+        row.contexts.some((context) => !hasWritePathContext({ context })),
     )
   )
     throw new Error("write rule contexts must be write contexts");

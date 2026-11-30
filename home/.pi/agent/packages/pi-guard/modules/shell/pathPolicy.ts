@@ -1,4 +1,7 @@
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parse,
   type CaseItem,
@@ -26,7 +29,21 @@ import {
   rankMatchingRules,
   type RankedItem,
 } from "../ruleSpecificity";
-import { classifyCommandTokens } from "./classify";
+import {
+  canonicalPath,
+  expandHome,
+  joinUnnormalized,
+  namesOtherHome,
+  PathResolutionError,
+} from "../canonicalPath";
+import { pnpmStoreProtectedRules } from "../dependencyCaches";
+import { decisionStrictness, hasReadPathContext } from "../policyHelpers";
+import {
+  classifyCommandTokens,
+  isRipgrepCommand,
+  ripgrepSearchRoots,
+} from "./classify";
+import { hasShellWildcard } from "./parse";
 
 export type PolicyDecision = {
   decision: Decision;
@@ -40,11 +57,22 @@ type PathPolicyTrace = {
 
 export type PathPolicyDecision = PolicyDecision & {
   matchPath: string;
+  /** The path whose decision won: the spelling, or what it reaches. */
+  decidedPath: string;
+  /**
+   * What the spelling reaches through links, shown to the user whenever it
+   * differs, since a saved rule is resolved through them too. The
+   * spelling itself when Guard did not resolve it (a deny decided first,
+   * or an unresolvable path).
+   */
+  reachedPath: string;
   trace?: PathPolicyTrace;
 };
 
 export type BashPathReferenceTrace = PathPolicyTrace & {
   path: string;
+  /** What `path` reaches through links, when that differs from it. */
+  reachedPath?: string;
   matchPath: string;
   /** The ordinary collection used by enforcement for this reference. */
   kind: "read" | "write";
@@ -76,6 +104,18 @@ type BashPathTraceSink = {
   blocking?: BashPathReferenceTrace;
   traces: BashPathReferenceTrace[];
   nonAuthorableAsks: string[];
+  /** Every ripgrep call reached, when the caller collects them. */
+  searches?: RipgrepSearch[];
+};
+
+/** A ripgrep call the analysis reached, and the cwd it starts in. */
+export type RipgrepSearch = {
+  /** The call's offsets in the analyzed command text. */
+  readonly pos: number;
+  readonly end: number;
+  readonly state: CwdState;
+  /** See `ripgrepSearchRoots`. */
+  readonly roots: readonly string[] | undefined;
 };
 
 function recordBashPathTrace(
@@ -90,7 +130,10 @@ function recordBashPathTrace(
 }
 
 function pathTraceFromDecision(
-  decision: PathPolicyDecision,
+  decision: PolicyDecision & {
+    readonly trace?: PathPolicyTrace;
+    readonly reachedPath?: string;
+  },
   path: string,
   matchPath: string,
   context: PathContext,
@@ -108,6 +151,9 @@ function pathTraceFromDecision(
     decision: decision.decision,
     protectedMatches: decision.trace?.protectedMatches ?? [],
     pathMatches: decision.trace?.pathMatches ?? [],
+    ...(decision.reachedPath === undefined || decision.reachedPath === path
+      ? {}
+      : { reachedPath: decision.reachedPath }),
   };
 }
 
@@ -176,23 +222,423 @@ export function decideProtectedBashPathReferences(
   cwd: string,
   protectedPathRules: readonly ProtectedPathRule[],
 ): DecisionWithPath | undefined {
-  const permissivePolicy: ProfilePolicy = {
-    tools: {},
-    readPaths: [],
-    writePaths: [],
-  };
   const decision = decideBashPathReferences(
     commandSegments,
     startupCwd,
     cwd,
-    permissivePolicy,
+    ruleFreePolicy,
     protectedPathRules,
     false,
   );
   return decision?.decision === "deny" ? decision : undefined;
 }
 
-const protectedPathDefaultExplanation =
+/** A policy with no path or tool rules, for analyses of one stage. */
+const ruleFreePolicy: ProfilePolicy = {
+  tools: {},
+  readPaths: [],
+  writePaths: [],
+};
+
+/**
+ * Every ripgrep call in `command` the Bash analysis reaches, with the cwd
+ * the analysis tracks for it (the same `cd` modeling the gate uses). A call
+ * the analysis does not reach is missing: one after an operand the gate
+ * denies for any policy (an unresolvable path), so its command is denied.
+ */
+export function ripgrepSearches({
+  command,
+  startupCwd,
+  cwd,
+}: {
+  readonly command: string;
+  readonly startupCwd: string;
+  readonly cwd: string;
+}): readonly RipgrepSearch[] {
+  const searches: RipgrepSearch[] = [];
+  analyzeScript(
+    parse(command),
+    { cwd, known: true },
+    startupCwd,
+    ruleFreePolicy,
+    [],
+    false,
+    { traces: [], nonAuthorableAsks: [], searches },
+  );
+  return searches;
+}
+
+/**
+ * Why a ripgrep search cannot be given its protected-path exclusions: a
+ * root spelled so its reported paths cannot be predicted, or a protected
+ * rule Guard cannot resolve (with the gate's guidance for it).
+ */
+export class SearchExclusionError extends Error {
+  constructor({
+    reason,
+    cause,
+  }: {
+    readonly reason: string;
+    readonly cause?: Error;
+  }) {
+    super(reason, { cause });
+    this.name = "SearchExclusionError";
+  }
+}
+
+/** Why a search path that does not exist yet is refused. */
+export function missingSearchRootReason({
+  root,
+}: {
+  readonly root: string;
+}): string {
+  return `Guard cannot place protected-path exclusions under the ripgrep search path ${JSON.stringify(root)}: it does not exist when Guard checks the command, so how ripgrep will report paths under it is unknown. Create it in a separate command first, then search it.`;
+}
+
+/** Why a search whose tracked cwd is not a directory is refused. */
+export function searchCwdReason({ cwd }: { readonly cwd: string }): string {
+  return `Guard cannot place protected-path exclusions in a ripgrep search run from ${JSON.stringify(cwd)}: it is not a directory when Guard checks the command, so the \`cd\` before the search would fail and leave ripgrep somewhere else. Change into an existing directory first.`;
+}
+
+/** Why a search root spelled with `.`, `..` or `//` segments is refused. */
+export function searchRootSpellingReason({
+  root,
+  plain,
+}: {
+  readonly root: string;
+  /** The same directory spelled plainly. */
+  readonly plain: string;
+}): string {
+  return `Guard cannot place protected-path exclusions under the ripgrep search path ${JSON.stringify(root)}: ripgrep matches globs against the path as spelled, and this spelling has '.', '..' or repeated '/' segments. Spell it plainly, for example ${JSON.stringify(plain)}.`;
+}
+
+/**
+ * The globs, without their `!`, that exclude what protected denies cover
+ * from a ripgrep search. ripgrep matches a glob against each file's path as
+ * it reports it: the search root as spelled (one leading `./` dropped)
+ * joined with the file's place under it, made relative when an absolute
+ * root lies under ripgrep's real working directory. A glob containing `/`
+ * is anchored to the start of that path, so an absolute or startup-relative
+ * rule matches nothing as written.
+ *
+ * Each rule is applied under every root: every variant the gate matches it
+ * with (its written and resolved prefixes, `canonicalRule`), against both
+ * the root's spelled and reached directory, becomes the rest of the
+ * pattern below that directory, prefixed with how ripgrep spells the root.
+ * Rules starting with `**` match anywhere and are kept as written, and every
+ * anchored rule is also kept as `**` followed by its absolute pattern, which
+ * matches wherever ripgrep reports absolute paths. With an unknown cwd or
+ * root only those two forms apply; the gate asks for such a search.
+ *
+ * Path text is escaped for ripgrep's glob syntax: a root and the
+ * directories it is reached through entirely, a rule's pattern except its
+ * `*` and `?`, the only wildcards Guard matches rules with.
+ *
+ * Throws SearchExclusionError for a cwd that is not a directory (its `cd`
+ * would fail), for a root that does not exist or is not spelled plainly, for a protected rule Guard cannot resolve, and for a
+ * startup directory or root Guard cannot resolve (with the gate's
+ * guidance). Roots naming another user's home (`~name`) get only the
+ * root-independent forms; the gate asks for them. Known limit: with
+ * `--follow`, a protected directory reached through a link inside the
+ * searched tree is spelled through the link and not excluded.
+ */
+export function protectedSearchGlobs({
+  roots,
+  cwd,
+  searchCwd,
+  startupCwd,
+  protectedPathRules,
+}: {
+  /** The search's operands as the shell passes them (`ripgrepSearchRoots`); undefined when unknown. */
+  readonly roots: readonly string[] | undefined;
+  /** Where relative roots are resolved from; undefined when unknown. */
+  readonly cwd: string | undefined;
+  /** ripgrep's own working directory; undefined when unknown. */
+  readonly searchCwd: string | undefined;
+  readonly startupCwd: string;
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): readonly string[] {
+  try {
+    return protectedSearchGlobsOrThrow({
+      roots,
+      cwd,
+      searchCwd,
+      startupCwd,
+      protectedPathRules,
+    });
+  } catch (error) {
+    if (error instanceof RuleResolutionError)
+      throw new SearchExclusionError({
+        reason: unresolvableRuleGuidance({
+          rule: error.rule,
+          error: error.resolution,
+        }),
+        cause: error,
+      });
+    if (error instanceof PathResolutionError)
+      throw new SearchExclusionError({
+        reason: unresolvablePathGuidance({ error }),
+        cause: error,
+      });
+    throw error;
+  }
+}
+
+function protectedSearchGlobsOrThrow({
+  roots,
+  cwd,
+  searchCwd,
+  startupCwd,
+  protectedPathRules,
+}: Parameters<typeof protectedSearchGlobs>[0]): readonly string[] {
+  const denies = protectedPathRules.filter((rule) => rule.decision === "deny");
+  const patterns = [
+    ...new Set(
+      canonicalRules({ rules: denies, resolveAllows: false }).matching.map(
+        (rule) => rulePattern({ rule }),
+      ),
+    ),
+  ];
+  // Relative rules name places under the startup directory, spelled and
+  // as it led at load; the gate denies when that cannot be resolved.
+  const startup = startupAnchor({ startupCwd });
+  if ("error" in startup) throw startup.error;
+  const startupDirectories = [
+    ...new Set([path.resolve(startupCwd), startup.resolved]),
+  ];
+  // Each anchored rule as the directory it is joined under (literal) and
+  // its pattern below that directory.
+  const anchored = patterns
+    .filter((pattern) => !isUnanchoredPattern({ pattern }))
+    .flatMap((pattern) =>
+      pattern.startsWith("/")
+        ? [{ directory: "", pattern }]
+        : startupDirectories.map((directory) => ({ directory, pattern })),
+    );
+  // A failed `cd` leaves the shell where it was, not where Guard tracks it.
+  if (
+    cwd !== undefined &&
+    !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()
+  )
+    throw new SearchExclusionError({ reason: searchCwdReason({ cwd }) });
+  const rootGlobs =
+    roots === undefined || cwd === undefined || searchCwd === undefined
+      ? []
+      : roots
+          .filter((root) => !namesOtherHome({ value: root }))
+          .flatMap((root) =>
+            searchRootGlobs({ root, cwd, searchCwd, anchored }),
+          );
+  return [
+    ...new Set([
+      ...patterns
+        .filter((pattern) => isUnanchoredPattern({ pattern }))
+        .map((pattern) => escapeRuleGlob({ pattern })),
+      ...anchored.map(
+        ({ directory, pattern }) =>
+          `**${escapeGlobLiteral({ text: directory })}${escapeRuleGlob({ pattern: directory === "" ? pattern : `/${pattern}` })}`,
+      ),
+      ...rootGlobs,
+    ]),
+  ];
+}
+
+/** A pattern ripgrep matches at any depth as written. */
+function isUnanchoredPattern({
+  pattern,
+}: {
+  readonly pattern: string;
+}): boolean {
+  return pattern === "**" || pattern.startsWith("**/");
+}
+
+/** ripgrep's glob syntax characters, escaped in literal path text. */
+const globSyntax = /[\\[\]{},*?]/g;
+/** The same, less the wildcards Guard's own rule patterns use. */
+const ruleGlobSyntax = /[\\[\]{},]/g;
+
+/** `text` as a glob matching only itself. */
+function escapeGlobLiteral({ text }: { readonly text: string }): string {
+  return text.replace(globSyntax, (char) => `\\${char}`);
+}
+
+/** A rule pattern as a ripgrep glob: its `*` and `?` stay wildcards. */
+function escapeRuleGlob({ pattern }: { readonly pattern: string }): string {
+  return pattern.replace(ruleGlobSyntax, (char) => `\\${char}`);
+}
+
+/** The globs placing each anchored pattern under one search root. */
+function searchRootGlobs({
+  root,
+  cwd,
+  searchCwd,
+  anchored,
+}: {
+  readonly root: string;
+  readonly cwd: string;
+  readonly searchCwd: string;
+  readonly anchored: readonly {
+    readonly directory: string;
+    readonly pattern: string;
+  }[];
+}): readonly string[] {
+  const value = expandHome({ value: root });
+  const location = joinUnnormalized({ base: path.resolve(cwd), value });
+  // How ripgrep will report a root created later in the command is unknown.
+  if (!existsSync(location))
+    throw new SearchExclusionError({
+      reason: missingSearchRootReason({ root }),
+    });
+  const prefixes = searchPathPrefixes({ root, value, searchCwd });
+  const directories = new Set([
+    path.resolve(location),
+    canonicalPath({ filePath: location }),
+  ]);
+  const rests = new Set(
+    anchored.flatMap(({ directory: base, pattern }) =>
+      [...directories].flatMap((directory) =>
+        patternBelow({
+          pattern: [
+            ...pathSegments({ value: base }).map((segment) => ({
+              segment,
+              literal: true,
+            })),
+            ...pathSegments({ value: pattern }).map((segment) => ({
+              segment,
+              literal: false,
+            })),
+          ],
+          directory: pathSegments({ value: directory }),
+        }),
+      ),
+    ),
+  );
+  return prefixes.flatMap((prefix) =>
+    [...rests].map((rest) => (prefix === "" ? rest : `${prefix}/${rest}`)),
+  );
+}
+
+/**
+ * How ripgrep spells paths under a root, as glob prefixes: an absolute
+ * root as itself after `**` (a glob's leading `/` only anchors it), and
+ * also relative to ripgrep's real working directory when it lies under it,
+ * since ripgrep strips that directory before matching; a relative root as
+ * spelled, less one leading `./`.
+ */
+function searchPathPrefixes({
+  root,
+  value,
+  searchCwd,
+}: {
+  readonly root: string;
+  /** `root` with `~` expanded. */
+  readonly value: string;
+  readonly searchCwd: string;
+}): readonly string[] {
+  // ripgrep drops one trailing `/` of a root; more stay in what it reports.
+  const spelled = value === "/" ? value : value.replace(/\/$/, "");
+  if (path.isAbsolute(spelled)) {
+    requirePlainSpelling({ root, spelled });
+    const realCwd = canonicalPath({ filePath: searchCwd });
+    const relative =
+      spelled === realCwd
+        ? ""
+        : spelled.startsWith(`${realCwd}/`)
+          ? spelled.slice(realCwd.length + 1)
+          : undefined;
+    return [
+      `**${escapeGlobLiteral({ text: spelled === "/" ? "" : spelled })}`,
+      ...(relative === undefined
+        ? []
+        : [escapeGlobLiteral({ text: relative })]),
+    ];
+  }
+  // ripgrep joins a root and what lies under it with one `/` unless the
+  // root already ends with one, then drops one leading `./` to match.
+  const joined = `${spelled}/`.replace(/^\.\//, "");
+  if (joined === "") return [""];
+  // `./` and `.//dir` keep a leading `/` once their `./` is dropped.
+  if (path.isAbsolute(joined))
+    throw new SearchExclusionError({
+      reason: searchRootSpellingReason({
+        root,
+        plain: plainSpelling({ spelled }),
+      }),
+    });
+  const relative = joined.slice(0, -1);
+  requirePlainSpelling({ root, spelled: relative });
+  return [escapeGlobLiteral({ text: relative })];
+}
+
+/** `spelled` without `.`, `..` or repeated or trailing `/` segments. */
+function plainSpelling({ spelled }: { readonly spelled: string }): string {
+  return path.posix.normalize(spelled).replace(/(.)\/+$/, "$1");
+}
+
+/** Throws SearchExclusionError unless `spelled` is in normal form. */
+function requirePlainSpelling({
+  root,
+  spelled,
+}: {
+  readonly root: string;
+  readonly spelled: string;
+}): void {
+  const plain = plainSpelling({ spelled });
+  if (plain !== spelled)
+    throw new SearchExclusionError({
+      reason: searchRootSpellingReason({ root, plain }),
+    });
+}
+
+function pathSegments({ value }: { readonly value: string }): string[] {
+  return value.split("/").filter((segment) => segment !== "");
+}
+
+/** One segment of an anchored rule: literal directory text or pattern. */
+type RuleSegment = { readonly segment: string; readonly literal: boolean };
+
+/**
+ * The rest of `pattern` below `directory`, as the ripgrep globs matching
+ * what lies under it: each way the pattern's leading segments can match the
+ * directory's (a `**` matches any number of them). Empty when the pattern
+ * matches nothing below it.
+ */
+function patternBelow({
+  pattern,
+  directory,
+}: {
+  readonly pattern: readonly RuleSegment[];
+  readonly directory: readonly string[];
+}): readonly string[] {
+  const [first, ...rest] = pattern;
+  if (directory.length === 0)
+    return pattern.length === 0
+      ? []
+      : [
+          pattern
+            .map(({ segment, literal }) =>
+              literal
+                ? escapeGlobLiteral({ text: segment })
+                : escapeRuleGlob({ pattern: segment }),
+            )
+            .join("/"),
+        ];
+  if (first === undefined) return [];
+  if (!first.literal && first.segment === "**")
+    return [
+      ...patternBelow({ pattern, directory: directory.slice(1) }),
+      ...patternBelow({ pattern: rest, directory }),
+    ];
+  const matches = first.literal
+    ? first.segment === directory[0]
+    : matchesGlobPattern(first.segment, directory[0]);
+  return matches
+    ? patternBelow({ pattern: rest, directory: directory.slice(1) })
+    : [];
+}
+
+/** The explanation a protected-path deny gives when its rule has none. */
+export const protectedPathDefaultExplanation =
   "This path is protected from disclosure and mutation by the active profile.";
 const protectedPathSuggestedAlternatives =
   "Suggested alternatives:\n- Use an explicitly approved file instead\n- Ask the user for a redacted or safe-to-share value";
@@ -212,15 +658,559 @@ export function protectedPathGuidance({
     : protectedPathSuggestedAlternatives;
 }
 
+const resolutionAdvice = {
+  loop: "- A symbolic link on this path loops or cannot be followed; repair or remove it, or name its target directly",
+  access:
+    "- A directory on this path cannot be searched; ask the user to fix its permissions, or use a path Guard can read",
+  wildcard:
+    "- Name the directory before '..' instead of matching it with a wildcard",
+  other: "- Check that the path and every directory on it can be read",
+} as const satisfies Record<PathResolutionError["reason"], string>;
+
+/** Guidance for a request whose filesystem target could not be determined. */
+export function unresolvablePathGuidance({
+  error,
+}: {
+  readonly error: PathResolutionError;
+}): string {
+  return `Guard could not determine where this path leads, so the request is denied. ${error.message}\n\nSuggested alternatives:\n${resolutionAdvice[error.reason]}\n- Ask the user for the file's contents or a safe path`;
+}
+
+/**
+ * Guidance when a rule's own pattern cannot be resolved. Every request the
+ * spelling does not already deny is denied until the profile or the
+ * directory is fixed, since Guard cannot tell what the rule covers.
+ */
+export function unresolvableRuleGuidance({
+  rule,
+  error,
+}: {
+  readonly rule: { readonly pattern: string };
+  readonly error: PathResolutionError;
+}): string {
+  return `The active profile's path rule '${rule.pattern}' cannot be resolved, so Guard denies path requests until it is fixed. ${error.message}\n\nSuggested alternatives:\n${resolutionAdvice[error.reason]}\n- Ask the user to correct or remove the rule in the profile`;
+}
+
+/** The shape every path rule shares, as `resolvePathRules` matches it. */
+type PathRuleShape = {
+  readonly pattern: string;
+  readonly decision: Decision;
+  readonly pathMatch?: ReadPathRule["pathMatch"];
+  readonly contexts?: readonly PathContext[];
+};
+
+/** A rule whose pattern cannot be resolved through links. */
+class RuleResolutionError extends Error {
+  readonly rule: { readonly pattern: string };
+  readonly resolution: PathResolutionError;
+
+  constructor({
+    rule,
+    resolution,
+  }: {
+    readonly rule: { readonly pattern: string };
+    readonly resolution: PathResolutionError;
+  }) {
+    super(`Path rule ${rule.pattern}: ${resolution.message}`, {
+      cause: resolution,
+    });
+    this.name = "RuleResolutionError";
+    this.rule = rule;
+    this.resolution = resolution;
+  }
+}
+
+/** Wildcards that end a pattern's literal prefix (see globToRegExpSource). */
+const globWildcard = /[*?]/;
+
+/** A literal prefix or startup directory as resolved when its policy loaded. */
+type LoadedResolution =
+  { readonly resolved: string } | { readonly error: PathResolutionError };
+
+/**
+ * Rule prefixes and startup directories as resolved through links when a
+ * policy was loaded, keyed by their text. Allows match only this load-time
+ * resolution, never a fresh one: an allow widens what a reached path may
+ * be, so if it followed a link's current target, an agent could re-point
+ * a link the allow names (or create one where it names a missing
+ * directory) and move the allow onto another target. Resolving at load,
+ * before any tool call is gated, means only links present when the user's
+ * policy took effect count, such as the system's `/tmp -> /private/tmp`.
+ * Denies and asks match both this resolution and the current one, so a
+ * re-pointed link only makes them cover more.
+ *
+ * An entry is never replaced, not even by a later load: if a reload (a
+ * saved rule, an edited file) re-resolved prefixes, an agent could
+ * re-point a link first and have the user's next save move an allow, or
+ * take a deny's original target away. Only text not yet seen in this
+ * process, such as a newly saved rule, is resolved at its load. The cost:
+ * a link the user deliberately changes takes effect for allows that name
+ * it only after a restart.
+ */
+const loadedResolutions = new Map<string, LoadedResolution>();
+
+/**
+ * The home directory `~` in rule patterns expands to: the one in effect
+ * when the policy last loaded, so a later change to `HOME` neither moves
+ * a rule nor leaves it unloaded. Shell operands use the current home, as
+ * bash does.
+ */
+let loadedHome: string | undefined;
+
+function resolveForLoad({
+  filePath,
+}: {
+  readonly filePath: string;
+}): LoadedResolution {
+  try {
+    return { resolved: canonicalPath({ filePath }) };
+  } catch (error) {
+    if (error instanceof PathResolutionError) return { error };
+    throw error;
+  }
+}
+
+/**
+ * A rule's pattern as written, with a leading `~` expanded as the shell
+ * expands an operand's (`expandHome`), so a `~/…` rule names the same
+ * paths a `~/…` request does. Every rule match, resolution and ranking
+ * starts here; a link target never does. `home` defaults to the home the
+ * policy was loaded under.
+ */
+function expandedPattern({
+  rule,
+  home = loadedHome,
+}: {
+  readonly rule: { readonly pattern: string };
+  readonly home?: string;
+}): string {
+  if (!rule.pattern.startsWith("~")) return rule.pattern;
+  if (home === undefined)
+    throw new Error(
+      `Path rule ${rule.pattern} was not loaded; call loadPathPolicies when the policy takes effect`,
+    );
+  return expandHome({ value: rule.pattern, home });
+}
+
+/**
+ * The specificity a rule is ranked by: its written pattern with `~`
+ * expanded, never a link target. The gate and `/permissions` explain both
+ * score rules through this.
+ */
+export function rankedPathRuleSpecificity({
+  rule,
+}: {
+  readonly rule: Parameters<typeof pathRuleSpecificity>[0]["rule"];
+}): ReturnType<typeof pathRuleSpecificity> {
+  return pathRuleSpecificity({
+    rule: { ...rule, pattern: expandedPattern({ rule }) },
+  });
+}
+
+/** The pattern a rule is matched with: its resolved form, if it has one. */
+function rulePattern({
+  rule,
+}: {
+  readonly rule: { readonly pattern: string; readonly matchPattern?: string };
+}): string {
+  return rule.matchPattern ?? expandedPattern({ rule });
+}
+
+/** The literal prefix an absolute rule resolves (all of an exact path). */
+function literalPrefix({
+  rule,
+  home,
+}: {
+  readonly rule: PathRuleShape;
+  /** The home `~` expands to; defaults to the loaded one. */
+  readonly home?: string;
+}): {
+  readonly prefix: string;
+  readonly rest: readonly string[];
+} {
+  const segments = expandedPattern({ rule, home }).split("/");
+  const wildcardAt =
+    rule.pathMatch === undefined
+      ? segments.findIndex((segment) => globWildcard.test(segment))
+      : -1;
+  const literalCount = wildcardAt === -1 ? segments.length : wildcardAt;
+  return {
+    prefix: segments.slice(0, literalCount).join("/") || "/",
+    rest: segments.slice(literalCount),
+  };
+}
+
+/**
+ * Resolve every absolute rule prefix of `policies`, and `startupCwd`,
+ * through links, replacing their earlier load-time resolutions. Call it
+ * whenever a policy takes effect, before any request it governs.
+ */
+export function loadPathPolicies({
+  policies,
+  scopeRules,
+  startupCwd,
+}: {
+  readonly policies: ReadonlyArray<
+    Pick<ProfilePolicy, "readPaths" | "writePaths" | "protectedPathRules">
+  >;
+  /** Rules evaluated beside the policies (the subagent scope). */
+  readonly scopeRules: readonly PathRuleShape[];
+  readonly startupCwd: string;
+}): void {
+  // Only a whole load sets the home its rules' `~` expands to, and it
+  // loads every rule list that expands `~` under that home; a session's
+  // directory loads alone and keeps it. Every rule expands before any
+  // state changes, so a home `~` cannot expand under
+  // (`HomeDirectoryError`) leaves the previous load in place.
+  const home = homedir();
+  const rules = [
+    ...policies.flatMap((policy) => [
+      ...policy.readPaths,
+      ...policy.writePaths,
+      ...(policy.protectedPathRules ?? []),
+    ]),
+    ...scopeRules,
+  ];
+  const prefixes = rules
+    .filter((rule) => expandedPattern({ rule, home }).startsWith("/"))
+    .map((rule) => literalPrefix({ rule, home }).prefix);
+  loadedHome = home;
+  loadNewResolutions({ filePaths: [path.resolve(startupCwd), ...prefixes] });
+}
+
+/** Resolve a session's working directory before any request it roots. */
+export function loadStartupDirectory({
+  startupCwd,
+}: {
+  readonly startupCwd: string;
+}): void {
+  loadNewResolutions({ filePaths: [path.resolve(startupCwd)] });
+}
+
+function loadNewResolutions({
+  filePaths,
+}: {
+  readonly filePaths: readonly string[];
+}): void {
+  for (const filePath of filePaths.filter(
+    (candidate) => !loadedResolutions.has(candidate),
+  ))
+    loadedResolutions.set(filePath, resolveForLoad({ filePath }));
+}
+
+function loadedResolution({
+  filePath,
+}: {
+  readonly filePath: string;
+}): LoadedResolution {
+  const loaded = loadedResolutions.get(filePath);
+  if (loaded === undefined)
+    throw new Error(
+      `Path policy for ${filePath} was not loaded; call loadPathPolicies when the policy takes effect`,
+    );
+  return loaded;
+}
+
+/**
+ * Where `startupCwd` led when it was loaded. A session's working directory
+ * is loaded when the session starts; a startup directory first seen in a
+ * request instead is resolved then and kept, never refreshed. That is
+ * safe because those directories come from the process's or session's
+ * working directory, which the system reports as a real path, so it
+ * resolves to itself.
+ */
+function startupAnchor({
+  startupCwd,
+}: {
+  readonly startupCwd: string;
+}): LoadedResolution {
+  loadStartupDirectory({ startupCwd });
+  return loadedResolution({ filePath: path.resolve(startupCwd) });
+}
+
+/** An allow whose load-time prefix could not be resolved. */
+type UnresolvableAllow<RuleType> = {
+  readonly rule: RuleType;
+  readonly error: PathResolutionError;
+};
+
+/**
+ * The patterns an absolute rule matches reached paths with: its literal
+ * prefix (all of an exact or subtree path) resolved through links, so a
+ * rule written under a linked directory (`/tmp` is `/private/tmp` on
+ * macOS) still matches what requests reach. An allow has one variant, its
+ * load-time resolution; a deny or ask has that and its current one (see
+ * `loadedResolutions`). Ranking uses the written pattern with `~` expanded,
+ * never a link target (`rankedPathRuleSpecificity`). Relative
+ * patterns are matched as written against the reached path's place under
+ * the startup directory.
+ *
+ * Protected allows (exemptions) are never resolved, so a link can never
+ * move an exemption onto a protected target. Known over-deny (fail
+ * closed, accepted): an exemption written under a linked directory
+ * (`/tmp/x/.env.template`) does not exempt the real path a deny resolves
+ * to.
+ *
+ * Rebuilding with `path.posix.join` also normalizes the segments after the
+ * first wildcard (`//` and `..` collapse); a canonical pattern can differ
+ * from the written one there.
+ */
+function canonicalRule<RuleType extends PathRuleShape>({
+  rule,
+  resolveAllows,
+}: {
+  readonly rule: RuleType;
+  readonly resolveAllows: boolean;
+}):
+  | {
+      readonly variants: ReadonlyArray<
+        RuleType & { readonly matchPattern?: string }
+      >;
+    }
+  | { readonly unresolvable: UnresolvableAllow<RuleType> } {
+  if (
+    !expandedPattern({ rule }).startsWith("/") ||
+    (rule.decision === "allow" && !resolveAllows)
+  )
+    return { variants: [rule] };
+  const { prefix, rest } = literalPrefix({ rule });
+  const variant = (resolved: string) => ({
+    ...rule,
+    matchPattern: path.posix.join(resolved, ...rest),
+  });
+  const loaded = loadedResolution({ filePath: prefix });
+  if (rule.decision === "allow")
+    return "error" in loaded
+      ? { unresolvable: { rule, error: loaded.error } }
+      : { variants: [variant(loaded.resolved)] };
+  let current: string;
+  try {
+    current = canonicalPath({ filePath: prefix });
+  } catch (error) {
+    if (!(error instanceof PathResolutionError)) throw error;
+    throw new RuleResolutionError({ rule, resolution: error });
+  }
+  const resolved = new Set(
+    "error" in loaded ? [current] : [loaded.resolved, current],
+  );
+  return { variants: [...resolved].map(variant) };
+}
+
+/**
+ * Each rule's canonical variants, a way back to the rule as written, and
+ * the allows whose prefixes could not be resolved at load. Rules are
+ * resolved before the request, so a broken rule is reported as the
+ * profile's problem.
+ */
+function canonicalRules<RuleType extends PathRuleShape>({
+  rules,
+  resolveAllows,
+}: {
+  readonly rules: readonly RuleType[];
+  readonly resolveAllows: boolean;
+}) {
+  const authoredOf = new Map<RuleType, RuleType>();
+  const matching: RuleType[] = [];
+  const unresolvableAllows: Array<UnresolvableAllow<RuleType>> = [];
+  for (const rule of rules) {
+    const canonical = canonicalRule({ rule, resolveAllows });
+    if ("unresolvable" in canonical)
+      unresolvableAllows.push(canonical.unresolvable);
+    else
+      for (const variant of canonical.variants) {
+        authoredOf.set(variant, rule);
+        matching.push(variant);
+      }
+  }
+  const authored = (rule: RuleType): RuleType => {
+    const found = authoredOf.get(rule);
+    if (found === undefined)
+      throw new Error(`No authored rule for ${rule.pattern}`);
+    return found;
+  };
+  return { matching, authored, unresolvableAllows };
+}
+
+/** The decision of `rules` for `reachedPath`, reporting rules as written. */
+function reachedDecision<RuleType extends PathRuleShape>({
+  reachedPath,
+  startupCwd,
+  rules,
+  defaultDecision,
+  context,
+}: {
+  readonly reachedPath: string;
+  readonly startupCwd: string;
+  readonly rules: ReturnType<typeof canonicalRules<RuleType>>;
+  readonly defaultDecision: Decision;
+  readonly context?: PathContext;
+}) {
+  const decision = resolvePathRules(
+    reachedPath,
+    startupCwd,
+    rules.matching,
+    defaultDecision,
+    undefined,
+    context,
+  );
+  return {
+    ...decision,
+    rule:
+      decision.rule === undefined ? undefined : rules.authored(decision.rule),
+    ranked: decision.ranked.map((ranked) => ({
+      ...ranked,
+      item: rules.authored(ranked.item),
+    })),
+  };
+}
+
+/**
+ * Whether `absolutePath` reaches the pnpm store through a `node_modules`
+ * entry that pnpm linked there: some `node_modules` directory that is not
+ * itself protected has an entry (`pkg`, or `@scope/pkg`) resolving into a
+ * pnpm store. A workspace under a `node_modules` directory, a
+ * `node_modules` inside a store, and other links into the store do not
+ * qualify. Resolution errors propagate as a PathResolutionError.
+ */
+function readsPnpmEntry({
+  absolutePath,
+  reachedStartupCwd,
+  protectedRules,
+}: {
+  readonly absolutePath: string;
+  readonly reachedStartupCwd: string;
+  readonly protectedRules: ReturnType<typeof canonicalRules<ProtectedPathRule>>;
+}): boolean {
+  const segments = absolutePath.split(path.sep);
+  const prefix = ({ through }: { readonly through: number }) =>
+    segments.slice(0, through + 1).join(path.sep) || path.sep;
+  const pnpmStoreRules = [...pnpmStoreProtectedRules];
+  return segments.some((segment, index) => {
+    if (segment !== "node_modules") return false;
+    const entryIndex = segments[index + 1]?.startsWith("@")
+      ? index + 2
+      : index + 1;
+    if (entryIndex >= segments.length) return false;
+    const directoryProtected =
+      reachedDecision({
+        reachedPath: canonicalPath({ filePath: prefix({ through: index }) }),
+        startupCwd: reachedStartupCwd,
+        rules: protectedRules,
+        defaultDecision: "allow",
+      }).decision === "deny";
+    if (directoryProtected) return false;
+    return (
+      resolvePathRules(
+        canonicalPath({ filePath: prefix({ through: entryIndex }) }),
+        reachedStartupCwd,
+        pnpmStoreRules,
+        "allow",
+      ).decision === "deny"
+    );
+  });
+}
+
+/**
+ * The protected rules applied to the path a request reaches through links.
+ * pnpm links each `node_modules` entry into its package store, which the
+ * default pnpm-store rules protect; reading installed dependency code that
+ * way is allowed, so such a read skips exactly those rule objects. Writes
+ * through the link, any spelling that names a store directly (the logical
+ * check), and every other protected rule still apply.
+ *
+ * Known over-deny: only read contexts qualify, and Bash gates the operands
+ * of commands it does not prove to be readers (`node`, `rg`, `grep`,
+ * `diff`, the source of `cp` or `tar`) as writes, so those stay denied in
+ * pnpm projects. See plans/bash-read-operand-roles.md.
+ */
+function linkFollowingProtectedRules({
+  absolutePath,
+  requestedPath,
+  reachedStartupCwd,
+  context,
+  protectedRules,
+}: {
+  readonly absolutePath: string;
+  /** As the opener receives it; a `..` in it declines the exemption. */
+  readonly requestedPath: string;
+  readonly reachedStartupCwd: string;
+  readonly context: PathContext;
+  readonly protectedRules: ReturnType<typeof canonicalRules<ProtectedPathRule>>;
+}): ReturnType<typeof canonicalRules<ProtectedPathRule>> {
+  // The entry is decided on the normalized spelling, but a `..` the kernel
+  // applies after a link could leave it: fail closed.
+  if (
+    requestedPath.split(path.sep).includes("..") ||
+    !hasReadPathContext({ context }) ||
+    !readsPnpmEntry({ absolutePath, reachedStartupCwd, protectedRules })
+  )
+    return protectedRules;
+  return {
+    ...protectedRules,
+    matching: protectedRules.matching.filter(
+      (rule) => !pnpmStoreProtectedRules.has(protectedRules.authored(rule)),
+    ),
+  };
+}
+
+/**
+ * A deny for a path or rule Guard cannot resolve. No protected rule decided
+ * it, so the trace lists none; the guidance carries the cause.
+ */
+function unresolvableDecision({
+  pattern,
+  guidance,
+  matchPath,
+  decidedPath,
+  pathMatches,
+}: {
+  readonly pattern: string;
+  readonly guidance: string;
+  readonly matchPath: string;
+  readonly decidedPath: string;
+  readonly pathMatches: PathPolicyTrace["pathMatches"];
+}): PathPolicyDecision {
+  return {
+    decision: "deny",
+    rule: { pattern, decision: "deny", guidance },
+    matchPath,
+    decidedPath,
+    reachedPath: decidedPath,
+    trace: { protectedMatches: [], pathMatches },
+  };
+}
+
+/**
+ * The decision for a path request. `requestedPath` is absolute and spelled
+ * as the opener receives it: a native tool's path is already normalized
+ * (Pi applies `..` lexically before opening), while a shell operand keeps
+ * its `..` segments (`shellOperandPath`), which the kernel applies to what
+ * the preceding links reach.
+ *
+ * Every rule applies both to the normalized spelling and to the path the
+ * spelling reaches through links, and the stricter decision wins, so a
+ * link with an unremarkable name cannot reach what its target's rules
+ * govern. A protected deny on either path denies outright. `decidedPath`
+ * is the path whose decision won, which is what a saved rule must name.
+ *
+ * Known over-asks (accepted): commands that act on a link itself (`rm`,
+ * `mv`, `ln -sf`, `readlink`, `ls -l`, `cp -P`) are still judged on its
+ * target too; a subagent is denied links leading outside
+ * PI_SUBAGENT_PERMISSIBLE_GLOBS; and with no UI, an ask for a reached
+ * path (such as a pnpm store read) is a deny.
+ */
 export function evaluatePathByPattern(
-  absolutePath: string,
+  requestedPath: string,
   startupCwd: string,
   rules: PathRule[],
   defaultDecision: Decision,
   context: PathContext,
   protectedPathRules: readonly ProtectedPathRule[] = [],
 ): PathPolicyDecision {
-  const ordinaryDecision = resolvePathRules(
+  if (!path.isAbsolute(requestedPath))
+    throw new Error(`Path request must be absolute: ${requestedPath}`);
+  const absolutePath = path.resolve(requestedPath);
+  const spelledOrdinary = resolvePathRules(
     absolutePath,
     startupCwd,
     rules,
@@ -228,41 +1218,144 @@ export function evaluatePathByPattern(
     undefined,
     context,
   );
-  const protectedDecision = resolvePathRules(
+  const spelledProtected = resolvePathRules(
     absolutePath,
     startupCwd,
     protectedPathRules,
     "allow",
   );
-  if (protectedDecision.decision === "deny") {
-    return {
-      decision: "deny",
-      rule: protectedDecision.rule
-        ? {
-            ...protectedDecision.rule,
-            guidance: protectedPathGuidance({
-              authoredGuidance: protectedDecision.rule.guidance,
-            }),
-          }
-        : {
-            pattern: protectedDecision.matchPath,
-            decision: "deny",
-            guidance: protectedPathGuidance({ authoredGuidance: undefined }),
-          },
-      matchPath: protectedDecision.matchPath,
-      trace: {
-        protectedMatches: protectedDecision.ranked,
-        pathMatches: ordinaryDecision.ranked,
-      },
-    };
-  }
+  if (spelledProtected.decision === "deny")
+    return protectedDenial({
+      decision: spelledProtected,
+      decidedPath: absolutePath,
+      pathMatches: spelledOrdinary.ranked,
+    });
 
+  let reachedPath: string;
+  let reachedProtected: ReturnType<typeof reachedDecision<ProtectedPathRule>>;
+  let reachedOrdinary: ReturnType<typeof reachedDecision<PathRule>>;
+  try {
+    // Rules first, so a broken rule is reported as the profile's problem.
+    const matchingOrdinary = canonicalRules({ rules, resolveAllows: true });
+    const matchingProtected = canonicalRules({
+      rules: protectedPathRules,
+      resolveAllows: false,
+    });
+    // An allow Guard could not resolve at load denies what it names, and
+    // nothing else: Guard cannot tell what else it would allow.
+    const unresolvableAllow = matchingOrdinary.unresolvableAllows.find(
+      ({ rule }) =>
+        rankPathRules(absolutePath, startupCwd, [rule], context).length > 0,
+    );
+    if (unresolvableAllow)
+      throw new RuleResolutionError({
+        rule: unresolvableAllow.rule,
+        resolution: unresolvableAllow.error,
+      });
+    // Relative patterns name places under the startup directory, so the
+    // reached path is placed under where that directory led at load.
+    const startupDirectory = startupAnchor({ startupCwd });
+    if ("error" in startupDirectory) throw startupDirectory.error;
+    const reachedStartupCwd = startupDirectory.resolved;
+    reachedPath = canonicalPath({ filePath: requestedPath });
+    reachedProtected = reachedDecision({
+      reachedPath,
+      startupCwd: reachedStartupCwd,
+      rules: linkFollowingProtectedRules({
+        absolutePath,
+        requestedPath,
+        reachedStartupCwd,
+        context,
+        protectedRules: matchingProtected,
+      }),
+      defaultDecision: "allow",
+    });
+    reachedOrdinary = reachedDecision({
+      reachedPath,
+      startupCwd: reachedStartupCwd,
+      rules: matchingOrdinary,
+      defaultDecision,
+      context,
+    });
+  } catch (error) {
+    if (error instanceof RuleResolutionError)
+      return unresolvableDecision({
+        pattern: error.rule.pattern,
+        guidance: unresolvableRuleGuidance({
+          rule: error.rule,
+          error: error.resolution,
+        }),
+        matchPath: spelledProtected.matchPath,
+        decidedPath: absolutePath,
+        pathMatches: spelledOrdinary.ranked,
+      });
+    if (error instanceof PathResolutionError)
+      return unresolvableDecision({
+        pattern: error.filePath,
+        guidance: unresolvablePathGuidance({ error }),
+        matchPath: spelledProtected.matchPath,
+        decidedPath: absolutePath,
+        pathMatches: spelledOrdinary.ranked,
+      });
+    throw error;
+  }
+  if (reachedProtected.decision === "deny")
+    return protectedDenial({
+      decision: reachedProtected,
+      decidedPath: reachedPath,
+      pathMatches: spelledOrdinary.ranked,
+    });
+
+  // The spelling wins a tie, so its rule is the one reported and drafted.
+  const reachedIsStricter =
+    decisionStrictness[reachedOrdinary.decision] >
+    decisionStrictness[spelledOrdinary.decision];
+  const ordinary = reachedIsStricter ? reachedOrdinary : spelledOrdinary;
   return {
-    ...ordinaryDecision,
+    decision: ordinary.decision,
+    rule: ordinary.rule,
+    matchPath: ordinary.matchPath,
+    decidedPath: reachedIsStricter ? reachedPath : absolutePath,
+    reachedPath,
     trace: {
-      protectedMatches: protectedDecision.ranked,
-      pathMatches: ordinaryDecision.ranked,
+      protectedMatches: spelledProtected.ranked,
+      pathMatches: ordinary.ranked,
     },
+  };
+}
+
+/** A protected deny, with Guard's guidance around the rule's own. */
+function protectedDenial({
+  decision,
+  decidedPath,
+  pathMatches,
+}: {
+  readonly decision: {
+    readonly rule?: ProtectedPathRule;
+    readonly matchPath: string;
+    readonly ranked: Array<RankedItem<ProtectedPathRule>>;
+  };
+  readonly decidedPath: string;
+  readonly pathMatches: Array<RankedItem<PathRule>>;
+}): PathPolicyDecision {
+  return {
+    decision: "deny",
+    rule: decision.rule
+      ? {
+          ...decision.rule,
+          guidance: protectedPathGuidance({
+            authoredGuidance: decision.rule.guidance,
+          }),
+        }
+      : {
+          pattern: decision.matchPath,
+          decision: "deny",
+          guidance: protectedPathGuidance({ authoredGuidance: undefined }),
+        },
+    matchPath: decision.matchPath,
+    decidedPath,
+    reachedPath: decidedPath,
+    trace: { protectedMatches: decision.ranked, pathMatches },
   };
 }
 
@@ -642,15 +1735,97 @@ function applySimpleCdState(
   previousState: CwdState,
   analyzedState: CwdState,
 ): CwdState {
-  const target = simpleStaticCdTarget(node);
-  if (!target || target === "-") return analyzedState;
-  return {
-    cwd: resolveRequestedPath(target, previousState.cwd),
-    known: true,
-  };
+  const cd = simpleStaticCdTarget(node);
+  if (!cd || cd.target === "-") return analyzedState;
+  return cdDestination({
+    target: cd.target,
+    cwd: previousState.cwd,
+    resolution: cd.resolution,
+  });
 }
 
-function simpleStaticCdTarget(node: Node): string | undefined {
+/** `cd` options whose effect on the destination Guard models. */
+const cdOptionEffects = {
+  P: "physical",
+  L: "logical",
+  e: "none",
+  "@": "none",
+} as const;
+
+function isCdOption(option: {
+  readonly flag: string;
+}): option is { readonly flag: keyof typeof cdOptionEffects } {
+  return Object.hasOwn(cdOptionEffects, option.flag);
+}
+
+/**
+ * How `cd` resolves its target, from its leading options (last of `-L` and
+ * `-P` wins). An option Guard does not model makes the destination
+ * unknown.
+ */
+function cdResolution({
+  words,
+}: {
+  readonly words: readonly Word[];
+}): "logical" | "physical" | "unknown" {
+  let resolution: "logical" | "physical" = "logical";
+  for (const word of words) {
+    const value = staticWordValue(word);
+    if (value === undefined || value === "-" || value === "--") break;
+    if (!value.startsWith("-")) break;
+    for (const flag of value.slice(1)) {
+      const option = { flag };
+      if (!isCdOption(option)) return "unknown";
+      const effect = cdOptionEffects[option.flag];
+      if (effect !== "none") resolution = effect;
+    }
+  }
+  return resolution;
+}
+
+/**
+ * The working directory `cd target` leaves, as bash computes it. With `-P`
+ * it is the target's real path. Otherwise bash applies `..` lexically and
+ * retries the real path when that does not exist, which depends on the
+ * filesystem when the command runs, not when Guard checks it; so when the
+ * two spellings reach different directories the cwd is unknown, and later
+ * relative operands fail closed. A logical cwd keeps its link names, so a
+ * later `../x` from it resolves through the link's target, as the kernel
+ * resolves it. A target that cannot be resolved also leaves it unknown.
+ */
+function cdDestination({
+  target,
+  cwd,
+  resolution,
+}: {
+  readonly target: string;
+  readonly cwd: string;
+  readonly resolution: ReturnType<typeof cdResolution>;
+}): CwdState {
+  const spelled = shellOperandPath({ value: target, cwd });
+  const logical = path.resolve(spelled);
+  if (resolution === "unknown" || namesOtherHome({ value: target }))
+    return { cwd: logical, known: false };
+  try {
+    const reached = canonicalPath({ filePath: spelled });
+    if (resolution === "physical") return { cwd: reached, known: true };
+    return {
+      cwd: logical,
+      known: canonicalPath({ filePath: logical }) === reached,
+    };
+  } catch (error) {
+    if (error instanceof PathResolutionError)
+      return { cwd: logical, known: false };
+    throw error;
+  }
+}
+
+function simpleStaticCdTarget(node: Node):
+  | {
+      readonly target: string;
+      readonly resolution: ReturnType<typeof cdResolution>;
+    }
+  | undefined {
   if (node.type === "Statement") return simpleStaticCdTarget(node.command);
   if (
     (node.type === "Pipeline" || node.type === "AndOr") &&
@@ -664,12 +1839,14 @@ function simpleStaticCdTarget(node: Node): string | undefined {
   if (node.type !== "Command" || staticWordValue(node.name) !== "cd") {
     return undefined;
   }
+  const resolution = cdResolution({ words: node.suffix });
   for (const word of node.suffix) {
-    if (isDynamicWord(word)) return undefined;
+    if (isRunTimeCdTarget({ word })) return undefined;
     const value = staticWordValue(word);
-    if (value !== undefined && !value.startsWith("-")) return value;
+    if (value !== undefined && !value.startsWith("-"))
+      return { target: value, resolution };
   }
-  return "~";
+  return { target: "~", resolution };
 }
 
 function analyzeSequentialNodes(
@@ -791,6 +1968,7 @@ function analyzeCommand(
       : [],
   );
   const cdTarget = commandName === "cd" ? findCdTarget(command) : undefined;
+  const cdResolved = cdResolution({ words: command.suffix });
 
   if (commandName === "cd" && cdTarget) {
     const cdDecision = evaluateCdTarget(
@@ -799,6 +1977,7 @@ function analyzeCommand(
       startupCwd,
       activePolicy,
       protectedPathRules,
+      cdResolved,
       traceSink,
     );
     if (cdDecision) {
@@ -813,17 +1992,36 @@ function analyzeCommand(
       // exact CWD for later operands; only dynamic targets make it unknown.
       state =
         cdTarget.kind === "filesystem-reference"
-          ? {
-              cwd: resolveRequestedPath(cdTarget.value, state.cwd),
-              known: true,
-            }
+          ? cdDestination({
+              target: cdTarget.value,
+              cwd: state.cwd,
+              resolution: cdResolved,
+            })
           : { ...state, known: false };
     } else {
-      state = {
-        cwd: resolveRequestedPath(cdTarget.value, state.cwd),
-        known: true,
-      };
+      state = cdDestination({
+        target: cdTarget.value,
+        cwd: state.cwd,
+        resolution: cdResolved,
+      });
     }
+  }
+
+  if (isRipgrepCommand({ command })) {
+    traceSink?.searches?.push({
+      pos: command.pos,
+      end: command.end,
+      state,
+      roots: ripgrepSearchRoots({ command }),
+    });
+    // Its protected exclusions are spelled from its cwd
+    // (`protectedSearchGlobs`), so an unknown cwd asks, as a relative
+    // operand does.
+    if (!state.known && stopOnAsk)
+      return {
+        ...uncertainCwdDecision(state, "ripgrep search CWD", traceSink),
+        trace: traceSink?.blocking ?? traceSink?.first,
+      };
   }
 
   for (const token of tokens) {
@@ -878,6 +2076,10 @@ function analyzeCommand(
     }
   }
 
+  // Later commands run wherever it left the shell, which Guard does not
+  // model, so their relative operands ask.
+  if (changesCwdUntracked({ command })) state = { ...state, known: false };
+
   const opaqueExpression = opaqueCommandExpression(commandName);
   return opaqueExpression
     ? {
@@ -885,6 +2087,40 @@ function analyzeCommand(
         trace: traceSink?.first,
       }
     : { state, trace: traceSink?.first };
+}
+
+/** Commands that change the shell's cwd in ways Guard does not model. */
+const untrackedCwdCommands: ReadonlySet<string | undefined> = new Set([
+  "pushd",
+  "popd",
+]);
+
+/** Builtins that run the command they name, past their own options. */
+const commandRunners: ReadonlySet<string | undefined> = new Set([
+  "builtin",
+  "command",
+]);
+
+/**
+ * Whether `command` changes the shell's cwd somewhere Guard does not
+ * follow: `pushd`, `popd`, or any of them or `cd` run through `builtin` or
+ * `command` (an expansion there may be one).
+ */
+function changesCwdUntracked({
+  command,
+}: {
+  readonly command: Command;
+}): boolean {
+  const name = staticWordValue(command.name);
+  if (untrackedCwdCommands.has(name)) return true;
+  if (!commandRunners.has(name)) return false;
+  const words = command.suffix.map(staticWordValue);
+  const at = words.findIndex(
+    (word) => word === undefined || !word.startsWith("-"),
+  );
+  if (at < 0) return false;
+  const run = words[at];
+  return run === undefined || run === "cd" || untrackedCwdCommands.has(run);
 }
 
 function policyDeclaredSubcommands(
@@ -978,10 +2214,21 @@ function evaluateTokenAsPath(
   context: PathContext,
   traceSink?: BashPathTraceSink,
 ): DecisionWithPath | undefined {
-  if (token.kind === "dynamic") {
+  if (token.kind === "dynamic" || namesOtherHome({ value: token.value })) {
     recordNonAuthorableAsk(traceSink, token.value);
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
+
+  const wildcard = operandWildcardError({ value: token.value, cwd: state.cwd });
+  if (wildcard)
+    return unresolvableOperand({
+      error: wildcard,
+      cwd: state.cwd,
+      value: token.value,
+      context,
+      kind: token.access === "read" ? "read" : "write",
+      traceSink,
+    });
 
   if (!state.known && !isAbsoluteLike(token.value)) {
     const protectedDecision = evaluateUncertainRelativeProtectedPath(
@@ -1009,8 +2256,11 @@ function evaluateTokenAsPath(
   }
 
   const absolutePath = resolveRequestedPath(token.value, state.cwd);
+  // As the kernel receives it. Drafts and traces keep the normalized path,
+  // which is what rules match.
+  const operandPath = shellOperandPath({ value: token.value, cwd: state.cwd });
   const decision = evaluatePathByPattern(
-    absolutePath,
+    operandPath,
     startupCwd,
     token.access === "read" ? activePolicy.readPaths : activePolicy.writePaths,
     "allow",
@@ -1022,7 +2272,7 @@ function evaluateTokenAsPath(
       traceSink,
       pathTraceFromDecision(
         decision,
-        absolutePath,
+        decision.decidedPath,
         decision.matchPath,
         context,
         token.access === "read" ? "read" : "write",
@@ -1031,7 +2281,13 @@ function evaluateTokenAsPath(
     );
   }
   if (decision.decision === "allow") return undefined;
-  return { ...decision, path: absolutePath };
+  // Only a `..` makes the normalized path name somewhere else.
+  return {
+    ...decision,
+    path: operandPath.split(path.sep).includes("..")
+      ? operandPath
+      : absolutePath,
+  };
 }
 
 /**
@@ -1049,12 +2305,24 @@ function evaluateCdTarget(
   startupCwd: string,
   activePolicy: ProfilePolicy,
   protectedPathRules: readonly ProtectedPathRule[],
+  resolution: ReturnType<typeof cdResolution>,
   traceSink?: BashPathTraceSink,
 ): DecisionWithPath | undefined {
-  if (token.kind === "dynamic") {
+  if (token.kind === "dynamic" || namesOtherHome({ value: token.value })) {
     recordNonAuthorableAsk(traceSink, token.value);
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
+
+  const wildcard = operandWildcardError({ value: token.value, cwd: state.cwd });
+  if (wildcard)
+    return unresolvableOperand({
+      error: wildcard,
+      cwd: state.cwd,
+      value: token.value,
+      context: "ls",
+      kind: "read",
+      traceSink,
+    });
 
   if (!state.known && !isAbsoluteLike(token.value)) {
     const protectedDecision = evaluateUncertainRelativeProtectedPath(
@@ -1081,24 +2349,92 @@ function evaluateCdTarget(
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
 
-  const absolutePath = resolveRequestedPath(token.value, state.cwd);
-  const decision = evaluatePathByPattern(
-    absolutePath,
-    startupCwd,
-    activePolicy.readPaths,
-    "allow",
-    "ls",
-    protectedPathRules,
-  );
+  // The directory the cd enters, which is what its rules govern. Without
+  // `-P`, bash enters the logical spelling when it exists when the command
+  // runs, and otherwise the physical one; when the two reach different
+  // directories (an unknown destination), both are judged and the stricter
+  // decision wins, since commands without a path operand (bare `ls`, `rg`)
+  // read whichever bash entered.
+  const destination = cdDestination({
+    target: token.value,
+    cwd: state.cwd,
+    resolution,
+  });
+  const entered = destination.known
+    ? [destination.cwd]
+    : [
+        destination.cwd,
+        shellOperandPath({ value: token.value, cwd: state.cwd }),
+      ];
+  const judged = entered
+    .map((absolutePath) => ({
+      absolutePath,
+      decision: evaluatePathByPattern(
+        absolutePath,
+        startupCwd,
+        activePolicy.readPaths,
+        "allow",
+        "ls",
+        protectedPathRules,
+      ),
+    }))
+    .reduce((stricter, candidate) =>
+      decisionStrictness[candidate.decision.decision] >
+      decisionStrictness[stricter.decision.decision]
+        ? candidate
+        : stricter,
+    );
+  const { absolutePath, decision } = judged;
   if (traceSink) {
     recordBashPathTrace(
       traceSink,
-      pathTraceFromDecision(decision, absolutePath, decision.matchPath, "ls"),
+      pathTraceFromDecision(
+        decision,
+        decision.decidedPath,
+        decision.matchPath,
+        "ls",
+      ),
       decision.decision,
     );
   }
   if (decision.decision === "allow") return undefined;
   return { ...decision, path: absolutePath };
+}
+
+/**
+ * The deny for a shell operand whose destination cannot be determined
+ * before it runs, traced like any other path decision.
+ */
+function unresolvableOperand({
+  error,
+  cwd,
+  value,
+  context,
+  kind,
+  traceSink,
+}: {
+  readonly error: PathResolutionError;
+  readonly cwd: string;
+  readonly value: string;
+  readonly context: PathContext;
+  readonly kind: "read" | "write";
+  readonly traceSink: BashPathTraceSink | undefined;
+}): DecisionWithPath {
+  const matchPath = resolveRequestedPath(value, cwd);
+  const decision = unresolvableDecision({
+    pattern: error.filePath,
+    guidance: unresolvablePathGuidance({ error }),
+    matchPath,
+    decidedPath: matchPath,
+    pathMatches: [],
+  });
+  if (traceSink)
+    recordBashPathTrace(
+      traceSink,
+      pathTraceFromDecision(decision, matchPath, matchPath, context, kind),
+      decision.decision,
+    );
+  return { ...decision, path: error.filePath };
 }
 
 function evaluateUncertainRelativeProtectedPath(
@@ -1114,7 +2450,7 @@ function evaluateUncertainRelativeProtectedPath(
   // here, because its outcome remains genuinely uncertain.
   const candidate = resolveRequestedPath(value, startupCwd);
   const decision = evaluatePathByPattern(
-    candidate,
+    shellOperandPath({ value, cwd: startupCwd }),
     startupCwd,
     [],
     "allow",
@@ -1151,7 +2487,7 @@ function findCdTarget(command: Command): PathToken | undefined {
       };
     }
     if (!value.startsWith("-")) {
-      const dynamic = isDynamicWord(word);
+      const dynamic = isRunTimeCdTarget({ word });
       return {
         kind: dynamic ? "dynamic" : "filesystem-reference",
         value: dynamic ? word.text : word.value,
@@ -1161,7 +2497,13 @@ function findCdTarget(command: Command): PathToken | undefined {
       };
     }
   }
-  return undefined;
+  // A bare `cd` goes home.
+  return {
+    kind: "filesystem-reference",
+    value: "~",
+    pos: command.name?.pos ?? command.pos,
+    end: command.name?.end ?? command.end,
+  };
 }
 
 function collectNestedCommandScripts(command: Command): Script[] {
@@ -1191,7 +2533,10 @@ function containsCwdMutation(node: Node): boolean {
     case "Statement":
       return containsCwdMutation(node.command);
     case "Command":
-      return staticWordValue(node.name) === "cd";
+      return (
+        staticWordValue(node.name) === "cd" ||
+        changesCwdUntracked({ command: node })
+      );
     case "Pipeline":
     case "AndOr":
       return node.commands.some((nested) => containsCwdMutation(nested));
@@ -1255,12 +2600,14 @@ function collectNestedNodes(node: Node): Node[] {
  * Callers supply only their fallback and optional rule eligibility predicate;
  * protected and ordinary path policy intentionally differ only at that edge.
  */
-export function rankPathRules<
+function rankPathRules<
   RuleType extends {
     pattern: string;
     decision: string;
     pathMatch?: ReadPathRule["pathMatch"];
     contexts?: readonly PathContext[];
+    /** Matched in place of `pattern`; ranking uses `pattern` with `~` expanded. */
+    matchPattern?: string;
   },
 >(
   absolutePath: string,
@@ -1275,8 +2622,9 @@ export function rankPathRules<
       if (context && rule.contexts && !rule.contexts.includes(context)) {
         return false;
       }
+      const pattern = rulePattern({ rule });
       if (rule.pathMatch !== undefined) {
-        const target = path.resolve(startupCwd, rule.pattern);
+        const target = path.resolve(startupCwd, pattern);
         const candidate = path.resolve(absolutePath);
         const relative = path.relative(target, candidate);
         return (
@@ -1287,12 +2635,14 @@ export function rankPathRules<
             !path.isAbsolute(relative))
         );
       }
-      const matchPath = rule.pattern.startsWith("/")
+      const matchPath = pattern.startsWith("/")
         ? normalizePolicyPath(absolutePath)
         : relativeMatchPath;
-      return matchesGlobPattern(rule.pattern, matchPath);
+      return matchesGlobPattern(pattern, matchPath);
     },
-    (rule) => pathRuleSpecificity({ rule }),
+    // Ranked as written, with `~` expanded: `~` is a spelling of the
+    // home directory, not a link the agent could re-point.
+    (rule) => rankedPathRuleSpecificity({ rule }),
   );
 }
 
@@ -1302,6 +2652,7 @@ function resolvePathRules<
     decision: string;
     pathMatch?: ReadPathRule["pathMatch"];
     contexts?: readonly PathContext[];
+    matchPattern?: string;
   },
 >(
   absolutePath: string,
@@ -1318,7 +2669,7 @@ function resolvePathRules<
 } {
   const relativeMatchPath = policyMatchPath(absolutePath, startupCwd);
   const matchPathFor = (rule: RuleType) =>
-    rule.pattern.startsWith("/")
+    rulePattern({ rule }).startsWith("/")
       ? normalizePolicyPath(absolutePath)
       : relativeMatchPath;
   const ranked = rankPathRules(absolutePath, startupCwd, rules, context);
@@ -1341,14 +2692,91 @@ export function resolveRequestedPath(
   cwd: string,
 ): string {
   if (!requestedPath) return path.resolve(cwd);
-  return path.resolve(cwd, expandHome(requestedPath));
+  return path.resolve(shellOperandPath({ value: requestedPath, cwd }));
 }
 
-function expandHome(value: string): string {
-  if (value === "~") return process.env.HOME ?? value;
-  if (value.startsWith("~/"))
-    return path.join(process.env.HOME ?? "~", value.slice(2));
-  return value;
+/** Unicode spaces Pi's tools read as an ASCII space. */
+const piUnicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * The absolute path a Pi built-in tool (read, grep, find, ls, edit, write)
+ * opens for `requestedPath`, as Pi's `resolveToCwd`
+ * (`dist/core/tools/path-utils.js`, through `normalizePath` in
+ * `dist/utils/paths.js`) computes it: Unicode spaces read as spaces, one
+ * leading `@` dropped, only `~` and `~/` expanded, and a `file://` URL read
+ * as its path. Pi does not export it, so it is mirrored here. Pi's read tool
+ * also tries macOS spelling variants of a missing file (AM/PM, NFD, curly
+ * quotes); those are not mirrored.
+ */
+export function resolveToolPath({
+  requestedPath,
+  cwd,
+}: {
+  readonly requestedPath: string | undefined;
+  readonly cwd: string;
+}): string {
+  if (requestedPath === undefined) return resolveRequestedPath(undefined, cwd);
+  const normalized = requestedPath
+    .replace(piUnicodeSpaces, " ")
+    .replace(/^@/, "");
+  // Pi expands no other `~` form, so `~name` is a relative name to it.
+  if (
+    normalized.startsWith("~") &&
+    normalized !== "~" &&
+    !normalized.startsWith("~/")
+  )
+    return path.resolve(cwd, normalized);
+  if (normalized.startsWith("file://"))
+    return path.resolve(fileURLToPath(normalized));
+  return resolveRequestedPath(normalized, cwd);
+}
+
+/**
+ * A shell operand as the kernel receives it: absolute, home-expanded, and
+ * with its `..` segments kept. The kernel applies `..` to what the
+ * preceding links reach, so `link/../secret` names a sibling of the link's
+ * target, not of the link; `canonicalPath` resolves it the same way.
+ */
+function shellOperandPath({
+  value,
+  cwd,
+}: {
+  readonly value: string;
+  readonly cwd: string;
+}): string {
+  return joinUnnormalized({
+    base: path.resolve(cwd),
+    value: expandHome({ value }),
+  });
+}
+
+/**
+ * An operand whose own text has a shell wildcard before a `..`. The shell
+ * expands the wildcard before the kernel applies `..`, so which directory
+ * `..` leaves is unknown until the command runs. Only the operand's text
+ * is checked: the cwd and home prefixes, and anything the filesystem
+ * holds, are never expanded. Quoting is not visible here, so a quoted
+ * wildcard character also counts.
+ */
+export function operandWildcardError({
+  value,
+  cwd,
+}: {
+  readonly value: string;
+  readonly cwd: string;
+}): PathResolutionError | undefined {
+  const segments = value.split(path.sep);
+  const lastUp = segments.lastIndexOf("..");
+  if (
+    lastUp === -1 ||
+    !hasShellWildcard({ value: segments.slice(0, lastUp).join(path.sep) })
+  )
+    return undefined;
+  return new PathResolutionError({
+    filePath: shellOperandPath({ value, cwd }),
+    cause: new Error("A wildcard comes before '..'"),
+    reason: "wildcard",
+  });
 }
 
 export function isOutside(absolutePath: string, root: string): boolean {
@@ -1444,12 +2872,35 @@ function escapeRegExp(value: string): string {
 }
 
 function isAbsoluteLike(value: string): boolean {
-  return path.isAbsolute(expandHome(value));
+  return path.isAbsolute(expandHome({ value }));
 }
 
 function staticWordValue(word: Word | undefined): string | undefined {
   if (!word || isDynamicWord(word)) return undefined;
   return word.value;
+}
+
+/**
+ * A `cd` target whose destination is known only when the shell expands it:
+ * a dynamic word, or an unquoted wildcard (`cd aw*` enters whatever the
+ * glob matches). Such a target asks and leaves the cwd unknown.
+ */
+function isRunTimeCdTarget({ word }: { readonly word: Word }): boolean {
+  return isDynamicWord(word) || hasUnquotedWildcard({ word });
+}
+
+/**
+ * Whether the shell would expand a wildcard in `word`. A word without
+ * parts is one unquoted literal; otherwise only its top-level literal parts
+ * are unquoted. An escaped character (`aw\*`) is not distinguishable from
+ * an unquoted one here, so it counts (an over-ask).
+ */
+function hasUnquotedWildcard({ word }: { readonly word: Word }): boolean {
+  if (word.parts === undefined) return hasShellWildcard({ value: word.value });
+  return word.parts.some(
+    (part) =>
+      part.type === "Literal" && hasShellWildcard({ value: part.value }),
+  );
 }
 
 function isDynamicWord(word: Word): boolean {

@@ -934,7 +934,23 @@ The standard profiles configure `.env*` files and directories as protected and
 `.env.template` as an explicit exception. Search safeguards are derived from the
 active profile rather than hard-coded to `.env`: the built-in `grep` tool
 combines all configured protected patterns into one exclusion glob, while Bash
-`rg`/`ripgrep` receives one exclusion glob per pattern. Pi's built-in `grep`
+`rg`/`ripgrep` receives one `--iglob` exclusion each, placed after the caller's
+own globs and before any `--` that ends rg's options (`--iglob` exclusions also
+override a caller's `--iglob` and hide other letter cases). ripgrep matches a
+glob against each file's path as it reports it, so a `**/…` pattern is passed as
+written and an absolute, `~` or relative pattern is re-spelled under each search
+root, from the cwd the command's `cd`s lead to (for example, a `~/Code/secret/**`
+rule becomes `secret/**` for `cd ~/Code && rg key`). Guard reads rg's options as
+rg 15 does to tell search paths from patterns and option values, and escapes
+glob characters in path text. Relative rules are anchored where the gate
+anchors them: the session's cwd for Bash, the startup directory for the `grep`
+tool, whose path Guard resolves as Pi does (a leading `@`, `~/` or a `file://`
+URL). A search whose cwd Guard cannot determine asks (after `pushd`, `popd` or
+`builtin cd`, for example). A search is denied with guidance when one of its
+paths does not exist yet (it may be created earlier in the same command), when
+a preceding `cd` would fail, when a path is spelled with `.`, `..` or repeated
+`/` segments, or when an expansion before `--` hides where rg's options end.
+Pi's built-in `grep`
 accepts only one glob, so an include glob that could overlap a protected path
 is denied with guidance to use Bash `rg` instead. For example,
 `rg --glob '**/*.ts' 'PATTERN' .` retains the caller's TypeScript filter and

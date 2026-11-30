@@ -1,12 +1,24 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TuiMainScreen, type Component } from "@earendil-works/pi-tui";
+import { validateToolArguments } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import {
   createExtensionHarness,
   getLiveExtensionHarnessCountForTesting,
+  harnessErrors,
   HarnessDisposedError,
   InvalidInteractionRepeatError,
 } from "./extensionHarness";
+import { policyConfig } from "../../modules/policy";
+import {
+  parseOrThrow,
+  profileConfigFileSchema,
+} from "../../modules/policyHelpers";
+import { loadProfileConfig } from "../../modules/profileConfig";
 
 async function expectNoUnhandledRejection(operation: () => Promise<void>) {
   const unhandled = vi.fn();
@@ -280,5 +292,144 @@ describe("extension harness lifecycle and strict interactions", () => {
 
   it("automatically disposes the preceding test's harness", () => {
     expect(getLiveExtensionHarnessCountForTesting()).toBe(0);
+  });
+});
+
+/**
+ * The first line of pi-ai's rejection for a tool call, provoked from pi-ai
+ * itself so the expectation follows the library's wording.
+ */
+function sdkValidationFailure({
+  toolName,
+}: {
+  readonly toolName: string;
+}): string {
+  try {
+    validateToolArguments(
+      {
+        name: toolName,
+        description: toolName,
+        parameters: Type.Object({ required: Type.String() }),
+      },
+      { type: "toolCall", id: "probe", name: toolName, arguments: {} },
+    );
+  } catch (error) {
+    if (error instanceof Error) return error.message.split("\n")[0];
+    throw error;
+  }
+  throw new Error(`pi-ai accepted an invalid ${toolName} call`);
+}
+
+describe("extension harness tool-call inputs", () => {
+  let directory: string;
+
+  // A fixture config, so dispatch never reads the developer's own profiles
+  // or an inherited worker profile.
+  beforeEach(() => {
+    directory = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-harness-inputs-")),
+    );
+    const configPath = path.join(directory, "profiles.json");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify(
+        parseOrThrow({
+          unverifiedData: {
+            defaultProfile: "reads",
+            profiles: {
+              reads: {
+                description: "Reads allowed.",
+                extends: ["builtin:default"],
+                sandbox: false,
+                readPaths: [{ pattern: "**", decision: "allow" }],
+              },
+            },
+          },
+          schema: profileConfigFileSchema,
+          message: "Invalid harness-input fixture",
+        }),
+      ),
+    );
+    loadProfileConfig({ fallback: policyConfig, configPath });
+    vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
+    vi.stubEnv("PI_SUBAGENT_PROFILE", undefined);
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", undefined);
+    vi.stubEnv("PI_GUARD_ACTIVE_PROFILE", undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("rejects a built-in tool input that the SDK schema rejects", async () => {
+    const harness = createExtensionHarness({ hasUI: false });
+    await harness.start();
+    await expect(
+      harness.callTool({ toolName: "find", input: { path: "." } }),
+    ).rejects.toThrow(sdkValidationFailure({ toolName: "find" }));
+  });
+
+  it("rejects a legacy input that the SDK would rewrite before Guard sees it", async () => {
+    const harness = createExtensionHarness({ hasUI: false });
+    await harness.start();
+    await expect(
+      harness.callTool({
+        toolName: "edit",
+        input: { path: "notes.md", oldText: "a", newText: "b" },
+      }),
+    ).rejects.toThrow(harnessErrors.fixtureNotDelivered({ toolName: "edit" }));
+  });
+
+  it("rejects a call to a tool that no extension registered", async () => {
+    const harness = createExtensionHarness({ hasUI: false });
+    await harness.start();
+    await expect(
+      harness.callTool({ toolName: "deploy", input: {} }),
+    ).rejects.toThrow(harnessErrors.unregisteredTool({ toolName: "deploy" }));
+  });
+
+  it("rejects a tool registered without a schema", async () => {
+    const harness = createExtensionHarness({
+      hasUI: false,
+      registeredTools: ["deploy"],
+    });
+    await harness.start();
+    await expect(
+      harness.callTool({ toolName: "deploy", input: {} }),
+    ).rejects.toThrow(harnessErrors.toolWithoutSchema({ toolName: "deploy" }));
+  });
+
+  it("validates another extension's tool against its declared schema", async () => {
+    const harness = createExtensionHarness({
+      hasUI: false,
+      extensionTools: [
+        {
+          name: "deploy",
+          parameters: Type.Object({ environment: Type.String() }),
+        },
+      ],
+    });
+    await harness.start();
+    await expect(
+      harness.callTool({ toolName: "deploy", input: { environment: 1 } }),
+      // pi-ai coerces the number to a string rather than rejecting it.
+    ).rejects.toThrow(
+      harnessErrors.fixtureNotDelivered({ toolName: "deploy" }),
+    );
+    await expect(
+      harness.callTool({ toolName: "deploy", input: {} }),
+    ).rejects.toThrow(sdkValidationFailure({ toolName: "deploy" }));
+  });
+
+  it("dispatches a valid built-in input unchanged", async () => {
+    const harness = createExtensionHarness({ hasUI: false });
+    await harness.start();
+    const input = { path: "README.md" };
+    const sent = structuredClone(input);
+    await expect(
+      harness.callTool({ toolName: "read", input }),
+    ).resolves.toBeUndefined();
+    expect(input).toEqual(sent);
   });
 });

@@ -14,6 +14,20 @@ export const startupProfileFlag = {
   options: Parameters<ExtensionAPI["registerFlag"]>[1];
 };
 
+/** Why a --guard-profile value is refused. */
+export const startupProfileErrors = {
+  unknown: ({ profile }: { readonly profile: string }) =>
+    `Unknown --${startupProfileFlag.name} '${profile}'.`,
+  conflict: ({
+    profile,
+    authoritative,
+  }: {
+    readonly profile: string;
+    readonly authoritative: string;
+  }) =>
+    `--${startupProfileFlag.name} '${profile}' conflicts with authoritative PI_SUBAGENT_PROFILE '${authoritative}'.`,
+} as const;
+
 /** Validate the launch request against the exact snapshot adopted by the guard. */
 export function resolveStartupProfile({
   profile,
@@ -31,7 +45,7 @@ export function resolveStartupProfile({
     );
   if (!Object.hasOwn(config.profiles, profile))
     throw new Error(
-      `Unknown --${startupProfileFlag.name} '${profile}'. Available: ${Object.keys(config.profiles).join(", ")}`,
+      `${startupProfileErrors.unknown({ profile })} Available: ${Object.keys(config.profiles).join(", ")}`,
     );
   const authoritative = subagentProfile?.trim();
   if (authoritative && !Object.hasOwn(config.profiles, authoritative))
@@ -39,9 +53,7 @@ export function resolveStartupProfile({
       `Invalid PI_SUBAGENT_PROFILE '${authoritative}'. Available: ${Object.keys(config.profiles).join(", ")}`,
     );
   if (authoritative && authoritative !== profile)
-    throw new Error(
-      `--${startupProfileFlag.name} '${profile}' conflicts with authoritative PI_SUBAGENT_PROFILE '${authoritative}'.`,
-    );
+    throw new Error(startupProfileErrors.conflict({ profile, authoritative }));
   return profile;
 }
 

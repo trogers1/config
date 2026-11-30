@@ -1,0 +1,20 @@
+# cmd: WORK_ROOT=$TMPDIR/cc-local sh probes/claude-code/run_local_probes.sh  (2026-11-06)
+INFO     L1.cli-version                                 2.1.316 (Claude Code)
+INFO     L1.desktop-app                                 com.anthropic.claudefordesktop 4.23118.0 
+INFO     L1.desktop-claude-code                         2.1.309
+INFO     L1.desktop-claude-code                         2.1.317
+OBSERVED L2.baseline                                    user=1 project=1 flag=1 (all sources expected)
+OBSERVED L2.bare                                        user=0 project=0 flag=0 (--bare documents skipping settings and plugin hooks)
+OBSERVED L2.safe-mode                                   user=0 project=0 flag=0 (--safe-mode documents disabling hooks)
+OBSERVED L2.env-CLAUDE_CODE_SIMPLE                      user=0 project=0 flag=0 (env var set by --bare)
+OBSERVED L2.env-CLAUDE_CODE_SAFE_MODE                   user=0 project=0 flag=0 (env var set by --safe-mode)
+OBSERVED L2.flag-disableAllHooks                        user=0 project=0 flag=0 (--settings disableAllHooks:true)
+OBSERVED L2.user-disableAllHooks                        user=0 project=0 flag=0 (user disableAllHooks:true)
+OBSERVED L2.project-disableAllHooks                     user=0 project=0 flag=0 (workspace file disables hooks incl. --settings?)
+OBSERVED L2.project-true-flag-false                     user=1 project=1 flag=1 (launcher --settings disableAllHooks:false over project true)
+OBSERVED L2.setting-sources-project                     user=0 project=1 flag=1 (--setting-sources project drops user hooks?)
+OBSERVED L2.setting-sources-empty                       user=0 project=0 flag=1 (--setting-sources '' (as Desktop side chats pass settingSources:[]))
+OBSERVED L2.onFailure-accepted                          user hook with onFailure:block ran=1; settings warnings: 0
+MEASURED L3.sh-noop                                     13.7 ms/call
+MEASURED L3.python-probe-hook                           39.9 ms/call
+MEASURED L3.node-noop                                   86.1 ms/call

@@ -1,15 +1,19 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { explainPermission } from "../extensions/guard";
 import { policyConfig } from "../modules/policy";
 import { loadProfileConfig } from "../modules/profileConfig";
+import { loadPathPolicies } from "../modules/shell/pathPolicy";
+import { productionProfileFixturePath } from "./support/productionProfiles";
 
 const config = loadProfileConfig({
   fallback: policyConfig,
-  configPath: path.resolve(
-    import.meta.dirname,
-    "../../../pi-guard/profiles.jsonc",
-  ),
+  configPath: productionProfileFixturePath,
+});
+// The policy takes effect here, as Guard adopts a loaded configuration.
+loadPathPolicies({
+  scopeRules: [],
+  policies: Object.values(config.profiles).map(({ policy }) => policy),
+  startupCwd: process.cwd(),
 });
 
 const commands = [

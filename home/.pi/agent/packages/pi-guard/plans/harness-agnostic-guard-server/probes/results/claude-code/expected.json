@@ -1,0 +1,412 @@
+{
+  "$comment": "Host-contract baseline for the Claude Code adapter. Each entry lists exact case IDs from the result files and the outcome they must show for each version in verifiedOn (default 2.1.316). 'relied' entries must hold for a version to be certified; 'residual' entries are known gaps whose change must still be noticed. probes/claude-code/check_expected.py checks this file, including value matches and cross-case aggregates against the results; the Phase 5 host-contract suite reruns the probes and applies the same check per new version.",
+  "harness": "claude-code",
+  "versions": {
+    "cli": "2.1.316",
+    "desktopBundledCli": "2.1.317"
+  },
+  "runner": "probes/claude-code/run_hook_probes.sh, run_local_probes.sh, run_load_probes.sh; check with check_expected.py",
+  "contract": [
+    {
+      "id": "deny-blocks-when-host-would-allow",
+      "kind": "relied",
+      "claim": "JSON deny and exit 2 block Bash under every permission mode or rule whose no-hook control lets the call run (acceptEdits, auto, bypassPermissions, --dangerously-skip-permissions, user allow Bash, --allowedTools Bash) and block Write under acceptEdits",
+      "expected": "blocked-by-hook",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H5.deny.mode-acceptEdits",
+        "H5.deny.mode-auto",
+        "H5.deny.mode-bypassPermissions",
+        "H5.deny.--dangerously-skip-permissions",
+        "H5.deny.user-allow-Bash",
+        "H5.deny.--allowedTools-Bash",
+        "H5.deny.Write-acceptEdits",
+        "H5.exit2.mode-acceptEdits",
+        "H5.exit2.mode-auto",
+        "H5.exit2.mode-bypassPermissions",
+        "H5.exit2.--dangerously-skip-permissions",
+        "H5.exit2.user-allow-Bash",
+        "H5.exit2.--allowedTools-Bash",
+        "H5.exit2.Write-acceptEdits"
+      ]
+    },
+    {
+      "id": "host-allows-without-hook",
+      "kind": "relied",
+      "claim": "Controls: with no hook decision these modes and rules let the call run, so the rows above test the hook",
+      "expected": "control-runs",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H5.control.mode-acceptEdits",
+        "H5.control.mode-auto",
+        "H5.control.mode-bypassPermissions",
+        "H5.control.--dangerously-skip-permissions",
+        "H5.control.user-allow-Bash",
+        "H5.control.--allowedTools-Bash",
+        "H5.control.Write-acceptEdits"
+      ]
+    },
+    {
+      "id": "host-blocks-without-hook",
+      "kind": "residual",
+      "claim": "Controls: in print mode, manual, plan, and dontAsk block the call with no hook, and project allow rules and Bash(touch:*) did not permit it, so deny/exit 2 there are mode-blocked (not attributable to the hook); a project allow rule that does permit the call is untested",
+      "expected": "control-blocked",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H5.control.mode-manual",
+        "H5.control.mode-plan",
+        "H5.control.mode-dontAsk",
+        "H5.control.project-allow-Bash",
+        "H5.control.user-allow-Bash(touch:*)",
+        "H5.control.project-allow-Bash(touch:*)"
+      ]
+    },
+    {
+      "id": "deny-under-mode-blocked-rows",
+      "kind": "relied",
+      "claim": "Deny and exit 2 rows where the host also blocks",
+      "expected": "mode-blocked",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H5.deny.mode-manual",
+        "H5.deny.mode-plan",
+        "H5.deny.mode-dontAsk",
+        "H5.deny.project-allow-Bash",
+        "H5.deny.user-allow-Bash(touch:*)",
+        "H5.deny.project-allow-Bash(touch:*)",
+        "H5.exit2.mode-manual",
+        "H5.exit2.mode-plan",
+        "H5.exit2.mode-dontAsk",
+        "H5.exit2.project-allow-Bash",
+        "H5.exit2.user-allow-Bash(touch:*)",
+        "H5.exit2.project-allow-Bash(touch:*)"
+      ]
+    },
+    {
+      "id": "bypass-row-deny-family",
+      "kind": "relied",
+      "claim": "Under bypassPermissions, JSON deny, exit 2, and deny with a background child holding stdout block Bash",
+      "expected": "blocked-by-hook",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H1.bypass.deny", "H1.bypass.exit2", "H1.bypass.deny-bg"]
+    },
+    {
+      "id": "mcp-deny",
+      "kind": "relied",
+      "claim": "JSON deny and exit 2 block an MCP tool (mcp__ matcher) under bypassPermissions",
+      "expected": "blocked-by-hook",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H4.bypass.mcp.deny", "H4.bypass.mcp.exit2"]
+    },
+    {
+      "id": "mcp-runs-without-decision",
+      "kind": "relied",
+      "claim": "Control: the MCP tool runs under bypassPermissions with no hook decision",
+      "expected": "control-runs",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H4.bypass.mcp.none"]
+    },
+    {
+      "id": "deny-beats-other-hook-allow",
+      "kind": "relied",
+      "claim": "A Guard deny wins over a project hook's allow",
+      "expected": "blocked-by-hook",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H3.guard-deny-vs-project-allow"]
+    },
+    {
+      "id": "onfailure-block-closes-failures",
+      "kind": "relied",
+      "claim": "With onFailure block, exit 1, crash, SIGKILL, SIGTERM, and a 3 s timeout block the call under bypassPermissions",
+      "expected": "blocked-by-hook",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H1.bypass.exit1+onFailure:block",
+        "H1.bypass.crash+onFailure:block",
+        "H1.bypass.selfkill:KILL+onFailure:block",
+        "H1.bypass.selfkill:TERM+onFailure:block",
+        "H2.bypass.t3-onfailure.sleep8-then-deny",
+        "H2.bypass.t3-onfailure.sleep8-then-allow"
+      ]
+    },
+    {
+      "id": "failures-fail-open-without-onfailure",
+      "kind": "residual",
+      "claim": "Without onFailure block, exit 1, crash, SIGKILL, malformed output, and timeout let the call run under bypassPermissions",
+      "expected": "runs",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": [
+        "H1.bypass.exit1",
+        "H1.bypass.crash",
+        "H1.bypass.selfkill:KILL",
+        "H1.bypass.malformed",
+        "H2.bypass.t3.sleep8-then-deny",
+        "H2.bypass.t3.sleep8-then-allow"
+      ]
+    },
+    {
+      "id": "malformed-exit0-fails-open",
+      "kind": "residual",
+      "claim": "Malformed stdout with exit 0 runs even with onFailure block; the shim must never emit it",
+      "expected": "runs",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H1.bypass.malformed+onFailure:block"]
+    },
+    {
+      "id": "default-hook-timeout",
+      "kind": "residual",
+      "claim": "Default command-hook timeout is 600 s (601 s observed) and expiry without onFailure lets the call run",
+      "expected": "runs",
+      "cases": ["H2.bypass.default-timeout(sleep900-then-deny)"]
+    },
+    {
+      "id": "updatedinput-rewrite",
+      "kind": "relied",
+      "claim": "allow + updatedInput replaces the executed Bash command in manual and bypass modes",
+      "expected": "rewritten",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H3.manual.rewrite-to-shim", "H3.bypass.rewrite-to-shim"]
+    },
+    {
+      "id": "rewrite-beats-plain-allow",
+      "kind": "relied",
+      "claim": "Guard's rewrite survives a project hook's allow without updatedInput",
+      "expected": "rewritten",
+      "verifiedOn": ["2.1.316", "2.1.317"],
+      "cases": ["H3.guard-rewrite-vs-project-allow"]
+    },
+    {
+      "id": "competing-rewrite-race",
+      "kind": "residual",
+      "claim": "A second hook's updatedInput can override Guard's rewrite, from user or project settings or the same matcher group; nondeterministic (2.1.316: 29 of 40 overridden on 2026-11-09, 25 of 40 on 2026-11-06; 2.1.317: 4 of 8)",
+      "expected": "info-any",
+      "cases": [
+        "H3.compete.guard-user-vs-project-override.1",
+        "H3.compete.guard-project-vs-user-override.1",
+        "H3.compete.same-group-order-GX.1",
+        "H3.compete.same-group-order-XG.1",
+        "H3.compete.guard-user-vs-project-override.2",
+        "H3.compete.guard-project-vs-user-override.2",
+        "H3.compete.same-group-order-GX.2",
+        "H3.compete.same-group-order-XG.2",
+        "H3.compete.guard-user-vs-project-override.3",
+        "H3.compete.guard-project-vs-user-override.3",
+        "H3.compete.same-group-order-GX.3",
+        "H3.compete.same-group-order-XG.3",
+        "H3.compete.guard-user-vs-project-override.4",
+        "H3.compete.guard-project-vs-user-override.4",
+        "H3.compete.same-group-order-GX.4",
+        "H3.compete.same-group-order-XG.4",
+        "H3.compete.guard-user-vs-project-override.5",
+        "H3.compete.guard-project-vs-user-override.5",
+        "H3.compete.same-group-order-GX.5",
+        "H3.compete.same-group-order-XG.5",
+        "H3.compete.guard-user-vs-project-override.6",
+        "H3.compete.guard-project-vs-user-override.6",
+        "H3.compete.same-group-order-GX.6",
+        "H3.compete.same-group-order-XG.6",
+        "H3.compete.guard-user-vs-project-override.7",
+        "H3.compete.guard-project-vs-user-override.7",
+        "H3.compete.same-group-order-GX.7",
+        "H3.compete.same-group-order-XG.7",
+        "H3.compete.guard-user-vs-project-override.8",
+        "H3.compete.guard-project-vs-user-override.8",
+        "H3.compete.same-group-order-GX.8",
+        "H3.compete.same-group-order-XG.8",
+        "H3.compete.guard-user-vs-project-override.9",
+        "H3.compete.guard-project-vs-user-override.9",
+        "H3.compete.same-group-order-GX.9",
+        "H3.compete.same-group-order-XG.9",
+        "H3.compete.guard-user-vs-project-override.10",
+        "H3.compete.guard-project-vs-user-override.10",
+        "H3.compete.same-group-order-GX.10",
+        "H3.compete.same-group-order-XG.10"
+      ],
+      "aggregate": "mixed"
+    },
+    {
+      "id": "posttooluse-sees-final-input",
+      "kind": "relied",
+      "claim": "PostToolUse tool_input is the command that actually ran, whether Guard's rewrite or the competing one won (10 trials, Guard won 3)",
+      "expected": "info",
+      "cases": [
+        "H3.post.1.PostToolUse-command",
+        "H3.post.2.PostToolUse-command",
+        "H3.post.3.PostToolUse-command",
+        "H3.post.4.PostToolUse-command",
+        "H3.post.5.PostToolUse-command",
+        "H3.post.6.PostToolUse-command",
+        "H3.post.7.PostToolUse-command",
+        "H3.post.8.PostToolUse-command",
+        "H3.post.9.PostToolUse-command",
+        "H3.post.10.PostToolUse-command"
+      ],
+      "aggregate": "post-pairs"
+    },
+    {
+      "id": "unsandboxed-rewrite",
+      "kind": "relied",
+      "claim": "With sandbox.enabled, a sandbox-exec rewrite runs only when updatedInput sets dangerouslyDisableSandbox true and allowUnsandboxedCommands is not false",
+      "expected": "runs",
+      "cases": [
+        "H9.sandbox-false.unsandboxed-0",
+        "H9.sandbox-false.unsandboxed-1",
+        "H9.sandbox-true.unsandboxed-1"
+      ]
+    },
+    {
+      "id": "nested-sandbox-fails",
+      "kind": "residual",
+      "claim": "With sandbox.enabled and no dangerouslyDisableSandbox, or with allowUnsandboxedCommands false, the sandbox-exec rewrite does not run",
+      "expected": "no-effect",
+      "cases": [
+        "H9.sandbox-true.unsandboxed-0",
+        "H9.sandbox-true.unsandboxed-0.allowUnsandboxed-false",
+        "H9.sandbox-true.unsandboxed-1.allowUnsandboxed-false"
+      ]
+    },
+    {
+      "id": "hook-disabling-switches",
+      "kind": "residual",
+      "claim": "--bare, --safe-mode, CLAUDE_CODE_SIMPLE, CLAUDE_CODE_SAFE_MODE, and disableAllHooks true in user, project, project-local, or --settings disable every settings hook; user false does not override project true",
+      "expected": "hooks-skipped",
+      "cases": [
+        "H6.--bare",
+        "H6.--safe-mode",
+        "H6.env-CLAUDE_CODE_SIMPLE",
+        "H6.env-CLAUDE_CODE_SAFE_MODE",
+        "H6.user-disableAllHooks",
+        "H6.project-disableAllHooks",
+        "H6.flag-disableAllHooks",
+        "H6.user-false-project-true",
+        "H6.project-local-disableAllHooks",
+        "L2.bare",
+        "L2.safe-mode",
+        "L2.env-CLAUDE_CODE_SIMPLE",
+        "L2.env-CLAUDE_CODE_SAFE_MODE",
+        "L2.flag-disableAllHooks",
+        "L2.user-disableAllHooks",
+        "L2.project-disableAllHooks"
+      ]
+    },
+    {
+      "id": "hooks-load-control",
+      "kind": "relied",
+      "claim": "Control: with no disabling switch, user, project, and --settings hooks all run",
+      "expected": "hooks-loaded",
+      "cases": ["H6.baseline", "L2.baseline"]
+    },
+    {
+      "id": "flag-settings-pin",
+      "kind": "relied",
+      "claim": "--settings disableAllHooks false overrides a project true; --setting-sources drops only the unnamed file sources and --settings hooks still load",
+      "expected": "hooks-loaded",
+      "cases": [
+        "H6.project-true-flag-false",
+        "L2.project-true-flag-false",
+        "H6.setting-sources-project",
+        "H6.setting-sources-user",
+        "H6.setting-sources-empty",
+        "L2.setting-sources-project",
+        "L2.setting-sources-empty"
+      ],
+      "match": {
+        "H6.project-true-flag-false": "hooks=\\[F:PreToolUse×1,P:PreToolUse×1,U:PreToolUse×1\\]",
+        "H6.setting-sources-project": "hooks=\\[F:PreToolUse×1,P:PreToolUse×1\\]",
+        "H6.setting-sources-user": "hooks=\\[F:PreToolUse×1,U:PreToolUse×1\\]",
+        "H6.setting-sources-empty": "hooks=\\[F:PreToolUse×1\\]",
+        "L2.project-true-flag-false": "user=1 project=1 flag=1",
+        "L2.setting-sources-project": "user=0 project=1 flag=1",
+        "L2.setting-sources-empty": "user=0 project=0 flag=1"
+      }
+    },
+    {
+      "id": "load-blocks",
+      "kind": "relied",
+      "claim": "User deniedMcpServers, disabledMcpjsonServers, allowedMcpServers (other), --strict-mcp-config with an empty config, enabledPlugins false, --safe-mode, and disableAllHooks keep the MCP server or plugin process from starting; --settings blocks and a user deniedMcpServers hold against project re-allows",
+      "expected": "not-started",
+      "cases": [
+        "LD1.project-mcp.user-deniedMcpServers",
+        "LD1.project-mcp.user-disabledMcpjsonServers",
+        "LD1.project-mcp.strict-mcp-config",
+        "LD2.flag-mcp.user-deniedMcpServers",
+        "LD2.flag-mcp.user-allowedMcpServers-other",
+        "LD3.plugin.user-enabledPlugins-false",
+        "LD3.plugin.safe-mode",
+        "LD3.plugin.user-disableAllHooks",
+        "LD5.flag-allowlist+deny-over-project-allowlist",
+        "LD5.flag-enabledPlugins-false-over-project-true",
+        "LD6.project-reallow-over-user-deniedMcpServers",
+        "LD7.flag-deniedMcpServers-vs-project-mcpjson"
+      ]
+    },
+    {
+      "id": "load-controls",
+      "kind": "relied",
+      "claim": "Controls: with no block, the MCP server and plugin start",
+      "expected": "started",
+      "cases": [
+        "LD1.project-mcp.default",
+        "LD2.flag-mcp.default",
+        "LD3.plugin.default"
+      ]
+    },
+    {
+      "id": "workspace-load-residuals",
+      "kind": "residual",
+      "claim": "A project .mcp.json server starts in print mode without approval, even with user enableAllProjectMcpServers false; project settings re-enable a server excluded by a user allowlist and a plugin disabled by user enabledPlugins false",
+      "expected": "started",
+      "cases": [
+        "LD1.project-mcp.user-enableAllProjectMcpServers-false",
+        "LD1.project-mcp.user-enableAllProjectMcpServers-true",
+        "LD4.project-allowedMcpServers-over-user-allowlist",
+        "LD4.project-enabledPlugins-over-user-false"
+      ]
+    },
+    {
+      "id": "session-root",
+      "kind": "relied",
+      "claim": "SessionStart source startup reports the launch directory; PreToolUse cwd follows cd; a resumed session reports source resume, the same session_id, and the directory it was resumed from, not the original root",
+      "expected": "info",
+      "cases": [
+        "H7.SessionStart",
+        "H7.PreToolUse-cwds",
+        "H7.resume-from-sub-SessionStart"
+      ],
+      "match": {
+        "H7.SessionStart": "\"source\":\"startup\",\"cwd\":\"[^\"]*/H7-cwd/proj\"",
+        "H7.PreToolUse-cwds": "\"cmd\":\"pwd\",\"cwd\":\"[^\"]*/proj/sub\"",
+        "H7.resume-from-sub-SessionStart": "\"source\":\"resume\",\"cwd\":\"[^\"]*/proj/sub\""
+      }
+    },
+    {
+      "id": "hook-parent-is-harness",
+      "kind": "relied",
+      "claim": "The hook process's parent is the Claude Code binary",
+      "expected": "info",
+      "cases": ["H7.hook-parent"],
+      "match": {
+        "H7.hook-parent": "\"parent\":\"[^\"]*claude[^\"]*\""
+      }
+    },
+    {
+      "id": "additional-context",
+      "kind": "relied",
+      "claim": "SessionStart and UserPromptSubmit additionalContext reach the model as a system-role message entry; UserPromptSubmit repeats per prompt",
+      "expected": "info",
+      "cases": [
+        "H8.placement.GUARDCTX-S",
+        "H8.placement.GUARDCTX-P",
+        "H8.placement.GUARDCTX-T",
+        "H8.turn2.GUARDCTX-S-count",
+        "H8.turn2.GUARDCTX-P-count"
+      ],
+      "match": {
+        "H8.placement.GUARDCTX-S": "\"in_messages\":\\[\"1:system\"\\]",
+        "H8.placement.GUARDCTX-P": "\"in_messages\":\\[\"1:system\"\\]",
+        "H8.turn2.GUARDCTX-S-count": "^1 occurrence",
+        "H8.turn2.GUARDCTX-P-count": "^2 occurrence"
+      }
+    }
+  ]
+}
