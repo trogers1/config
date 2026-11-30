@@ -83,7 +83,7 @@ class CommentJira(ExistingJira):
 class CommentTests(unittest.TestCase):
     def setUp(self):
         self.jira = CommentJira()
-        self.config = SimpleNamespace(default_project_key_or_id='RI', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
+        self.config = SimpleNamespace(default_project_key_or_id='ADR', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
         directory = TemporaryDirectory(dir=Path(__file__).parent)
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
@@ -105,13 +105,13 @@ class CommentTests(unittest.TestCase):
         return [r for r in self.jira.requests if '/comment' in r[1]]
 
     def test_get_omits_comments_unless_requested(self):
-        code, result = self.invoke('get', 'RI-999')
+        code, result = self.invoke('get', 'ADR-999')
         self.assertEqual((code, result['outcome']), (0, 'issue'))
         self.assertNotIn('comments', result)
         self.assertEqual(self.comment_requests(), [])
 
     def test_get_with_comments_reads_all_pages_oldest_first(self):
-        code, result = self.invoke('get', 'RI-999', '--comments')
+        code, result = self.invoke('get', 'ADR-999', '--comments')
         self.assertEqual((code, result['outcome']), (0, 'issue'))
         self.assertEqual(result['details']['summary'], self.jira.actual['summary'])
         self.assertEqual([c['id'] for c in result['comments']], ['101', '102', '103'])
@@ -129,7 +129,7 @@ class CommentTests(unittest.TestCase):
             with self.subTest(corrupt=corrupt):
                 self.jira = CommentJira()
                 corrupt(self.jira.comments[2])
-                code, result = self.invoke('get', 'RI-999', '--comments')
+                code, result = self.invoke('get', 'ADR-999', '--comments')
                 self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
         for change in (lambda j: j.comments[2].update(id='101'),
                        lambda j: setattr(j, 'page_hook', lambda jira: jira.comments.pop(0)),
@@ -137,25 +137,25 @@ class CommentTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.jira = CommentJira()
                 change(self.jira)
-                code, result = self.invoke('get', 'RI-999', '--comments')
+                code, result = self.invoke('get', 'ADR-999', '--comments')
                 self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
 
     def test_get_with_no_comments_or_anonymous_author(self):
         self.jira.comments = []
-        code, result = self.invoke('get', 'RI-999', '--comments')
+        code, result = self.invoke('get', 'ADR-999', '--comments')
         self.assertEqual((code, result['comments']), (0, []))
         self.assertEqual(len(self.comment_requests()), 1)
         self.jira = CommentJira()
         del self.jira.comments[1]['author']
-        code, result = self.invoke('get', 'RI-999', '--comments')
+        code, result = self.invoke('get', 'ADR-999', '--comments')
         self.assertEqual(code, 0)
         self.assertIsNone(result['comments'][1]['author'])
 
     def test_dry_run_shows_authenticated_author_and_writes_nothing(self):
-        code, result = self.invoke('comment', 'RI-999', '--text-file', self.body_file('Looks good.\n\nShip it.\n\n'), '--dry-run')
+        code, result = self.invoke('comment', 'ADR-999', '--text-file', self.body_file('Looks good.\n\nShip it.\n\n'), '--dry-run')
         self.assertEqual((code, result['outcome']), (0, 'dry_run'))
         self.assertTrue(result['read_only'])
-        self.assertEqual((result['id'], result['key'], result['link']), ('999', 'RI-999', 'https://browser.example/browse/RI-999'))
+        self.assertEqual((result['id'], result['key'], result['link']), ('999', 'ADR-999', 'https://browser.example/browse/ADR-999'))
         self.assertEqual(result['author'], {'accountId': 'me', 'displayName': 'Taylor Rogers'})
         self.assertEqual(result['payload'], {'body': text_adf('Looks good.\n\nShip it.\n')})
         self.assertEqual(result['payload']['body']['content'][-1], {'type': 'paragraph', 'content': []})
@@ -163,12 +163,12 @@ class CommentTests(unittest.TestCase):
         self.assertEqual(self.jira.posts, [])
 
     def test_add_text_comment_posts_once_by_id_and_verifies(self):
-        code, result = self.invoke('comment', 'RI-999', '--text-file', self.body_file('Looks *good*.\r\nThanks'))
+        code, result = self.invoke('comment', 'ADR-999', '--text-file', self.body_file('Looks *good*.\r\nThanks'))
         self.assertEqual((code, result['outcome']), (0, 'commented'))
         self.assertEqual(self.jira.posts, [{'body': text_adf('Looks *good*.\nThanks')}])
         self.assertIn(('POST', 'issue/999/comment'), self.jira.requests)
         self.assertEqual(result['comment']['author']['accountId'], 'me')
-        self.assertEqual(result['comment']['link'], 'https://browser.example/browse/RI-999?focusedCommentId=900')
+        self.assertEqual(result['comment']['link'], 'https://browser.example/browse/ADR-999?focusedCommentId=900')
         self.assertEqual(result['comment']['body'], self.jira.posts[0]['body'])
 
     def test_add_adf_comment(self):
@@ -184,7 +184,7 @@ class CommentTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.jira = CommentJira()
                 change(self.jira)
-                code, result = self.invoke('comment', 'RI-999', '--text-file', self.body_file('Hi'), '--dry-run')
+                code, result = self.invoke('comment', 'ADR-999', '--text-file', self.body_file('Hi'), '--dry-run')
                 self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
                 self.assertIn(message, result['message'])
                 self.assertEqual(self.jira.posts, [])
@@ -195,27 +195,27 @@ class CommentTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.jira = CommentJira()
                 self.jira.comment_failure = failure
-                code, result = self.invoke('comment', 'RI-999', '--text-file', self.body_file('Hi'))
+                code, result = self.invoke('comment', 'ADR-999', '--text-file', self.body_file('Hi'))
                 self.assertEqual((code, result['outcome']), (1, 'partial_failure'))
                 self.assertEqual((result['failed_step'], result['uncertain_operation']), (step, 'comment_create'))
                 self.assertEqual(len(self.jira.posts), 1)
                 self.assertIn('Do not repeat uncertain writes', result['message'])
                 self.assertIn('never repost', result['remaining_action'])
-                self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+                self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
                 if failure in ('author', 'body'):
                     self.assertEqual(result['comment_id'], '900')
-                    self.assertEqual(result['comment_link'], 'https://browser.example/browse/RI-999?focusedCommentId=900')
+                    self.assertEqual(result['comment_link'], 'https://browser.example/browse/ADR-999?focusedCommentId=900')
                     self.assertIn(result['comment_link'], result['remaining_action'])
                 else:
                     self.assertNotIn('comment_id', result)
 
     def test_invalid_input_fails_before_configuration(self):
-        cases = [['RI-999', '--text-file', self.body_file('  \n\n', 'blank.txt')],
-                 ['RI-999', '--text-file', str(self.directory / 'missing.txt')],
-                 ['RI-999', '--adf-file', self.body_file('not json', 'bad.json')],
-                 ['RI-999', '--adf-file', self.body_file(json.dumps({'type': 'doc', 'version': 1, 'content': [{'type': 'mediaSingle', 'content': []}]}), 'unsupported.json')],
-                 ['RI-999', '--text-file', self.body_file('\ufeffHi', 'bom.txt')],
-                 ['RI-999', '--adf-file', self.body_file('{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Approved", "text": "Other"}]}]}', 'duplicate.json')],
+        cases = [['ADR-999', '--text-file', self.body_file('  \n\n', 'blank.txt')],
+                 ['ADR-999', '--text-file', str(self.directory / 'missing.txt')],
+                 ['ADR-999', '--adf-file', self.body_file('not json', 'bad.json')],
+                 ['ADR-999', '--adf-file', self.body_file(json.dumps({'type': 'doc', 'version': 1, 'content': [{'type': 'mediaSingle', 'content': []}]}), 'unsupported.json')],
+                 ['ADR-999', '--text-file', self.body_file('\ufeffHi', 'bom.txt')],
+                 ['ADR-999', '--adf-file', self.body_file('{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Approved", "text": "Other"}]}]}', 'duplicate.json')],
                  ['https://SECRET', '--text-file', self.body_file('Hi')]]
         for args in cases:
             with self.subTest(args=args), patch.object(cli, 'configuration') as config:
@@ -226,7 +226,7 @@ class CommentTests(unittest.TestCase):
                 self.assertNotIn('SECRET', output.getvalue())
 
     def test_body_source_is_required_and_exclusive(self):
-        for args in (['comment', 'RI-999'], ['comment', 'RI-999', '--text-file', 'a', '--adf-file', 'b']):
+        for args in (['comment', 'ADR-999'], ['comment', 'ADR-999', '--text-file', 'a', '--adf-file', 'b']):
             with self.subTest(args=args), patch.object(cli, 'configuration') as config, redirect_stdout(io.StringIO()), \
                     patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit) as exit:
                 cli.main(args)

@@ -102,14 +102,14 @@ class Updater(Creator):
         transitions = data.get('transitions') if isinstance(data, dict) else None
         if not isinstance(transitions, list):
             raise Failure('Invalid direct transition metadata.')
-        matches = [t for t in transitions if str(t.get('to', {}).get('id')) == target['id']]
-        if len(matches) != 1 or not numeric_id(matches[0].get('id')):
-            raise Failure('No unique direct transition to requested status; no intermediate transitions attempted.')
-        fields = matches[0].get('fields', {})
+        selected = self.choose_transition(transitions=transitions, target=target['id'])
+        if not numeric_id(selected.get('id')):
+            raise Failure('Invalid direct transition ID.')
+        fields = selected.get('fields', {})
         if not isinstance(fields, dict) or any(not isinstance(f, dict) or
                 (f.get('required') and not f.get('hasDefaultValue')) for f in fields.values()):
             raise Failure('Direct transition requires additional fields; no values were guessed.')
-        return {'id': str(matches[0]['id']), 'to': target}
+        return {'id': str(selected['id']), 'to': target}
 
     def prepare_update(self, *, reference, draft):
         current = self.read_issue(reference, all_fields=True)

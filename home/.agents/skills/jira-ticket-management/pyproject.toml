@@ -15,3 +15,6 @@ jira-ticket = "jira_ticket.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.data-files]
+"share/jira-ticket" = ["assets/preferences.schema.json"]

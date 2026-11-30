@@ -21,7 +21,7 @@ class LinkedJira(Jira):
             {'id': '101', 'name': 'Relates', 'inward': 'relates to', 'outward': 'relates to'}]}
         self.targets = {
             'OTHER-12': {'id': '12', 'key': 'OTHER-12', 'fields': {'summary': 'Existing cross-project target', 'project': {'id': '88'}}},
-            'RI-13': {'id': '13', 'key': 'RI-13', 'fields': {'summary': 'Second existing target', 'project': {'id': '42'}}}}
+            'ADR-13': {'id': '13', 'key': 'ADR-13', 'fields': {'summary': 'Second existing target', 'project': {'id': '42'}}}}
         self.targets['12'] = self.targets['OLD-12'] = self.targets['OTHER-12']
         self.link_posts = []
         self.initial_links = []
@@ -51,10 +51,10 @@ class LinkedJira(Jira):
         if path == 'issue/MISSING-1':
             self.requests.append((request.method, path))
             return httpx.Response(404, json={'secret': 'SECRET'})
-        if path == 'issue/RI-999' and request.url.params.get('fields') == 'issuelinks':
+        if path == 'issue/ADR-999' and request.url.params.get('fields') == 'issuelinks':
             self.requests.append((request.method, path))
             error = self.after_write_error if self.link_posts else self.link_read_error
-            data = {'id': self.new_id, 'key': 'RI-999', 'fields': {'issuelinks': copy.deepcopy(self.actual['issuelinks'])}}
+            data = {'id': self.new_id, 'key': 'ADR-999', 'fields': {'issuelinks': copy.deepcopy(self.actual['issuelinks'])}}
             if error == 'missing':
                 del data['fields']['issuelinks']
             elif error == 'null':
@@ -75,7 +75,7 @@ class LinkedJira(Jira):
                 return httpx.Response(400, json={'secret': 'SECRET'})
             # Model Jira's GET representation independently from endpoint names:
             # when new is inward endpoint, its outwardIssue is the target.
-            new_is_inward = body['inwardIssue']['key'] == 'RI-999'
+            new_is_inward = body['inwardIssue']['key'] == 'ADR-999'
             direction = 'outward' if new_is_inward else 'inward'
             target_key = body['outwardIssue' if new_is_inward else 'inwardIssue']['key']
             target = self.targets[target_key]
@@ -95,8 +95,8 @@ class LinkedJira(Jira):
         response = super().handle(request)
         if path == 'issue' and request.method == 'POST':
             self.actual['issuelinks'] = copy.deepcopy(self.initial_links)
-            return httpx.Response(201, json={'key': 'RI-999', 'id': self.new_id})
-        if path == 'issue/RI-999' and self.field_mismatch:
+            return httpx.Response(201, json={'key': 'ADR-999', 'id': self.new_id})
+        if path == 'issue/ADR-999' and self.field_mismatch:
             data = response.json()
             data['fields']['summary'] = 'Wrong summary'
             return httpx.Response(200, json=data)
@@ -111,7 +111,7 @@ class LinkCliTests(unittest.TestCase):
         test_cli.CliTests.setUp(self)
         self.jira = LinkedJira()
         self.links = [{'type': 'Blocks', 'direction': 'outward', 'issue': 'OTHER-12'},
-                      {'type': '100', 'direction': 'inward', 'issue': 'RI-13'}]
+                      {'type': '100', 'direction': 'inward', 'issue': 'ADR-13'}]
         self.draft['links'] = copy.deepcopy(self.links)
 
     def statuses(self, result):
@@ -147,7 +147,7 @@ class LinkCliTests(unittest.TestCase):
         for field in valid:
             cases.extend([[valid | {field: value}] for value in (None, '', '  ', 12, True, {})])
         cases.extend([[valid | {'direction': value}] for value in ('OUTWARD', 'blocks', 'SECRET')])
-        cases.extend([[valid | {'issue': value}] for value in ('new', '$ticket1', 'batch:1', 'https://SECRET', 'RI-1/SECRET', '12?SECRET')])
+        cases.extend([[valid | {'issue': value}] for value in ('new', '$ticket1', 'batch:1', 'https://SECRET', 'ADR-1/SECRET', '12?SECRET')])
         for links in cases:
             with self.subTest(links=links):
                 self.path.write_text(json.dumps(self.draft | {'links': links}), encoding='utf-8')
@@ -166,7 +166,7 @@ class LinkCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn('post_create_links', preview)
         code, result = self.invoke('create', self.draft | {'links': []})
-        self.assertEqual(result, {'outcome': 'created', 'key': 'RI-999', 'link': 'https://browser.example/browse/RI-999'})
+        self.assertEqual(result, {'outcome': 'created', 'key': 'ADR-999', 'link': 'https://browser.example/browse/ADR-999'})
         self.assertNotIn(('GET', 'issueLinkType'), self.jira.requests)
         self.assertEqual(self.jira.link_posts, [])
 
@@ -177,7 +177,7 @@ class LinkCliTests(unittest.TestCase):
         self.assertEqual(plan['issue'], {'id': '12', 'key': 'OTHER-12', 'summary': 'Existing cross-project target'})
         self.assertEqual(plan['type']['id'], '100')
         self.assertEqual(plan['relationship'], 'NEW ticket blocks OTHER-12')
-        self.assertEqual(result['post_create_links'][1]['relationship'], 'NEW ticket is blocked by RI-13')
+        self.assertEqual(result['post_create_links'][1]['relationship'], 'NEW ticket is blocked by ADR-13')
         self.assertNotIn('issuelinks', result['payload']['fields'])
         self.assert_no_writes()
 
@@ -186,18 +186,18 @@ class LinkCliTests(unittest.TestCase):
         self.assertEqual((code, result['outcome']), (0, 'created'))
         self.assertEqual(self.statuses(result), ['verified', 'verified'])
         self.assertEqual(self.jira.link_posts, [
-            {'type': {'id': '100'}, 'inwardIssue': {'key': 'RI-999'}, 'outwardIssue': {'key': 'OTHER-12'}},
-            {'type': {'id': '100'}, 'inwardIssue': {'key': 'RI-13'}, 'outwardIssue': {'key': 'RI-999'}}])
-        self.assertEqual(self.jira.requests[-6:], [('GET', 'issue/RI-999'), ('POST', 'issueLink'), ('GET', 'issue/RI-999'),
-                                                ('GET', 'issue/RI-999'), ('POST', 'issueLink'), ('GET', 'issue/RI-999')])
-        transition = self.jira.requests.index(('POST', 'issue/RI-999/transitions'))
+            {'type': {'id': '100'}, 'inwardIssue': {'key': 'ADR-999'}, 'outwardIssue': {'key': 'OTHER-12'}},
+            {'type': {'id': '100'}, 'inwardIssue': {'key': 'ADR-13'}, 'outwardIssue': {'key': 'ADR-999'}}])
+        self.assertEqual(self.jira.requests[-6:], [('GET', 'issue/ADR-999'), ('POST', 'issueLink'), ('GET', 'issue/ADR-999'),
+                                                ('GET', 'issue/ADR-999'), ('POST', 'issueLink'), ('GET', 'issue/ADR-999')])
+        transition = self.jira.requests.index(('POST', 'issue/ADR-999/transitions'))
         first_link = self.jira.requests.index(('POST', 'issueLink'))
         self.assertLess(transition, first_link)
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
         self.assertNotIn('failed_step', result)
 
     def test_alias_target_posts_canonical_key_and_parent_stays_separate(self):
-        draft = self.draft | {'parent': 'RI-444', 'links': [self.links[0] | {'issue': '12'}]}
+        draft = self.draft | {'parent': 'ADR-444', 'links': [self.links[0] | {'issue': '12'}]}
         code, result = self.invoke('create', draft)
         self.assertEqual(code, 0)
         self.assertEqual(self.jira.actual['parent'], {'id': '444'})
@@ -217,7 +217,7 @@ class LinkCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.statuses(result), ['verified', 'verified'])
         self.assertEqual(len(self.jira.link_posts), 1)
-        self.assertEqual(self.jira.link_posts[0]['inwardIssue']['key'], 'RI-13')
+        self.assertEqual(self.jira.link_posts[0]['inwardIssue']['key'], 'ADR-13')
 
     def test_alias_and_type_name_id_duplicates_rejected_before_create(self):
         for alias in ('12', 'OLD-12', 'OTHER-12'):
@@ -260,10 +260,10 @@ class LinkCliTests(unittest.TestCase):
                 self.assertEqual((code, result['outcome']), (1, 'partial_failure'))
                 self.assertEqual(result['failed_step'], 'link_verification')
                 self.assertEqual(self.statuses(result), ['unverified', 'pending'])
-                self.assertEqual(result['key'], 'RI-999')
-                self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
-                self.assertIn('RI-999 blocks OTHER-12 [unverified]', result['remaining_action'])
-                self.assertIn('is blocked by RI-13 [pending]', result['remaining_action'])
+                self.assertEqual(result['key'], 'ADR-999')
+                self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
+                self.assertIn('ADR-999 blocks OTHER-12 [unverified]', result['remaining_action'])
+                self.assertIn('is blocked by ADR-13 [pending]', result['remaining_action'])
                 self.assertEqual(len(self.jira.link_posts), 1)
                 self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
 
@@ -308,7 +308,7 @@ class LinkCliTests(unittest.TestCase):
             if request.url.path.endswith('/issueLink') and len(self.jira.link_posts) == 1:
                 self.jira.link_write_error = 'timeout'
             return original(request)
-        links = self.links + [{'type': '101', 'direction': 'outward', 'issue': 'RI-13'}]
+        links = self.links + [{'type': '101', 'direction': 'outward', 'issue': 'ADR-13'}]
         with patch.object(self.jira, 'handle', side_effect=fail_second):
             code, result = self.invoke('create', self.draft | {'links': links})
         self.assertEqual(code, 1)
@@ -342,7 +342,7 @@ class LinkCliTests(unittest.TestCase):
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
 
     def test_self_link_rejected_by_created_id_or_key(self):
-        for target in ({'id': '999', 'key': 'OTHER-12'}, {'id': '12', 'key': 'RI-999'}):
+        for target in ({'id': '999', 'key': 'OTHER-12'}, {'id': '12', 'key': 'ADR-999'}):
             with self.subTest(target=target):
                 self.jira.targets['OTHER-12'].update(target)
                 code, result = self.invoke('create')
@@ -353,7 +353,7 @@ class LinkCliTests(unittest.TestCase):
                 self.assertEqual(self.jira.link_posts, [])
 
     def test_later_self_link_prevents_all_link_writes(self):
-        self.jira.targets['RI-13']['id'] = '999'
+        self.jira.targets['ADR-13']['id'] = '999'
         code, result = self.invoke('create')
         self.assertEqual(code, 1)
         self.assertEqual(result['failed_step'], 'link_precheck')
@@ -365,7 +365,7 @@ class LinkCliTests(unittest.TestCase):
         def no_create_id(request):
             response = original(request)
             if request.method == 'POST' and request.url.path == '/rest/api/3/issue':
-                return httpx.Response(201, json={'key': 'RI-999'})
+                return httpx.Response(201, json={'key': 'ADR-999'})
             return response
         with patch.object(self.jira, 'handle', side_effect=no_create_id):
             code, result = self.invoke('create')
@@ -387,7 +387,7 @@ class LinkCliTests(unittest.TestCase):
             creator = Creator(client)
             for links in ('bad', {}, [self.links[0] | {'direction': 'blocks'}], [self.links[0] | {'unexpected': 'SECRET'}]):
                 with self.assertRaises(Failure):
-                    creator.prepare(project='RI', summary='Summary', description=text_adf('Description'), issue_type='Task', status='Done', points='unset', links=links)
+                    creator.prepare(project='ADR', summary='Summary', description=text_adf('Description'), issue_type='Task', status='Done', points='unset', links=links)
         self.assertEqual(self.jira.requests, [])
 
 

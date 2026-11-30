@@ -18,7 +18,7 @@ from test_create_ticket import Jira
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.jira = Jira()
-        self.config = SimpleNamespace(default_project_key_or_id='RI', jira_base_url='https://browser.example',
+        self.config = SimpleNamespace(default_project_key_or_id='ADR', jira_base_url='https://browser.example',
                                       jira_api_base_url='https://jira.example')
         self.directory = TemporaryDirectory(dir=Path(__file__).parent)
         self.addCleanup(self.directory.cleanup)
@@ -94,7 +94,7 @@ class CliTests(unittest.TestCase):
 
                 def drift(request):
                     response = handle(request)
-                    if request.method == 'GET' and request.url.path.endswith('/issue/RI-999'):
+                    if request.method == 'GET' and request.url.path.endswith('/issue/ADR-999'):
                         data = response.json()
                         if missing:
                             data['fields'].pop('assignee')
@@ -128,14 +128,14 @@ class CliTests(unittest.TestCase):
         cases = [[], None, {'payload': {'fields': {}}}, self.draft | {'token': 'secret'},
                  self.draft | {'prepared': {}}, self.draft | {'description_file': 'file'},
                  self.draft | {'type': 3}, self.draft | {'status': None}, self.draft | {'summary': False},
-                 self.draft | {'project': 'RI/secret'}, self.draft | {'parent': 444},
-                 self.draft | {'board': 5940}, self.draft | {'board': 'bad'},
+                 self.draft | {'project': 'ADR/secret'}, self.draft | {'parent': 444},
+                 self.draft | {'board': 6988}, self.draft | {'board': 'bad'},
                  self.draft | {'assignee': []}, self.draft | {'reporter': ''},
                  self.draft | {'description': None}, self.draft | {'description': '  '},
                  self.draft | {'description': {'type': 'doc', 'version': True, 'content': []}},
                  self.draft | {'story_points': True}, self.draft | {'story_points': None},
                  self.draft | {'story_points': '2'}, self.draft | {'story_points': -1},
-                 self.draft | {'story_points': 'unset', 'board': '5940'},
+                 self.draft | {'story_points': 'unset', 'board': '6988'},
                  {key: value for key, value in self.draft.items() if key != 'story_points'}]
         for draft in cases:
             with self.subTest(draft=draft):
@@ -167,7 +167,7 @@ class CliTests(unittest.TestCase):
     def test_discovery_is_read_only_and_rejects_unknown_type(self):
         code, result = self.invoke('types')
         self.assertEqual(code, 0)
-        self.assertEqual(result, {'outcome': 'types', 'project': 'RI', 'types': [{'id': '3', 'name': 'Task'}]})
+        self.assertEqual(result, {'outcome': 'types', 'project': 'ADR', 'types': [{'id': '3', 'name': 'Task'}]})
         code, result = self.invoke('statuses', extra=['--type', 'Task'])
         self.assertEqual(code, 0)
         self.assertEqual(result['statuses'], self.jira.statuses)
@@ -233,10 +233,10 @@ class CliTests(unittest.TestCase):
         self.jira.requests.clear()
         code, result = self.invoke('create')
         self.assertEqual((code, result['outcome']), (1, 'partial_failure'))
-        self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+        self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
-        self.assertEqual(self.jira.requests.count(('PUT', 'agile/issue/RI-999/estimation')), 1)
-        self.assertNotIn(('POST', 'issue/RI-999/transitions'), self.jira.requests)
+        self.assertEqual(self.jira.requests.count(('PUT', 'agile/issue/ADR-999/estimation')), 1)
+        self.assertNotIn(('POST', 'issue/ADR-999/transitions'), self.jira.requests)
 
     def test_help_version_and_no_arguments_are_offline(self):
         args_list = [['--help'], ['--version']] + [[command, '--help'] for command in

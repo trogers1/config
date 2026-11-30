@@ -108,7 +108,7 @@ Launch is immediate unless `--stage-agent` is supplied.
 ----
 # Use an exact, already-verified source commit rather than a moving branch.
 source_commit="$(git rev-parse HEAD)"
-dev tree --no-attach --agent pi --prompt-file ./handoff.md -- RI-455 "$source_commit"
+dev tree --no-attach --agent pi --prompt-file ./handoff.md -- ADR-455 "$source_commit"
 
 # Prepare an inert launch; press Enter in the configured agent pane to start.
 dev open --no-attach --agent claude --stage-agent --prompt 'Inspect the checkout and propose a plan.' .
@@ -185,7 +185,7 @@ Pi uses `/skill:start-ticket` and `/skill:implement-plan`; Claude uses
 
 [source,text]
 ----
-/skill:start-ticket RI-455 based on my current branch, using Pi
+/skill:start-ticket ADR-455 based on my current branch, using Pi
 ----
 
 The skill reads the ticket through the existing `jira-ticket` CLI, records the
@@ -216,21 +216,21 @@ user decision. Neither mode grants Jira mutation authority to the receiving sess
 
 The default is a detached, immediately launched session whose first deliverable
 is a written plan. It follows the destination repository's planning convention
-or uses `plans/RI-455.md`, reports the plan path and questions, then stops. Read-only
+or uses `plans/ADR-455.md`, reports the plan path and questions, then stops. Read-only
 investigation is allowed; application/test/dependency/infrastructure edits and
 expensive checks are not part of this planning phase. Review or request revisions
 in that session. When ready, explicitly invoke implementation there:
 
 [source,text]
 ----
-/skill:implement-plan plans/RI-455.md
+/skill:implement-plan plans/ADR-455.md
 ----
 
 To authorize implementation at kickoff instead, explicitly opt out of planning:
 
 [source,text]
 ----
-/skill:start-ticket RI-455 using Pi; skip the plan and implement
+/skill:start-ticket ADR-455 using Pi; skip the plan and implement
 ----
 
 That mode gathers ticket/handoff context and reads the current repository

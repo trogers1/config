@@ -12,7 +12,7 @@ from jira_ticket.search import FIELDS
 
 
 class SearchTests(unittest.TestCase):
-    def invoke(self, *, pages, extra=(), jql='project = OTHER ORDER BY updated DESC', expected_jql='project = "RI" AND (project = OTHER) ORDER BY updated DESC'):
+    def invoke(self, *, pages, extra=(), jql='project = OTHER ORDER BY updated DESC', expected_jql='project = "ADR" AND (project = OTHER) ORDER BY updated DESC'):
         requests = []
 
         def handle(request):
@@ -24,7 +24,7 @@ class SearchTests(unittest.TestCase):
             page = pages[len(requests) - 1]
             return httpx.Response(200, json=page) if isinstance(page, dict) else httpx.Response(page, json={'errorMessages': ['SECRET']})
 
-        config = SimpleNamespace(jira_base_url='https://browser.example', jira_api_base_url='https://api.example', default_project_key_or_id='RI')
+        config = SimpleNamespace(jira_base_url='https://browser.example', jira_api_base_url='https://api.example', default_project_key_or_id='ADR')
         client = httpx.Client(base_url=config.jira_api_base_url, transport=httpx.MockTransport(handle))
         output = io.StringIO()
         with patch.object(cli, 'configuration', return_value=config), patch.object(cli, 'client_for', return_value=client), redirect_stdout(output):
@@ -52,16 +52,16 @@ class SearchTests(unittest.TestCase):
 
     def test_scope_preserves_boolean_grouping_quoted_text_and_ordering(self):
         for jql, expected in (
-            ('status = Open OR status = Closed', 'project = "RI" AND (status = Open OR status = Closed)'),
-            ('summary ~ "order by" order by updated DESC', 'project = "RI" AND (summary ~ "order by") order by updated DESC'),
-            ("summary ~ 'order by'", "project = \"RI\" AND (summary ~ 'order by')"),
-            ('assignee in membersOf("order by") ORDER BY key', 'project = "RI" AND (assignee in membersOf("order by")) ORDER BY key'),
-            ('ORDER BY updated DESC', 'project = "RI" ORDER BY updated DESC'),
+            ('status = Open OR status = Closed', 'project = "ADR" AND (status = Open OR status = Closed)'),
+            ('summary ~ "order by" order by updated DESC', 'project = "ADR" AND (summary ~ "order by") order by updated DESC'),
+            ("summary ~ 'order by'", "project = \"ADR\" AND (summary ~ 'order by')"),
+            ('assignee in membersOf("order by") ORDER BY key', 'project = "ADR" AND (assignee in membersOf("order by")) ORDER BY key'),
+            ('ORDER BY updated DESC', 'project = "ADR" ORDER BY updated DESC'),
         ):
             with self.subTest(jql=jql):
                 code, result, _ = self.invoke(pages=[{'issues': [], 'isLast': True}], jql=jql, expected_jql=expected)
                 self.assertEqual(code, 0)
-                self.assertEqual(result['project'], 'RI')
+                self.assertEqual(result['project'], 'ADR')
 
     def test_unbalanced_query_cannot_escape_project_scope(self):
         for jql in (
@@ -87,7 +87,7 @@ class SearchTests(unittest.TestCase):
         ):
             with self.subTest(jql=jql):
                 code, _, requests = self.invoke(pages=[{'issues': [], 'isLast': True}], jql=jql,
-                                                expected_jql=f'project = "RI" AND ({jql})')
+                                                expected_jql=f'project = "ADR" AND ({jql})')
                 self.assertEqual(code, 0)
                 self.assertEqual(len(requests), 1)
 

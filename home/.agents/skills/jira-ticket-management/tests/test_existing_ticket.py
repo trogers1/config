@@ -18,8 +18,8 @@ from test_create_ticket import Jira
 class ExistingJira(Jira):
     def __init__(self):
         super().__init__()
-        self.key = 'RI-999'
-        self.actual = {'project': {'id': '42', 'key': 'RI', 'name': 'Research'},
+        self.key = 'ADR-999'
+        self.actual = {'project': {'id': '42', 'key': 'ADR', 'name': 'Research'},
                        'issuetype': {'id': '3', 'name': 'Task', 'hierarchyLevel': 0},
                        'status': {'id': '10', 'name': 'Open'}, 'summary': 'Current complete summary',
                        'description': text_adf('Current\n\nfull description'),
@@ -39,8 +39,8 @@ class ExistingJira(Jira):
         self.required_transition = False
         self.targets = {
             '12': {'id': '12', 'key': 'OTHER-12', 'fields': {'summary': 'Cross-project target', 'project': {'id': '88'}}},
-            '13': {'id': '13', 'key': 'RI-13', 'fields': {'summary': 'Second target', 'project': {'id': '42'}}},
-            '444': {'id': '444', 'key': 'RI-444', 'fields': {'summary': 'Parent', 'project': {'id': '42'}, 'issuetype': {'id': '1', 'hierarchyLevel': 1}}}}
+            '13': {'id': '13', 'key': 'ADR-13', 'fields': {'summary': 'Second target', 'project': {'id': '42'}}},
+            '444': {'id': '444', 'key': 'ADR-444', 'fields': {'summary': 'Parent', 'project': {'id': '42'}, 'issuetype': {'id': '1', 'hierarchyLevel': 1}}}}
         self.link_catalog = {'issueLinkTypes': [{'id': '100', 'name': 'Blocks', 'inward': 'is blocked by', 'outward': 'blocks'}]}
 
     def handle(self, request):
@@ -49,10 +49,10 @@ class ExistingJira(Jira):
             path = 'agile/' + request.url.path.removeprefix('/rest/agile/1.0/')
         method = request.method
         # Record here only the endpoints this service implements; super records others.
-        if path in ('project/42', 'project/RI', 'project/88', 'project/OTHER'):
+        if path in ('project/42', 'project/ADR', 'project/88', 'project/OTHER'):
             self.requests.append((method, path))
             other = path in ('project/88', 'project/OTHER')
-            return httpx.Response(200, json={'id': '88' if other else '42', 'key': 'OTHER' if other else 'RI', 'issueTypes': self.types})
+            return httpx.Response(200, json={'id': '88' if other else '42', 'key': 'OTHER' if other else 'ADR', 'issueTypes': self.types})
         if path == 'project/88/statuses':
             self.requests.append((method, path))
             return httpx.Response(200, json=[{'id': t['id'], 'statuses': self.statuses} for t in self.types])
@@ -60,7 +60,7 @@ class ExistingJira(Jira):
             self.requests.append((method, path))
             assert method == 'GET' and not request.url.params  # Actual API: no pages!
             return httpx.Response(200, json={'fields': self.edit if self.edit_shape is None else self.edit_shape})
-        if path in ('issue/999', 'issue/RI-999', 'issue/OLD-999', 'issue/OTHER-999'):
+        if path in ('issue/999', 'issue/ADR-999', 'issue/OLD-999', 'issue/OTHER-999'):
             self.requests.append((method, path))
             if method == 'PUT':
                 assert path == 'issue/999'
@@ -71,7 +71,7 @@ class ExistingJira(Jira):
                 for name, value in body['fields'].items():
                     self.actual[name] = copy.deepcopy(value)
                     if name == 'project':
-                        self.actual[name] |= {'key': 'OTHER' if value['id'] == '88' else 'RI'}
+                        self.actual[name] |= {'key': 'OTHER' if value['id'] == '88' else 'ADR'}
                         self.key = self.actual[name]['key'] + '-999'
                 if self.failure == 'put_timeout':
                     raise httpx.ReadTimeout('SECRET request', request=request)
@@ -101,7 +101,7 @@ class ExistingJira(Jira):
             return httpx.Response(204)
         if path == 'agile/issue/999/estimation':
             self.requests.append((method, path))
-            assert request.url.params['boardId'] == '5940'
+            assert request.url.params['boardId'] == '6988'
             if method == 'PUT':
                 assert isinstance(json.loads(request.content)['value'], str)
                 if self.failure == 'estimate_http':
@@ -160,9 +160,9 @@ class ExistingCliTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'partial draft.json'
         self.links = [{'type': 'Blocks', 'direction': 'outward', 'issue': 'OTHER-12'},
-                      {'type': '100', 'direction': 'inward', 'issue': 'RI-13'}]
+                      {'type': '100', 'direction': 'inward', 'issue': 'ADR-13'}]
 
-    def invoke(self, draft=None, *, command='update', issue='RI-999', dry=False, raw=None):
+    def invoke(self, draft=None, *, command='update', issue='ADR-999', dry=False, raw=None):
         args = [command, issue]
         if command == 'update':
             self.path.write_text(raw if raw is not None else json.dumps(draft), encoding='utf-8')
@@ -182,14 +182,14 @@ class ExistingCliTests(unittest.TestCase):
         self.assertTrue(all(m == 'GET' for m, _ in self.jira.requests))
 
     def test_get_key_id_and_alias_returns_canonical_complete_context(self):
-        self.jira.actual['parent'] = {'id': '444', 'key': 'RI-444'}
+        self.jira.actual['parent'] = {'id': '444', 'key': 'ADR-444'}
         self.jira.actual['issuelinks'] = [{'type': self.jira.link_catalog['issueLinkTypes'][0], 'outwardIssue': self.jira.targets['12']}]
-        for reference in ('RI-999', '999', 'OLD-999'):
+        for reference in ('ADR-999', '999', 'OLD-999'):
             code, result = self.invoke(command='get', issue=reference)
             self.assertEqual((code, result['outcome']), (0, 'issue'))
             self.assertEqual(result['id'], '999')
-            self.assertEqual(result['key'], 'RI-999')
-            self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+            self.assertEqual(result['key'], 'ADR-999')
+            self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
             details = result['details']
             self.assertEqual(set(details), {'summary', 'description', 'project', 'type', 'status', 'assignee', 'reporter', 'parent', 'story_points', 'links'})
             self.assertEqual(details['description'], self.jira.actual['description'])
@@ -216,7 +216,7 @@ class ExistingCliTests(unittest.TestCase):
 
     def test_invalid_reference_rejected_before_config(self):
         for command in ('get', 'update'):
-            for ref in ('https://SECRET', '../file', 'new', 'RI-1?SECRET', 'RI-1/SECRET', '-1'):
+            for ref in ('https://SECRET', '../file', 'new', 'ADR-1?SECRET', 'ADR-1/SECRET', '-1'):
                 self.path.write_text('{"summary":"Approved"}', encoding='utf-8')
                 args = [command, ref] + (['--draft', str(self.path)] if command == 'update' else [])
                 output = io.StringIO()
@@ -229,16 +229,16 @@ class ExistingCliTests(unittest.TestCase):
         drafts = [None, [], {}, {'SECRET': 'SECRET'}, {'payload': {}}, {'summary': None}, {'summary': ''},
                   {'summary': 'x' * 256}, {'description': None}, {'description': []}, {'description': '  '},
                   {'description': {'type': 'doc', 'version': 1, 'content': []}},
-                  {'type': 3}, {'status': None}, {'project': 'RI/SECRET'}, {'parent': 'placeholder'},
-                  {'assignee': False}, {'reporter': ''}, {'board': 5940}, {'board': '5940'},
-                  {'story_points': 'unset', 'board': '5940'}, {'story_points': True}, {'story_points': None},
-                  {'story_points': '2'}, {'story_points': -1}, {'links': None}, {'links': [{'issue': 'RI-1'}]},
+                  {'type': 3}, {'status': None}, {'project': 'ADR/SECRET'}, {'parent': 'placeholder'},
+                  {'assignee': False}, {'reporter': ''}, {'board': 6988}, {'board': '6988'},
+                  {'story_points': 'unset', 'board': '6988'}, {'story_points': True}, {'story_points': None},
+                  {'story_points': '2'}, {'story_points': -1}, {'links': None}, {'links': [{'issue': 'ADR-1'}]},
                   {'links': [self.links[0] | {'issue': 'new'}]}, {'links': [self.links[0] | {'direction': 'blocks'}]}]
         for draft in drafts:
             self.path.write_text(json.dumps(draft), encoding='utf-8')
             output = io.StringIO()
             with patch.object(cli, 'configuration') as config, redirect_stdout(output):
-                self.assertEqual(cli.main(['update', 'RI-999', '--draft', str(self.path)]), 1)
+                self.assertEqual(cli.main(['update', 'ADR-999', '--draft', str(self.path)]), 1)
             config.assert_not_called()
             self.assertNotIn('SECRET', output.getvalue())
         for raw in ('{', '{"summary":"first","summary":"second"}', '{"story_points":NaN}', '{"story_points":1e999}'):
@@ -357,7 +357,7 @@ class ExistingCliTests(unittest.TestCase):
             elif failure == 'schema':
                 self.jira.edit['customfield_10004']['schema']['type'] = 'string'
             else:
-                draft['board'] = '5940'
+                draft['board'] = '6988'
             code, result = self.invoke(draft, dry=True)
             self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
             self.assert_read_only()
@@ -366,7 +366,7 @@ class ExistingCliTests(unittest.TestCase):
         del self.jira.edit['customfield_10004']
         code, plan = self.invoke({'story_points': 2.5, 'status': 'Done'}, dry=True)
         self.assertEqual((code, plan['outcome']), (0, 'dry_run'))
-        self.assertEqual(plan['estimate']['board_id'], '5940')
+        self.assertEqual(plan['estimate']['board_id'], '6988')
         self.assertEqual(plan['payload'], {'fields': {}})
         self.assertEqual(plan['transition']['id'], '7')
         self.assertIn(('GET', 'agile/issue/999/estimation'), self.jira.requests)
@@ -422,7 +422,7 @@ class ExistingCliTests(unittest.TestCase):
             self.assert_read_only()
 
     def test_parent_supported_and_rejects_wrong_project_hierarchy_self_or_screen(self):
-        code, result = self.invoke({'parent': 'RI-444'})
+        code, result = self.invoke({'parent': 'ADR-444'})
         self.assertEqual((code, result['outcome']), (0, 'updated'))
         self.assertEqual(self.jira.puts[0], {'fields': {'parent': {'id': '444'}}})
         for failure in ('project', 'hierarchy', 'self', 'screen'):
@@ -450,7 +450,7 @@ class ExistingCliTests(unittest.TestCase):
         self.assertEqual(result['link'], 'https://browser.example/browse/OTHER-999')
         self.assertEqual(self.jira.puts[0]['fields'], {'project': {'id': '88'}, 'issuetype': {'id': '4'}, 'parent': {'id': '444'}})
         self.assertIn(('POST', 'issue/999/transitions'), self.jira.requests)
-        self.assertTrue(all('RI-999' not in p and 'OTHER-999' not in p for _, p in self.jira.requests[1:]))
+        self.assertTrue(all('ADR-999' not in p and 'OTHER-999' not in p for _, p in self.jira.requests[1:]))
         self.assertEqual(self.jira.link_posts[0]['inwardIssue'], {'id': '999'})
         self.assertEqual(result['links'][0]['relationship'], 'OTHER-999 blocks OTHER-12')
 
@@ -469,7 +469,7 @@ class ExistingCliTests(unittest.TestCase):
     def test_current_parent_consistency_for_project_or_type_changes_and_omitted_status(self):
         for draft in ({'project': 'OTHER'}, {'type': 'Sub-task'}):
             self.jira = ExistingJira()
-            self.jira.actual['parent'] = {'id': '444', 'key': 'RI-444'}
+            self.jira.actual['parent'] = {'id': '444', 'key': 'ADR-444'}
             self.jira.types.append({'id': '4', 'name': 'Sub-task', 'subtask': True})
             code, result = self.invoke(draft)
             self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
@@ -555,8 +555,8 @@ class ExistingCliTests(unittest.TestCase):
                 code, result = self.invoke(draft)
                 self.assertEqual((code, result['outcome']), (1, 'partial_failure'))
                 self.assertEqual(result['id'], '999')
-                self.assertEqual(result['key'], 'RI-999')
-                self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+                self.assertEqual(result['key'], 'ADR-999')
+                self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
                 self.assertEqual(result['failed_step'], failed_step)
                 self.assertEqual(result['uncertain_operation'], failed_step)
                 self.assertIn(failed_step, result['remaining_action'])
@@ -652,7 +652,7 @@ class ExistingCliTests(unittest.TestCase):
             self.assertEqual(result['failed_step'], 'link_verification')
             self.assertEqual([v['status'] for v in result['links']], ['unverified', 'pending'])
             self.assertEqual(len(self.jira.link_posts), 1)
-            self.assertIn('RI-999 blocks OTHER-12 [unverified]', result['remaining_action'])
+            self.assertIn('ADR-999 blocks OTHER-12 [unverified]', result['remaining_action'])
 
     def test_second_link_failure_preserves_first_verified_and_third_pending(self):
         original = self.jira.handle
@@ -666,7 +666,7 @@ class ExistingCliTests(unittest.TestCase):
         self.assertEqual((code, result['outcome']), (1, 'partial_failure'))
         self.assertEqual([v['status'] for v in result['links']], ['verified', 'unverified', 'pending'])
         self.assertEqual(len(self.jira.link_posts), 2)
-        self.assertIn('RI-999 is blocked by RI-13 [unverified]', result['remaining_action'])
+        self.assertIn('ADR-999 is blocked by ADR-13 [unverified]', result['remaining_action'])
 
     def test_missing_existing_links_prevents_all_mutations_during_preflight(self):
         self.jira.actual['issuelinks'] = None
@@ -677,7 +677,7 @@ class ExistingCliTests(unittest.TestCase):
     def test_agile_verified_board_override_and_equal_estimate_are_noop(self):
         del self.jira.edit['customfield_10004']
         self.jira.boards.append({'id': 5941, 'name': 'Second board'})
-        code, result = self.invoke({'story_points': 1, 'board': '5940'})
+        code, result = self.invoke({'story_points': 1, 'board': '6988'})
         self.assertEqual((code, result['outcome']), (0, 'unchanged'))
         self.assert_read_only()
         code, result = self.invoke({'story_points': 2, 'board': '9999'})

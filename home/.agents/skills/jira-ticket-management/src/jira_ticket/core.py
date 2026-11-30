@@ -224,8 +224,30 @@ def metadata_id(*, value: object) -> str:
     return str(value)
 
 
+def named_choices(*, value, label):
+    if not isinstance(value, list):
+        raise Failure(f'Malformed {label} metadata; expected a list.')
+    for item in value:
+        if (not isinstance(item, dict) or not isinstance(item.get('name'), str) or
+                not item['name'].strip()):
+            raise Failure(f'Malformed {label} metadata; expected named objects.')
+        metadata_id(value=item.get('id'))
+    return value
+
+
+def unique_choice(*, items, selector, label):
+    choices = named_choices(value=items, label=label)
+    if not isinstance(selector, str) or not selector.strip():
+        raise Failure(f'{label} selector must be a nonempty string.')
+    matches = [item for item in choices if str(item['id']) == selector or item['name'].casefold() == selector.casefold()]
+    if len(matches) != 1:
+        raise Failure(f'{label} must resolve to exactly one verified value.')
+    return matches[0]
+
+
 class Creator:
-    def __init__(self, client, browser_url=None):
+    def __init__(self, client, browser_url=None, *, approved_routing_policy=False):
+        self.approved_routing_policy = approved_routing_policy
         self.client = client
         url = httpx.URL(browser_url or str(client.base_url))
         if url.scheme != 'https' or url.username or url.password or url.query or url.fragment:
@@ -281,10 +303,7 @@ class Creator:
 
     @staticmethod
     def unique(items, selector, label):
-        matches = [item for item in items if str(item.get('id')) == selector or item.get('name', '').casefold() == selector.casefold()]
-        if len(matches) != 1:
-            raise Failure(f'{label} must resolve to exactly one verified value.')
-        return matches[0]
+        return unique_choice(items=items, selector=selector, label=label)
 
     def identity(self, *, value: str | None, myself: dict[str, object]) -> str:
         if value is None:
@@ -532,6 +551,26 @@ class Creator:
             prepared['post_create_links'] = self.prepare_links(links)
         return prepared
 
+    def choose_transition(self, *, transitions, target):
+        if (not isinstance(transitions, list) or any(not isinstance(t, dict) or
+                not isinstance(t.get('to'), dict) for t in transitions)):
+            raise Failure('Malformed transition metadata.')
+        matches = [t for t in transitions if str(t['to'].get('id')) == target]
+        if self.approved_routing_policy:
+            matches = [t for t in matches if isinstance(t.get('fields', {}), dict) and
+                       all(isinstance(f, dict) and not (f.get('required') and not f.get('hasDefaultValue'))
+                           for f in t.get('fields', {}).values())]
+            if matches:
+                if any(not str(t.get('id', '')).isascii() or not str(t.get('id', '')).isdigit() for t in matches):
+                    raise Failure('Invalid verified transition ID.')
+                return min(matches, key=lambda t: int(t['id']))
+            raise Failure('Cannot establish route: only current-status transitions are available; no supported read-only workflow graph. No destination was skipped or extra fields guessed.')
+        if len(matches) != 1:
+            raise Failure('No unique direct transition to requested status; no intermediate transitions attempted.')
+        if any(f.get('required') and not f.get('hasDefaultValue') for f in matches[0].get('fields', {}).values()):
+            raise Failure('Direct transition requires additional fields; no values were guessed.')
+        return matches[0]
+
     def create(self, *, prepared):
         # Once POST begins, any exception is partial/unknown success. Never retry.
         result = {'outcome': 'unknown', 'message': 'Creation outcome unknown; no key is available, so no browser link can be supplied. Reconcile with Jira before any further mutation.'}
@@ -568,13 +607,9 @@ class Creator:
             if str(actual['status']['id']) != target:
                 result['failed_step'] = 'transition_discovery'
                 transitions = self.request('GET', 'issue/' + key + '/transitions', params={'expand': 'transitions.fields'})['transitions']
-                matches = [t for t in transitions if str(t.get('to', {}).get('id')) == target]
-                if len(matches) != 1:
-                    raise Failure('No unique direct transition to requested status; no intermediate transitions attempted.')
-                if any(f.get('required') and not f.get('hasDefaultValue') for f in matches[0].get('fields', {}).values()):
-                    raise Failure('Direct transition requires additional fields; no values were guessed.')
+                selected_transition = self.choose_transition(transitions=transitions, target=target)
                 result['failed_step'] = 'status_transition'
-                self.request('POST', 'issue/' + key + '/transitions', json={'transition': {'id': str(matches[0]['id'])}})
+                self.request('POST', 'issue/' + key + '/transitions', json={'transition': {'id': str(selected_transition['id'])}})
                 result['failed_step'] = 'final_verification'
                 actual = readback()
             for name, expected in fields.items():

@@ -108,7 +108,7 @@ class SprintCliTests(unittest.TestCase):
         self.request = validate_request(value={'action': 'add', 'id': self.jira.sprints[0]['id']})
 
     def discover(self, *, board=None):
-        args = ['sprints', 'RI-999'] + (['--board', board] if board is not None else [])
+        args = ['sprints', 'ADR-999'] + (['--board', board] if board is not None else [])
         client = httpx.Client(base_url='https://jira.example/', transport=httpx.MockTransport(self.jira.handle))
         output = io.StringIO()
         with patch.object(cli, 'configuration', return_value=self.config), patch.object(cli, 'client_for', return_value=client), redirect_stdout(output):
@@ -233,7 +233,7 @@ class SprintCliTests(unittest.TestCase):
             self.assertEqual([link['status'] for link in result['links']], ['pending', 'pending'])
             self.assertIn(self.request['id'], result['remaining_action'])
             self.assertEqual(result['id'], '999')
-            self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+            self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
 
     def test_combined_estimate_status_sprint_links_and_shared_board_context(self):
         for agile in (False, True):
@@ -295,7 +295,7 @@ class SprintCliTests(unittest.TestCase):
         self.assertEqual((code, result['outcome']), (1, 'preflight_failed'))
         self.assertIn('actual project/type move', result['message'])
         self.assert_read_only()
-        code, result = self.invoke({'project': 'RI', 'type': 'Task', 'sprint': self.request}, dry=True)
+        code, result = self.invoke({'project': 'ADR', 'type': 'Task', 'sprint': self.request}, dry=True)
         self.assertEqual(code, 0, result)
         self.assert_read_only()
 

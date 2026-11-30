@@ -37,10 +37,10 @@ def example_draft():
             'story_points': 'unset', 'assignee': None, 'links': []}
 
 
-def load_draft(*, path, update=False):
+def load_draft(*, path=None, update=False, value=None):
     """Validate the entire saved draft before reading configuration or Jira."""
     try:
-        draft = strict_json(text=path.read_text(encoding='utf-8'))
+        draft = strict_json(text=path.read_text(encoding='utf-8')) if value is None else value
     except DuplicateKeys as exc:
         raise DraftFailure('duplicate_keys', str(exc)) from None
     except NonFiniteNumber:
@@ -119,7 +119,8 @@ def load_draft(*, path, update=False):
 
 def parser_for_cli():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='Start: jira-ticket doctor (local only)\n'
+        epilog='Agent flow: get-info [KEY]; prepare --draft FILE --save-plan PLAN [--issue KEY]; approve; execute --plan PLAN\n'
+               'Start: jira-ticket doctor (local only)\n'
                'Discover: jira-ticket types; jira-ticket statuses --type VERIFIED_TYPE; jira-ticket link-types\n'
                'Read existing: jira-ticket get KEY_OR_NUMERIC_ID [--comments]\n'
                'Comment: jira-ticket comment KEY --text-file comment.txt --dry-run; then approve and omit --dry-run\n'
@@ -131,13 +132,29 @@ def parser_for_cli():
                'Config: effective jiratui config (JIRA_TUI_CONFIG_FILE or XDG/HOME); never pass credentials.')
     parser.add_argument('--version', action='version', version=f'jira-ticket {__version__}')
     commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('get-info', 'prepare', 'execute'):
+        descriptions = {
+            'get-info': 'Read live types, statuses, board configuration, sprints and project defaults; optional issue adds current transitions/editability. No Jira writes.',
+            'prepare': 'Validate semantic draft and save a private no-clobber plan. Optional --issue selects partial update. No Jira writes; review content, exact sprint and routing policy before approval.',
+            'execute': 'Execute the unchanged human-approved plan once. Revalidates live bindings; durable execution claim prevents replay. Partial/unknown results require read-only reconciliation, never retry.',
+        }
+        sub = commands.add_parser(name, help=descriptions[name], description=descriptions[name])
+        sub.add_argument('--config', type=Path)
+        if name == 'get-info':
+            sub.add_argument('issue', nargs='?')
+        elif name == 'prepare':
+            sub.add_argument('--issue')
+            sub.add_argument('--draft', type=Path, required=True)
+            sub.add_argument('--save-plan', type=Path, required=True)
+        else:
+            sub.add_argument('--plan', type=Path, required=True)
     commands.add_parser('draft-example', help='Print a safe JSON draft example offline; no configuration or requests',
                         description='Print a JSON example, not an approved ticket. Create requires summary, description (literal string or ADF), type, status, story_points (JSON number or unset). With --update: partial draft, create keys plus sprint {action: add|remove, id: VERIFIED_ACTIVE_SPRINT_ID}, at least one key; discover with sprints TARGET [--board ID]. Sprint approval binds that exact active ID; additional active/future displacement is rejected, closed history preserved. Board may be sprint context without points. Otherwise: omitted fields unchanged, no identity defaults; assignee null/blank explicitly unassigns; unset points and [] links are no-ops. Assignee: omitted on create means UNASSIGNED; null/blank unassigns; email resolves exactly one active user (or use id:ACCOUNT_ID/exact display name). Optional string selectors: project, reporter, parent, board (only with numeric Agile estimate). Optional links array (or []): each object has exactly type (verified link type ID/unique name), direction (inward/outward from target ticket perspective), issue (existing Jira key/ID). Discover labels with jira-ticket link-types and approve natural-language relationships; no synthetic/batch targets. Never include credentials.',
                         epilog='Example: jira-ticket draft-example > draft.json; replace example values and obtain approval.')
     commands.choices['draft-example'].add_argument('--update', action='store_true', help='Partial update example: omitted fields unchanged; assignee null/blank unassigns; no create defaults')
     search_command = commands.add_parser('search', help='Read-only raw JQL search with explicit token pagination',
         description='Run supplied JQL restricted to the configured default project, with no override or opt-out. Returns compact issues and a continuation token; no writes.',
-        epilog="Example: jira-ticket search --jql 'project = RI ORDER BY updated DESC' --limit 50. Continue with the same JQL and --next-page-token TOKEN. Use get KEY for full details.")
+        epilog="Example: jira-ticket search --jql 'ORDER BY updated DESC' --limit 50. Continue with the same JQL and --next-page-token TOKEN. Use get KEY for full details.")
     search_command.add_argument('--jql', required=True, help='Nonempty Jira Query Language query; quote it for your shell')
     search_command.add_argument('--limit', type=int, default=50, help='Maximum issues per page, 1–100 (default: 50)')
     search_command.add_argument('--next-page-token', help='Opaque continuation token from the preceding page of the same query')
@@ -151,7 +168,7 @@ def parser_for_cli():
     for name in ('get', 'update'):
         sub = commands.add_parser(name, help='Read existing ticket details' if name == 'get' else 'Partially update an existing ticket; explicit mutation unless --dry-run',
                                   description='Read-only existing ticket JSON' if name == 'get' else 'Omitted fields unchanged. Assignee null/blank unassigns; email selects exactly one active user (also id:ACCOUNT_ID/exact name). No other generic clearing or create defaults. Update-only sprint: {"action":"add"|"remove", "id":"VERIFIED_ACTIVE_SPRINT_ID"}; discover with sprints TARGET [--board ID]. Optional board context can be shared with estimates. Exact sprint must remain active; extra active/future membership removal is rejected. Preview and approve before writes.',
-                                  epilog=f'Example: jira-ticket {name} RI-123' + (' --draft changes.json --dry-run. Format: jira-ticket draft-example --update' if name == 'update' else ' (or numeric ID). No approval needed for GET.'))
+                                  epilog=f'Example: jira-ticket {name} PROJECT-123' + (' --draft changes.json --dry-run. Format: jira-ticket draft-example --update' if name == 'update' else ' (or numeric ID). No approval needed for GET.'))
         sub.add_argument('issue', help='Existing Jira key or numeric ID')
         sub.add_argument('--config', type=Path, help='Select jiratui config; never pass credentials')
         if name == 'get':
@@ -161,7 +178,7 @@ def parser_for_cli():
             sub.add_argument('--dry-run', action='store_true', help='Read-only full update plan; no mutations')
     comment_command = commands.add_parser('comment', help='Add a comment to an existing ticket as the authenticated user; explicit mutation unless --dry-run',
         description='Post one comment, authored by the authenticated jiratui account, from a saved approved body file. Literal text keeps each line as a paragraph with markup visible; --adf-file accepts the documented ADF subset. Never retried; verified by readback.',
-        epilog='Example: jira-ticket comment RI-123 --text-file comment.txt --dry-run; approve the exact body, then rerun without --dry-run. Read comments with get KEY --comments.')
+        epilog='Example: jira-ticket comment PROJECT-123 --text-file comment.txt --dry-run; approve the exact body, then rerun without --dry-run. Read comments with get KEY --comments.')
     comment_command.add_argument('issue', help='Existing Jira key or numeric ID')
     body_source = comment_command.add_mutually_exclusive_group(required=True)
     body_source.add_argument('--text-file', type=Path, help='Approved UTF-8 literal comment text')
@@ -204,6 +221,9 @@ def project_for(config, override=None):
 
 
 def run(*, args):
+    if args.command in ('get-info', 'prepare', 'execute'):
+        from .workflow import run_workflow
+        return run_workflow(args=args)
     if args.command == 'draft-example':
         return {'summary': 'Example only: approved replacement summary'} if args.update else example_draft()
     if args.command == 'search':
@@ -314,4 +334,4 @@ def main(argv=None):
         result = {'outcome': 'doctor_failed' if args.command == 'doctor' else 'preflight_failed',
                   'message': 'Configuration, input or read-only request failed. Run jira-ticket doctor and check effective jiratui configuration locally; never expose credentials or raw server errors.'}
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if args.command == 'draft-example' or result['outcome'] in ('doctor_ok', 'types', 'statuses', 'link_types', 'sprints', 'search', 'dry_run', 'created', 'issue', 'updated', 'unchanged', 'commented') else 1
+    return 0 if args.command == 'draft-example' or result['outcome'] in ('doctor_ok', 'types', 'statuses', 'link_types', 'sprints', 'search', 'dry_run', 'created', 'issue', 'updated', 'unchanged', 'commented', 'info', 'prepared') else 1

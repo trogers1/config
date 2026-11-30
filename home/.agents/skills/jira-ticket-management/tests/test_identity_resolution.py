@@ -51,7 +51,7 @@ class IdentityResolutionTests(unittest.TestCase):
         if not update:
             draft |= {'summary': 'Approved', 'description': 'Approved description',
                       'type': jira.types[0]['id'], 'status': jira.statuses[0]['id'], 'story_points': 'unset'}
-        config = SimpleNamespace(default_project_key_or_id='RI', jira_base_url='https://browser.example',
+        config = SimpleNamespace(default_project_key_or_id='ADR', jira_base_url='https://browser.example',
                                  jira_api_base_url='https://jira.example')
         with TemporaryDirectory(dir=Path(__file__).parent) as directory:
             path = Path(directory) / 'draft.json'

@@ -34,7 +34,7 @@ class Jira:
         self.actual = None
         self.parent_project = '42'
         self.parent_level = 1
-        self.boards = [{'id': 5940, 'name': 'RI board', 'type': 'scrum'}]
+        self.boards = [{'id': 6988, 'name': 'ADR board', 'type': 'scrum'}]
         self.board_field = 'customfield_10004'
         self.board_name = 'Story Points Estimates'
         self.estimate_error = None
@@ -47,13 +47,13 @@ class Jira:
         self.requests.append((request.method, path))
         data = None
         if path == 'agile/board':
-            assert request.url.params['projectKeyOrId'] == 'RI'
+            assert request.url.params['projectKeyOrId'] == 'ADR'
             start = int(request.url.params['startAt'])
             page = self.boards[start:start + 1]
             data = {'values': page, 'isLast': start + len(page) >= len(self.boards)}
         elif path.startswith('agile/board/') and path.endswith('/configuration'):
             data = {'estimation': {'type': 'field', 'field': {'fieldId': self.board_field, 'displayName': self.board_name}}}
-        elif path == 'agile/issue/RI-999/estimation':
+        elif path == 'agile/issue/ADR-999/estimation':
             assert request.url.params['boardId'] in [str(b['id']) for b in self.boards]
             if request.method == 'PUT':
                 if self.estimate_error == 'put':
@@ -70,8 +70,8 @@ class Jira:
             if value is not None and self.estimate_error == 'readback':
                 value += 1
             data = {'fieldId': 'wrong' if self.estimate_error == 'field' else self.board_field, 'value': value}
-        elif path == 'project/RI':
-            data = {'id': '42', 'key': 'RI'}
+        elif path == 'project/ADR':
+            data = {'id': '42', 'key': 'ADR'}
         elif path == 'issue/createmeta/42/issuetypes':
             data = {'issueTypes': self.types, 'total': len(self.types)}
         elif path == 'project/42/statuses':
@@ -93,17 +93,17 @@ class Jira:
             data = {'accountId': request.url.params['accountId'], 'active': True}
         elif path == 'issuetype/3':
             data = {'hierarchyLevel': 0}
-        elif path == 'issue/RI-444':
+        elif path == 'issue/ADR-444':
             data = {'id': '444', 'fields': {'project': {'id': self.parent_project}, 'issuetype': {'hierarchyLevel': self.parent_level}}}
         elif path == 'issue' and request.method == 'POST':
             if self.create_timeout:
                 raise httpx.ReadTimeout('secret token should never be printed', request=request)
             self.actual = json.loads(request.content)['fields']
             self.actual['status'] = {'id': '10'}
-            data = {'key': 'RI-999', 'id': '999'}
-        elif path == 'issue/RI-999':
+            data = {'key': 'ADR-999', 'id': '999'}
+        elif path == 'issue/ADR-999':
             data = {'fields': self.actual}
-        elif path == 'issue/RI-999/transitions':
+        elif path == 'issue/ADR-999/transitions':
             if request.method == 'GET':
                 data = {'transitions': self.transitions}
             elif self.transition_error:
@@ -122,7 +122,7 @@ class WorkflowTests(unittest.TestCase):
         self.client = httpx.Client(base_url='https://jira.example/', transport=httpx.MockTransport(self.jira.handle))
         self.addCleanup(self.client.close)
         self.creator = Creator(self.client, 'https://browser.example')
-        self.inputs = dict(project='RI', summary='Approved title', description=text_adf('# Heading\n\n- literal **text**\n'),
+        self.inputs = dict(project='ADR', summary='Approved title', description=text_adf('# Heading\n\n- literal **text**\n'),
                            issue_type='Task', status='Done', points='3.5')
 
     def prepare(self, **changes):
@@ -156,7 +156,7 @@ class WorkflowTests(unittest.TestCase):
         self.jira.estimate['operations'] = []
         prepared = self.prepare()
         self.assertNotIn('customfield_10004', prepared['payload']['fields'])
-        self.assertEqual(prepared['post_create_estimate']['board_id'], '5940')
+        self.assertEqual(prepared['post_create_estimate']['board_id'], '6988')
         self.assert_no_writes()
 
     def test_missing_ssl_uses_verified_public_defaults(self):
@@ -172,18 +172,18 @@ class WorkflowTests(unittest.TestCase):
         self.assert_no_writes()
 
     def test_success_transitions_and_verifies_without_duplicate(self):
-        result = self.creator.create(prepared=self.prepare(parent='RI-444'))
-        self.assertEqual(result, {'outcome': 'created', 'key': 'RI-999', 'link': 'https://browser.example/browse/RI-999'})
+        result = self.creator.create(prepared=self.prepare(parent='ADR-444'))
+        self.assertEqual(result, {'outcome': 'created', 'key': 'ADR-999', 'link': 'https://browser.example/browse/ADR-999'})
         self.assertEqual(self.jira.actual['parent'], {'id': '444'})
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
-        self.assertEqual(self.jira.requests.count(('POST', 'issue/RI-999/transitions')), 1)
-        self.assertEqual(self.jira.requests.count(('GET', 'issue/RI-999')), 2)
+        self.assertEqual(self.jira.requests.count(('POST', 'issue/ADR-999/transitions')), 1)
+        self.assertEqual(self.jira.requests.count(('GET', 'issue/ADR-999')), 2)
         self.assertFalse(any(path.startswith('agile/') for _, path in self.jira.requests))
 
     def test_already_in_status_needs_no_transition(self):
         result = self.creator.create(prepared=self.prepare(status='Open'))
         self.assertEqual(result['outcome'], 'created')
-        self.assertNotIn(('POST', 'issue/RI-999/transitions'), self.jira.requests)
+        self.assertNotIn(('POST', 'issue/ADR-999/transitions'), self.jira.requests)
 
     def test_preflight_unknown_and_ambiguous_values(self):
         for changes in ({'issue_type': 'Invented'}, {'status': 'Imaginary'}, {'points': 'NaN'},
@@ -203,7 +203,7 @@ class WorkflowTests(unittest.TestCase):
         self.jira.estimate = None
         prepared = self.prepare(points='2')
         self.assertNotIn('customfield_10004', prepared['payload']['fields'])
-        self.assertEqual(prepared['post_create_estimate'], {'board_id': '5940', 'field_id': 'customfield_10004', 'value': '2', 'expected_value': 2.0})
+        self.assertEqual(prepared['post_create_estimate'], {'board_id': '6988', 'field_id': 'customfield_10004', 'value': '2', 'expected_value': 2.0})
         self.assert_no_writes()
         prepared = self.prepare(points='unset')
         self.assertNotIn('customfield_10004', prepared['payload']['fields'])
@@ -216,10 +216,10 @@ class WorkflowTests(unittest.TestCase):
         result = self.creator.create(prepared=prepared)
         self.assertEqual(result['outcome'], 'created')
         self.assertEqual(self.jira.requests, [
-            ('POST', 'issue'), ('GET', 'agile/issue/RI-999/estimation'),
-            ('PUT', 'agile/issue/RI-999/estimation'), ('GET', 'agile/issue/RI-999/estimation'),
-            ('GET', 'issue/RI-999'), ('GET', 'issue/RI-999/transitions'),
-            ('POST', 'issue/RI-999/transitions'), ('GET', 'issue/RI-999')])
+            ('POST', 'issue'), ('GET', 'agile/issue/ADR-999/estimation'),
+            ('PUT', 'agile/issue/ADR-999/estimation'), ('GET', 'agile/issue/ADR-999/estimation'),
+            ('GET', 'issue/ADR-999'), ('GET', 'issue/ADR-999/transitions'),
+            ('POST', 'issue/ADR-999/transitions'), ('GET', 'issue/ADR-999')])
         self.assertEqual(self.jira.actual['customfield_10004'], 2.0)
         self.assertNotIn('customfield_10004', prepared['payload']['fields'])
 
@@ -260,14 +260,14 @@ class WorkflowTests(unittest.TestCase):
                 self.jira.estimate_error = error
                 result = self.creator.create(prepared=prepared)
                 self.assertEqual(result['outcome'], 'partial_failure')
-                self.assertEqual(result['key'], 'RI-999')
-                self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+                self.assertEqual(result['key'], 'ADR-999')
+                self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
                 self.assertIn(result['failed_step'], ('estimate_precheck', 'estimate_update', 'estimate_verification'))
                 self.assertIn('Story Points Estimates=3.5', result['remaining_action'])
                 self.assertIn('Manually repair', result['remaining_action'])
                 self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
-                self.assertLessEqual(self.jira.requests.count(('PUT', 'agile/issue/RI-999/estimation')), 1)
-                self.assertNotIn(('POST', 'issue/RI-999/transitions'), self.jira.requests)
+                self.assertLessEqual(self.jira.requests.count(('PUT', 'agile/issue/ADR-999/estimation')), 1)
+                self.assertNotIn(('POST', 'issue/ADR-999/transitions'), self.jira.requests)
                 self.assertNotIn('secret token', json.dumps(result))
                 self.assertNotIn('private server', json.dumps(result))
 
@@ -277,17 +277,17 @@ class WorkflowTests(unittest.TestCase):
         original = self.creator.request
         def request(method, path, **kwargs):
             result = original(method, path, **kwargs)
-            if path == 'issue/RI-999':
+            if path == 'issue/ADR-999':
                 result['fields']['customfield_10004'] = 99
             return result
         with patch.object(self.creator, 'request', side_effect=request):
             result = self.creator.create(prepared=prepared)
         self.assertEqual(result['outcome'], 'partial_failure')
-        self.assertEqual(result['key'], 'RI-999')
-        self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+        self.assertEqual(result['key'], 'ADR-999')
+        self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
         self.assertIn('customfield_10004', result['message'])
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
-        self.assertEqual(self.jira.requests.count(('PUT', 'agile/issue/RI-999/estimation')), 1)
+        self.assertEqual(self.jira.requests.count(('PUT', 'agile/issue/ADR-999/estimation')), 1)
 
     def test_ambiguous_or_wrong_field_or_schema_fail(self):
         self.jira.catalog.append(copy.deepcopy(self.jira.catalog[0]))
@@ -326,11 +326,11 @@ class WorkflowTests(unittest.TestCase):
     def test_parent_project_and_type_and_missing_subtask_parent(self):
         self.jira.parent_project = '99'
         with self.assertRaises(Failure):
-            self.prepare(parent='RI-444')
+            self.prepare(parent='ADR-444')
         self.jira.parent_project = '42'
         self.jira.parent_level = 0
         with self.assertRaises(Failure):
-            self.prepare(parent='RI-444')
+            self.prepare(parent='ADR-444')
         self.jira.types[0]['subtask'] = True
         with self.assertRaises(Failure):
             self.prepare()
@@ -346,8 +346,8 @@ class WorkflowTests(unittest.TestCase):
                     self.jira.transitions.append({'id': '8', 'to': {'id': '20'}})
                 result = self.creator.create(prepared=self.prepare())
                 self.assertEqual(result['outcome'], 'partial_failure')
-                self.assertEqual(result['key'], 'RI-999')
-                self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+                self.assertEqual(result['key'], 'ADR-999')
+                self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
                 self.assertIn(result['failed_step'], ('transition_discovery', 'status_transition'))
                 self.assertIn('status=Done', result['remaining_action'])
                 self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
@@ -369,14 +369,14 @@ class WorkflowTests(unittest.TestCase):
         original = self.creator.request
         def request(method, path, **kwargs):
             result = original(method, path, **kwargs)
-            if path == 'issue/RI-999':
+            if path == 'issue/ADR-999':
                 result['fields']['summary'] = 'wrong'
             return result
         with patch.object(self.creator, 'request', side_effect=request):
             result = self.creator.create(prepared=prepared)
         self.assertEqual(result['outcome'], 'partial_failure')
-        self.assertEqual(result['key'], 'RI-999')
-        self.assertEqual(result['link'], 'https://browser.example/browse/RI-999')
+        self.assertEqual(result['key'], 'ADR-999')
+        self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
         self.assertEqual(result['failed_step'], 'issue_verification')
         self.assertIn('Manually repair', result['remaining_action'])
         self.assertIn('summary', result['message'])
@@ -387,7 +387,7 @@ class WorkflowTests(unittest.TestCase):
             path = Path(directory) / 'draft.json'
             path.write_text(json.dumps({'summary': 'Approved', 'description': 'Description\n- markdown retained',
                                         'type': 'Task', 'status': 'Open', 'story_points': 2}), encoding='utf-8')
-            config = SimpleNamespace(default_project_key_or_id='RI', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
+            config = SimpleNamespace(default_project_key_or_id='ADR', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
             output = io.StringIO()
             with patch.object(cli, 'configuration', return_value=config), patch.object(cli, 'client_for', return_value=self.client), redirect_stdout(output):
                 code = cli.main(['preflight', '--draft', str(path)])
@@ -401,8 +401,8 @@ class WorkflowTests(unittest.TestCase):
         self.jira.transitions[0]['fields'] = {'resolution': {'required': True, 'hasDefaultValue': False}}
         result = self.creator.create(prepared=self.prepare())
         self.assertEqual(result['outcome'], 'partial_failure')
-        self.assertEqual(result['key'], 'RI-999')
-        self.assertNotIn(('POST', 'issue/RI-999/transitions'), self.jira.requests)
+        self.assertEqual(result['key'], 'ADR-999')
+        self.assertNotIn(('POST', 'issue/ADR-999/transitions'), self.jira.requests)
         self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
 
     def test_cli_explicit_create_and_config_error_redaction(self):
@@ -411,7 +411,7 @@ class WorkflowTests(unittest.TestCase):
             path.write_text(json.dumps({'summary': 'Approved', 'description': 'Approved description',
                                         'type': 'Task', 'status': 'Open', 'story_points': 'unset'}), encoding='utf-8')
             args = ['create', '--draft', str(path)]
-            config = SimpleNamespace(default_project_key_or_id='RI', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
+            config = SimpleNamespace(default_project_key_or_id='ADR', jira_base_url='https://browser.example', jira_api_base_url='https://jira.example')
             output = io.StringIO()
             with patch.object(cli, 'configuration', return_value=config), patch.object(cli, 'client_for', return_value=self.client), redirect_stdout(output):
                 code = cli.main(args)
