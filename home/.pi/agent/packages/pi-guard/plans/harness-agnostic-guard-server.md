@@ -134,7 +134,8 @@ Paths below are relative to the implementation package unless stated otherwise.
 - Some tests directly import implementation helpers, assert UI call counts, or use
   other hand-built extension harnesses (`integrationTests/guard.test.ts`,
   `profileConfig.test.ts`). `gitlabSkillsProfile.test.ts` and
-  `infraProfile.test.ts` load the real personal `profiles.jsonc`. Audit these
+  `infraProfile.test.ts` load the real personal `profiles.jsonc` (replaced
+  2026-12-01 by synthetic profiles; see Phase 2 step 6). Audit these
   before deciding which tests to lift, retain, or replace.
 - The enforcing code, policy, and hook configuration currently run from the
   dotfiles checkout. `setup.sh` links `~/.pi/agent/packages/pi-guard` (and
@@ -465,6 +466,10 @@ order ([§4 of the audit](harness-agnostic-guard-server/phase-0-test-audit.md#4-
 6. Copy production-profile cases into committed fixtures instead of loading the
    personal `profiles.jsonc` (16). Add a real `pi --guard-profile` process test
    (17).
+   - Superseded 2026-12-01 for (16): synthetic profiles in
+     `customProfileRules.test.ts` replace the copy, and
+     `tests/pi-guard-profiles.test.sh` checks outside the package that the
+     personal file loads and composes.
 7. Tag tests whose expected outcome will change on purpose, with the decision
    that changes it (18): posture escalation (D14), env forwarding to children
    (D10, D14), path annotations (D15).
@@ -489,7 +494,8 @@ its pnpm read exemption) and the P2 harness-config asks.
 - The hand-built harnesses and all 54 direct `gateBash` calls now go
   through the real extension. Item 13's I/O oracles and item 14's UI counts
   are replaced by file and dialog outcomes.
-- New symlink, tamper and production-profile-fixture tests.
+- New symlink, tamper and production-profile-fixture tests (the fixture was
+  later replaced by synthetic profiles; see step 6).
 - `RPL:`, `Dnn:` and `T8:` tags mark only tests whose outcome changes on
   purpose.
 - **P2/P4 (decided 2026-11-11, Taylor):** agent writes to workspace harness

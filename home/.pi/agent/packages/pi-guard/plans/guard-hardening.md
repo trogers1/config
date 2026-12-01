@@ -87,6 +87,32 @@ A config file containing `-e`, `SECRET`, `--` makes rg read every injected
 Proposed fix: inject `--no-config` into every rg call Guard rewrites, or deny
 commands that set or export `RIPGREP_CONFIG_PATH`.
 
+### 15. A leading assignment, or `env` with assignments or options, hides a command from Bash rules
+
+Found 2026-12-01 while replacing the production-profile test fixture. With a
+custom `exampleiac apply*` deny, `exampleiac apply` is denied, but
+`X=1 exampleiac apply`, `env X=1 exampleiac apply` and `env -i exampleiac apply`
+fall through to the catch-all ASK. Approving that ASK runs a command the
+profile denies, so this fits "after an ask": a deny becomes an approvable ASK.
+Bare `env` and `command` are looked through (`env exampleiac apply` is denied).
+`nice`, `timeout 5` and `nohup` show the same deny-to-ASK escape, which item 1's
+fix also depends on.
+
+An allow anchored at the command name (`exampleiac *`) does not match a
+prefixed command, but a leading-wildcard allow (`*exampleiac *`) still does,
+because rules match the segment's written text.
+
+`integrationTests/customProfileRules.test.ts` pins today's behavior: the
+assignment and `env` assignment forms of the mutation command ASK, and the deny
+rule does not win. Fixing this item changes them to DENY and must update that
+test.
+
+Proposed fix: match Bash rules against the command with leading assignments and
+wrappers (`env` with its assignments and options, `nice`, `timeout`, `nohup`)
+removed, as well as against the written text, keeping the most restrictive
+result. This shares item 1's wrapper list and needs a decision on matching both
+forms.
+
 ## Priority 3: accepted residuals to document or revisit
 
 ### 6. `--follow` through a link inside the searched tree
@@ -123,6 +149,16 @@ requested name does not exist.
 
 Proposed fix: when the requested path does not exist, judge each variant Pi
 would try, and deny if any is protected.
+
+### 16. Quoting or escaping hides a flag from a flag-scoped rule
+
+Found 2026-12-01 by the review of the fixture replacement. Rules match raw
+command text by design. With an allow `bash ~/s/post.sh *` and an ask
+`bash ~/s/post.sh *--post*`, `… --post` asks, but `… --po''st` and `… --p\ost`
+are allowed by the broader rule. `… "$FLAG"` is denied. A profile that wants a
+script never allowed outright has to scope the ASK to the whole command, not to
+a flag. Decide whether to document this as an authoring rule or to match rules
+against the shell-unquoted words as well.
 
 ## Priority 4: consistency and precision
 
@@ -173,5 +209,6 @@ rg 15 accepts `--maxdepth` as another spelling of `--max-depth`.
 1. Items 1 and 2: small, high impact, no design choice beyond the fix.
 2. Item 3's failed-`cd` part, which closes the last no-ask gap in `cd`
    tracking.
-3. Decisions on items 4, 5 and 10, then their fixes.
+3. Decisions on items 4, 5, 10 and 15, then their fixes. Item 15 shares item
+   1's wrapper list.
 4. The rest as each becomes worth the change.

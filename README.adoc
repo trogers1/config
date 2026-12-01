@@ -108,6 +108,12 @@ and `tests/managed-pi-path.test.sh`, which verifies managed Pi precedence
 across simulated nvm switches, deduplication, custom agent directories, and
 unchanged command resolution when managed Pi is absent.
 
+Run `bash tests/pi-guard-profiles.test.sh` after editing
+`home/.pi/agent/pi-guard/profiles.jsonc`. It loads every personal profile
+through pi-guard's read-only startup validator (`guard-profile.mjs`). It checks
+that the file loads and composes, not what the profiles decide; the pi-guard
+package's own suite uses synthetic profiles only.
+
 Existing working installations are preserved, regardless of installation
 method; setup never silently migrates, reinstalls, or uninstalls them. Outdated,
 broken, off-PATH, or partial installations fail with explicit repair/update
