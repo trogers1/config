@@ -36,7 +36,7 @@ class DevBindingTests(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             dev = bin_dir / "dev"
-            dev.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$TMUX_PANE" >> "$BINDING_LOG"\n'
+            dev.write_text('#!/bin/sh\nif [ "$1" = switch ]; then printf "%s\\n" "$PWD" "$TMUX_PANE" >> "$BINDING_LOG"; fi\n'
                            f'exec {shlex.quote(str(REPO / "tmux_and_worktrees/bin/dev"))} "$@"\n')
             dev.chmod(0o755)
             env = dict(os.environ)

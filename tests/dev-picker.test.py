@@ -202,6 +202,33 @@ class DevPickerTests(unittest.TestCase):
         self.assertIn('open', picker['initial_rows'][1])
         self.assertFalse(any(row.endswith('  ' + str(self.repo)) for row in picker['initial_rows'][1:]))
 
+    def test_current_branch_after_rename_checkout_and_detach(self):
+        self.dev(args=['new', str(self.worktree)])
+        session = next(iter(self.sessions()))
+        registry = Path(self.env['XDG_STATE_HOME']) / 'dev/sessions.json'
+        before_registry = registry.read_bytes()
+        before_sessions = self.sessions()
+        transitions = [
+            (['branch', '-m', 'ADR-488-mcp-account-emails-ses'], 'ADR-488-mcp-account-emails-ses'),
+            (['checkout', '-qb', 'ADR-489-next'], 'ADR-489-next'),
+            (['checkout', '--detach'], '(detached)'),
+        ]
+        for command, branch in transitions:
+            self.run_cmd(args=['git', '-C', str(self.worktree), *command])
+            self.dev(args=['_refresh-branches'])
+            for scope in ('open', 'all'):
+                self.choose(path=self.worktree, scope=scope)
+                picker = json.loads(Path(self.env['FZF_LOG']).read_text())
+                row = next(row for row in picker['rows'][1:] if row.endswith('  ' + str(self.worktree)))
+                self.assertEqual(re.split(r' {2,}', row.split('\t', 1)[1]),
+                                 ['open', session, branch, str(self.worktree)])
+                self.assertEqual(self.log()[-1], ['attach-session', '-t', '=' + session])
+            self.assertIn('branch: ' + branch, self.dev(args=['--list']))
+            self.assertEqual(registry.read_bytes(), before_registry)
+            expected_sessions = json.loads(json.dumps(before_sessions))
+            expected_sessions[session]['DTREE_BRANCH'] = branch
+            self.assertEqual(self.sessions(), expected_sessions)
+
     def test_display_alignment_and_exact_untrusted_path(self):
         unusual = self.root / "wide 界 é $(touch injected) 'quoted'"
         self.run_cmd(args=['git', 'worktree', 'add', '-qb', 'long-branch-name', str(unusual)], cwd=self.repo)

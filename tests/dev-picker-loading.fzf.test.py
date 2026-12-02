@@ -26,6 +26,13 @@ from pathlib import Path
 root = Path(os.environ['PROBE_ROOT'])
 with (root / 'git-probes').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
+if 'rev-parse' in sys.argv and (root / 'block-branch').exists():
+    with (root / 'discovery-pids').open('a') as log:
+        log.write(json.dumps({'pid': os.getpid(), 'group': os.getpgrp()}) + '\n')
+    deadline = time.monotonic() + 8
+    while not (root / 'release-branch').exists():
+        if time.monotonic() > deadline: sys.exit('gated branch refresh timed out')
+        time.sleep(0.02)
 if 'status' in sys.argv:
     sys.exit('picker must never scan Git status')
 if 'worktree' in sys.argv and 'list' in sys.argv:
@@ -165,6 +172,71 @@ class LoadingTests(unittest.TestCase):
                                        for c in range(0x2801, 0x2900)), reason='native reload spinner missing')
         return marker
 
+    def test_manual_refresh_keeps_query_and_updates_open_branch(self):
+        self.initial()
+        self.press(keys=b"'main")
+        self.shown(text=b'0/1')
+        marker = self.press(keys=b'\x12')
+        self.shown(text='Refreshing branches…'.encode(), since=marker)
+        self.wait(predicate=lambda: next(iter(self.f.sessions().values()))['DTREE_BRANCH'] == 'main',
+                  reason='manual refresh did not update recorded branch')
+        self.shown(text=b'1/1', since=marker)
+        self.shown(text=b'OPEN sessions', since=marker)
+        next(iter(self.before_sessions.values()))['DTREE_BRANCH'] = 'main'
+        self.press(keys=b'\x03')
+        self.exited(code=0)
+
+    def test_manual_all_refresh_updates_open_snapshot(self):
+        self.initial()
+        self.loading()
+        (self.f.root / 'release').touch()
+        self.shown(text=b'ALL sessions/worktrees')
+        self.f.run_cmd(args=['git', '-C', str(self.f.repo), 'branch', '-m', 'ADR-488-emails'])
+        marker = self.press(keys=b"'488")
+        self.shown(text=b'0/3', since=marker)
+        marker = self.press(keys=b'\x12')
+        self.wait(predicate=lambda: next(iter(self.f.sessions().values()))['DTREE_BRANCH'] == 'ADR-488-emails',
+                  reason='ALL refresh did not update metadata')
+        self.shown(text=b'1/3', since=marker)
+        marker = self.press(keys=b'\x01')
+        self.shown(text=b'OPEN sessions', since=marker)
+        self.shown(text=b'1/1', since=marker)
+        next(iter(self.before_sessions.values()))['DTREE_BRANCH'] = 'ADR-488-emails'
+        self.press(keys=b'\r')
+        self.exited(code=0)
+        self.assertEqual(self.f.log()[-1][0], 'attach-session')
+
+    def test_failed_open_refresh_preserves_selectable_snapshot(self):
+        self.initial()
+        tmux = self.f.bin / 'tmux'
+        tmux.write_text(tmux.read_text().replace("if cmd == 'list-sessions':",
+            "if cmd == 'list-sessions' and (root / 'fail-refresh').exists(): sys.exit('enumeration failed')\nif cmd == 'list-sessions':"))
+        failure = Path(self.f.env['FAKE_TMUX_DIR']) / 'fail-refresh'
+        failure.touch()
+        marker = self.press(keys=b'\x12')
+        self.shown(text=b'Refresh/discovery failed', since=marker)
+        failure.unlink()
+        (self.f.root / 'release').touch()
+        marker = self.press(keys=b'\x01')
+        self.shown(text=b'ALL sessions/worktrees', since=marker)
+        marker = self.press(keys=b'\x01')
+        self.shown(text=b'OPEN sessions', since=marker)
+        self.shown(text=b'1/1', since=marker)
+        self.press(keys=b'\r')
+        self.exited(code=0)
+        self.assertEqual(self.f.log()[-1][0], 'attach-session')
+
+    def test_cancel_during_blocked_branch_refresh_cleans_process_group(self):
+        self.initial()
+        (self.f.root / 'block-branch').touch()
+        marker = self.press(keys=b'\x12')
+        self.shown(text='Refreshing branches…'.encode(), since=marker)
+        self.wait(predicate=lambda: (self.f.root / 'discovery-pids').exists(),
+                  reason='branch refresh never started')
+        self.press(keys=b'\x03')
+        self.exited(code=0)
+        time.sleep(0.1)
+
     def test_loading_query_toggle_and_success(self):
         self.initial()
         self.press(keys=b"'topic")
@@ -194,7 +266,7 @@ class LoadingTests(unittest.TestCase):
         (self.f.root / 'fail').touch()
         marker = len(self.output)
         (self.f.root / 'release').touch()
-        self.shown(text=b'ALL discovery failed', since=marker)
+        self.shown(text=b'Refresh/discovery failed', since=marker)
         self.shown(text=b'dev --list for details', since=marker)
         self.press(keys=b'\x03')
         self.exited(code=1)
@@ -206,7 +278,7 @@ class LoadingTests(unittest.TestCase):
         (self.f.root / 'fail').touch()
         marker = len(self.output)
         (self.f.root / 'release').touch()
-        self.shown(text=b'ALL discovery failed', since=marker)
+        self.shown(text=b'Refresh/discovery failed', since=marker)
         marker = self.press(keys=b'\x01')
         self.shown(text=b'OPEN sessions', since=marker)
         self.shown(text=b'1/1', since=marker)

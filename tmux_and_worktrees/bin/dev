@@ -16,6 +16,7 @@ Commands:
   switch                    Fuzzy-pick OPEN sessions by default (requires fzf).
                               Ctrl+A toggles OPEN / ALL sessions and worktrees,
                               preserving the search query (even with no OPEN).
+                              Ctrl+R refreshes recorded branches immediately.
                               OPEN reads live tmux metadata only. ALL discovers
                               on demand with a Loading indicator; no Git status
                               scans (use --list for clean/dirty details).
@@ -69,6 +70,15 @@ run_lifecycle_command() {
 
 command_name="${1:-}"
 case "$command_name" in
+    _refresh-branches)
+        shift
+        if [ "$#" -gt 0 ]; then
+            exec python3 "$SCRIPT_DIR/lib/dev_branch_refresh.py" "$@"
+        fi
+        source "$SCRIPT_DIR/lib/tmux_worktree.sh"
+        source "$SCRIPT_DIR/lib/dev_inventory.sh"
+        tmux_worktree_refresh_branches
+        ;;
     --list)
         [ "$#" -eq 1 ] || { echo 'Usage: dev --list' >&2; exit 1; }
         source "$SCRIPT_DIR/lib/tmux_worktree.sh"

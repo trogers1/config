@@ -283,8 +283,14 @@ query is retained across toggles. Even with no open sessions, the picker stays
 available so Ctrl+A can reveal saved sessions/worktrees. `dev --list` always
 shows the full detailed inventory, including clean/dirty Git status, independent
 of picker scope. Initial OPEN reads live managed tmux metadata and the small
-saved registry for opening order: no Git checkout/status scans or
-current-repository discovery.
+saved registry for opening order, without waiting for Git. A server-scoped tmux
+timer refreshes recorded branches 60 seconds after each completed run, without
+renaming sessions. Reloading the config recovers interrupted runs; a lost queued
+callback becomes recoverable after its scheduled time plus a short grace period.
+Press *Ctrl+R* to refresh immediately in either scope; the picker stays responsive,
+shows *Refreshing branches…*, and retains your query. Reload the shared tmux
+config once to enable the timer in an existing server. Neither picker scope
+scans Git status; OPEN does not discover current-repository worktrees.
 Ctrl+A discovers ALL on demand, displaying *Loading available sessions/worktrees…*
 and fzf's native spinner while it runs. Returning to OPEN or cancelling stops
 in-flight discovery. Failures replace Loading with an actionable error; details

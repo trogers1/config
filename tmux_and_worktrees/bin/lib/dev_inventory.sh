@@ -1,6 +1,23 @@
 # Shared, read-only inventory for dev --list and dev switch.
 # Rows: kind<TAB>session<TAB>branch<TAB>checkout-status<TAB>absolute-path.
 # Nonempty placeholders keep Bash's tab-delimited read from shifting fields.
+# Timer and picker share branch refresh; recovery records/session names stay intact.
+tmux_worktree_refresh_branches() {
+    local session="" checkout_path="" info="" branch="" status="" sessions=""
+    sessions="$(tmux list-sessions -F '#{session_name}')" || return 1
+    while IFS= read -r session; do
+        [ -n "$session" ] || continue
+        checkout_path="$(tmux_worktree_get_session_worktree_path "=$session" || true)"
+        [ -n "$checkout_path" ] || continue
+        info="$(tmux_worktree_checkout_info "$checkout_path" - picker)" || return 1
+        IFS=$'\t' read -r branch status <<<"$info"
+        [ "$status" = ready ] || continue
+        if [ "$(tmux_worktree_get_session_worktree_path "=$session" || true)" = "$checkout_path" ]; then
+            tmux set-environment -t "=$session" DTREE_BRANCH "$branch" || return 1
+        fi
+    done <<<"$sessions"
+}
+
 tmux_worktree_checkout_info() {
     local checkout_path="$1"
     local branch="${2:--}"
@@ -21,7 +38,7 @@ tmux_worktree_checkout_info() {
         return
     fi
     branch="$(git -C "$checkout_path" symbolic-ref --quiet --short HEAD || true)"
-    if [ "$detail" = picker ]; then
+    if [ "$detail" != detailed ]; then
         printf '%s\tready\n' "${branch:-(detached)}"
         return
     fi
@@ -79,8 +96,8 @@ tmux_worktree_inventory() {
         done <<<"$sessions"
     fi
 
-    # The small registry defines opening order for both scopes. OPEN still never
-    # probes Git or discovers available worktrees, even for missing saved paths.
+    # The small registry defines opening order for both scopes. OPEN uses cached
+    # tmux metadata; periodic/manual refresh owns branch freshness.
     records="$(tmux_worktree_registry list)" || return 1
     while IFS=$'\t' read -r checkout_path session; do
         [ -n "$checkout_path" ] || continue
@@ -169,7 +186,7 @@ tmux_worktree_switch_inventory() (
     local kind="" session="" branch="" status="" checkout_path=""
     local picker_args=(--no-multi --delimiter=$'\t' --with-nth=2..
         --header-lines=1 --prompt='OPEN> '
-        --header='OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Esc: cancel')
+        --header='OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Ctrl+R: refresh | Esc: cancel')
     if ! command -v fzf >/dev/null 2>&1; then
         echo 'dev switch requires fzf; install fzf and retry.' >&2
         return 1
@@ -182,8 +199,10 @@ tmux_worktree_switch_inventory() (
     # reload (not execute) lets fzf render Loading immediately, show its native
     # spinner, and cancel the entire discovery process group on toggle or exit.
     toggle='if [ "$FZF_PROMPT" = "OPEN> " ]; then printf '\''%s'\'' '\''change-prompt(ALL> )+change-header(Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel)+reload(exec bash "$DEV_PICKER_HELPER")'\''; else printf '\''%s'\'' '\''change-prompt(OPEN> )+change-header(OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Esc: cancel)+reload(rm -f "$DEV_PICKER_DIR/error"; cat "$DEV_PICKER_OPEN")'\''; fi'
-    local loaded='if [ "$FZF_PROMPT" = "ALL> " ]; then if [ -f "$DEV_PICKER_DIR/error" ]; then printf '\''%s'\'' '\''change-header(ALL discovery failed — Esc: cancel and run dev --list for details | Ctrl+A: show OPEN sessions)'\''; else printf '\''%s'\'' '\''change-header(ALL sessions/worktrees | Ctrl+A: show OPEN sessions | Esc: cancel)'\''; fi; fi'
-    picker_args+=(--bind="ctrl-a:transform:$toggle" --bind="load:transform:$loaded")
+    local loaded='if [ -f "$DEV_PICKER_DIR/error" ]; then printf "%s" "change-header(Refresh/discovery failed — Esc: cancel and run dev --list for details | Ctrl+R: retry)"; elif [ "$FZF_PROMPT" = "ALL> " ]; then printf "%s" "change-header(ALL sessions/worktrees | Ctrl+A: show OPEN sessions | Ctrl+R: refresh | Esc: cancel)"; else printf "%s" "change-header(OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Ctrl+R: refresh | Esc: cancel)"; fi'
+    picker_args+=(--bind="ctrl-a:transform:$toggle"
+        --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
+        --bind="load:transform:$loaded")
     if [ -n "${TMUX:-}" ]; then picker_args+=(--tmux=center,80%,70%); fi
     # Do not inherit user defaults that can execute actions, enable multi-select,
     # or change output format. fzf gets only this read-only inventory.
@@ -192,7 +211,7 @@ tmux_worktree_switch_inventory() (
         DEV_PICKER_HELPER="$SCRIPT_DIR/lib/dev_picker_reload.sh" \
         fzf "${picker_args[@]}" <"$snapshot/open")" || code=$?
     if [ -f "$snapshot/error" ]; then
-        echo 'dev switch: unable to load available sessions/worktrees; fix discovery and retry (dev --list for details).' >&2
+        echo 'dev switch: unable to refresh/load sessions/worktrees; fix discovery and retry (dev --list for details).' >&2
         cat "$snapshot/error" >&2
         return 1
     fi
