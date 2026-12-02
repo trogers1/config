@@ -8,9 +8,10 @@ skip planning at ticket kickoff. It does not itself grant authorization.
 - Read the current destination repository's applicable instructions (including
   `AGENTS.md`/`CLAUDE.md` and more specific instructions for files being changed)
   and relevant configuration, schemas, definitions, and testing conventions.
-- Read both canonical files completely at implementation time:
+- Read all required canonical snippets completely at implementation time:
   - Code Style: `~/.agents/snippets/code.md`
   - Typesafety and Casting: `~/.agents/snippets/types.md`
+  - Subsystem Pattern Reuse: `~/.agents/snippets/patterns.md`
 - Missing, unreadable, or permission-denied instructions/snippets are blockers.
   Report the exact path, failure, and needed clarification/access, then stop
   before coding. Do not silently omit a snippet, install anything, change
@@ -23,6 +24,9 @@ skip planning at ticket kickoff. It does not itself grant authorization.
 
 ## Implementation and verification
 
+- Before designing a new pattern, inspect the surrounding subsystem and record
+  existing candidates and the reuse, extension, or justified-exception decision
+  required by `patterns.md`; inspecting only the destination file is insufficient.
 - Implement only the authorized scope. Reuse existing definitions, configuration,
   schemas, and repository conventions instead of parallel implementations.
   Preserve unrelated work. No automatic dependency installation.

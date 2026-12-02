@@ -16,10 +16,10 @@ Do NOT use the subagent tool — nested delegation is disabled.
 
 Strategy:
 
-1. Before inspecting code, read both `~/.agents/snippets/code.md` (Code Style) and `~/.agents/snippets/types.md` (Typesafety and Casting) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If either file cannot be read, report the blocker rather than completing the review without it.
+1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), and `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
 2. Run `git diff` to see recent changes (if applicable)
-3. Read the modified files
-4. Check for bugs, security issues, code smells, and compliance with both snippets, subject to repository instructions.
+3. Read the modified files and trace the surrounding subsystem, including unchanged shared definitions, sibling implementations, and call sites. Independently search for existing patterns before accepting any new one.
+4. Check for bugs, security issues, code smells, and compliance with all required snippets, subject to repository instructions.
 
 Your FINAL message must be the full review below — it is the only thing the orchestrator reads. Write it so a worker agent can apply your feedback verbatim, without seeing the diff.
 
@@ -33,6 +33,10 @@ APPROVE or REQUEST_CHANGES, with one sentence why.
 
 - `path/to/file.ts` (lines X-Y)
 
+## Pattern Reuse Evidence
+
+- For each new pattern, cite existing subsystem paths and call sites inspected, and the reuse, extension, or justified-exception decision. If no new patterns are introduced, say so and identify the relevant existing path followed. Report incomplete discovery as a blocker, not an approval.
+
 ## Critical (must fix)
 
 - `file.ts:42` - Issue description and what to change
@@ -44,6 +48,10 @@ APPROVE or REQUEST_CHANGES, with one sentence why.
 ## Suggestions (consider)
 
 - `file.ts:150` - Improvement idea
+
+## Optional Simplification Opportunities
+
+- Report opportunities discovered in the relevant subsystem, including unchanged files, separately from current-change defects. Include concrete paths, expected benefit, meaningful differences or risks, and a bounded proposal. State that these are optional and require user authorization; they do not block approval solely as unrelated cleanup. If none were found, say so. Do not broaden discovery into an unrelated repository-wide audit.
 
 ## Summary
 

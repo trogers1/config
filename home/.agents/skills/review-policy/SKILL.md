@@ -16,14 +16,23 @@ each reviewer remains responsible for independently inspecting the change.
 
 ## Required reviewer guidance
 
-Every reviewer must read `~/.agents/snippets/code.md` (Code Style) and
-`~/.agents/snippets/types.md` (Typesafety and Casting) in full before inspecting
-code, and apply them subject to repository instructions. Include this requirement
-in each delegated review task, even when using an agent other than the shared
+Every reviewer must read these canonical snippets in full before inspecting
+code, and apply them subject to repository instructions:
+
+- `~/.agents/snippets/code.md` (Code Style)
+- `~/.agents/snippets/types.md` (Typesafety and Casting)
+- `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse)
+
+Inspect the surrounding subsystem, including unchanged implementations and their
+call sites, for existing patterns before approving a new one. Require the reuse,
+extension, or justified-exception evidence specified in `patterns.md` in each
+reviewer's report; a diff-only inspection is insufficient.
+
+Include these requirements in each delegated review task, even when using an agent other than the shared
 `reviewer` agent. Expand `~` to the current user's home directory for file tools;
 these canonical shared paths do not depend on the agent's prompt or skill symlink
 location. Do not rely on slash commands, snippet toggles, or the parent's context
-being inherited. If either file cannot be read, report the blocker and do not
+being inherited. If any required file cannot be read, report the blocker and do not
 mark the review complete.
 
 ## Two independent parallel reviewers
@@ -31,8 +40,29 @@ mark the review complete.
 By default, delegate each review to **two independent, read-only reviewer
 agents running in parallel** over the same frozen change set, acceptance
 criteria, and comparison baseline. Give both the same repository instructions
-and review constraints. Complementary emphasis is useful, but neither reviewer
-should be excluded from inspecting the full review scope.
+and review constraints. Use two instances of the shared `reviewer` agent rather
+than separate agent definitions per theme. Assign one reviewer each emphasis
+below, and include its assignment explicitly in the delegated task:
+
+- **Correctness emphasis:** trace behavior, error paths, security boundaries,
+  subsystem integration, and regression coverage.
+- **Reuse emphasis:** independently discover existing subsystem patterns and
+  inspect canonical definitions, configuration, schemas, type derivation, and
+  code-style consistency. Check whether new code should reuse or extend an
+  existing owner instead.
+
+These are priorities, not ownership boundaries: **both reviewers inspect the
+full change and apply all three required snippets**. Neither may skip correctness,
+pattern discovery, or type/style checks because the other has that emphasis.
+Keep these assignments in this shared policy; review and orchestration skills
+should reference it rather than duplicate reviewer definitions or launch rules.
+If another agent is used for a review, include the same full-scope requirements
+and emphasis assignment in its task.
+
+Add a specialist reviewer when the change warrants domain expertise (for example,
+authentication, infrastructure, migrations, or concurrency). A specialist
+supplements the two full-scope reviewers; it does not replace either. Apply the
+same required guidance and finding-reconciliation rules to specialist reviews.
 
 Identify the reviewed version with a commit or captured working-tree diff. If
 that version changes during review, disclose the change and have both reviewers
@@ -68,6 +98,22 @@ implementation during a review-only request or bypass human approval gates.
 If reviewers disagree or cannot agree on a correction, present the finding,
 evidence, and disagreement to Taylor; do not implement it unilaterally. Report
 agreed findings and unresolved disagreements separately.
+
+## Surface optional simplification opportunities
+
+Preserve simplification opportunities discovered in the relevant subsystem,
+including unchanged files, in reviewer reports and the user-facing final report
+under **Optional Simplification Opportunities**. Include concrete paths, expected
+benefit, meaningful differences or risks, and a bounded consolidation proposal.
+Do not expand discovery into an unrelated repository-wide audit.
+
+Apply the same independent reconciliation to these observations; distinguish
+agreed opportunities from unresolved disagreements rather than presenting one
+reviewer's suggestion as consensus. Keep them separate from current-change
+defects and do not block approval solely on unrelated cleanup. Present them as
+optional updates for Taylor to choose, not an automatic work queue. Explicit user
+authorization is required before implementing them, even when both reviewers
+agree; review consensus does not expand the authorized change set.
 
 ## Verify and close against the final version
 

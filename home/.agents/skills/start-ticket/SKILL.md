@@ -208,7 +208,7 @@ the model or host process is sandboxed against every other effect.
 
 The user's recorded kickoff request explicitly authorizes skipping the plan and
 implementing the ticket. After verifying checkout/base, gathering ticket/handoff
-context, and reading runtime repository instructions and both canonical snippets,
+context, and reading runtime repository instructions and all required canonical snippets,
 implement within that authorized scope using the embedded shared implementation
 discipline. No plan document, fake plan, second approval invocation, or later
 `implement-plan` invocation is required. Blocking ambiguities and missing/denied

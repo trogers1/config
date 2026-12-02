@@ -1,6 +1,6 @@
 ---
 name: implement-plan
-description: Implement an explicitly approved plan in the current conversation, with current repository instructions, canonical code/types snippets, bounded verification, and uncommitted changes. Invoke with the reviewed plan path.
+description: Implement an explicitly approved plan in the current conversation, with current repository instructions, required canonical snippets, bounded verification, and uncommitted changes. Invoke with the reviewed plan path.
 disable-model-invocation: true
 ---
 

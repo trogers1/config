@@ -74,8 +74,10 @@ subagent tool description surface the default; `orchestrate` and `flow-review`
 refer to the policy rather than maintaining separate copies. The policy applies
 to focused implementation reviews too, without requiring HTML artifacts.
 Both the shared reviewer prompt and review policy require reviewers to read
-`~/.agents/snippets/code.md` and `~/.agents/snippets/types.md` before inspecting
-code. These canonical installed paths work across agents and symlink locations;
+`~/.agents/snippets/code.md`, `~/.agents/snippets/types.md`, and
+`~/.agents/snippets/patterns.md` before inspecting code. The patterns snippet
+requires subsystem-level discovery and reuse/extension evidence before accepting
+a new pattern, including unchanged code outside the diff. These canonical installed paths work across agents and symlink locations;
 reviewers do not depend on agent-specific snippet activation or inherited context.
 
 MR review loop: `export-mr-comments` / `address-comments` / `flow-review` →
