@@ -758,6 +758,8 @@
         "extraWritePaths": [
           "/var/folders/*/*/T/**",
           "~/.local/share/lightcast-mcp/tokens/**",
+          // jira-ticket claims/receipts enforce duplicate-execution protection.
+          "~/.local/state/jira-ticket/executions",
           // dev writes locks, recovery records, and atomic-replacement temp files.
           "~/.local/state/dev",
         ],
