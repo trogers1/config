@@ -2,7 +2,7 @@
 name: planner
 description: Creates implementation plans from context and requirements
 tools: read, grep, find, ls
-model: openai/gpt-6.1-sol
+model: glm-5.3
 profile: builtin:read-only
 ---
 

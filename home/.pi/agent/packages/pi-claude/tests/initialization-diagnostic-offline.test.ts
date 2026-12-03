@@ -9,6 +9,7 @@ import {
   DIAGNOSTIC_LIMITS,
   DIAGNOSTIC_PROMPT,
   diagnosticJson,
+  NON_SENTINEL_PATH_REPORT,
   runInitializationDiagnostic,
 } from "./fixtures/initialization-diagnostic.ts";
 
@@ -78,7 +79,10 @@ test("first actual init identities survive exactly; paths stay private and produ
     initCount: 1,
     cliVersion: SDK_RUNTIME_METADATA.claudeCodeVersion,
     sdkVersion: SDK_RUNTIME_METADATA.version,
-    inventory,
+    inventory: {
+      plugins: inventory.plugins.map((plugin) => ({ ...plugin, path: NON_SENTINEL_PATH_REPORT })),
+      skills: inventory.skills,
+    },
   });
   const printed = diagnosticJson({ report });
   expect(JSON.parse(printed)).toEqual(report);
@@ -115,10 +119,11 @@ for (const { label, rawInit } of approvedInventories) {
       requestCount: 1,
       initCount: 1,
       inventory: {
-        plugins: rawInit.plugins.map(({ name, source, version }) => ({
+        plugins: rawInit.plugins.map(({ name, source, version, path }) => ({
           name,
           ...(source === undefined ? {} : { source }),
           ...(version === undefined ? {} : { version }),
+          ...(path === undefined ? {} : { path }),
         })),
         skills: rawInit.skills,
       },

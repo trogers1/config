@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Value } from "typebox/value";
-import { parseOrThrow, validateJsonObject } from "../validation.ts";
+import { boundedQuotedIdentity, parseOrThrow, validateJsonObject } from "../validation.ts";
 export { projectRecoveryHistory } from "./recovery.ts";
 import { assertToolPairing } from "./pairing.ts";
 export type { ConversationMessage } from "./schema.ts";
@@ -132,7 +132,7 @@ function convert({
     );
     parentUuid = uuid;
   }
-  for (const message of messages) {
+  for (const [messageIndex, message] of messages.entries()) {
     if (message.role === "user") {
       const content = parseOrThrow({
         schema: UserContentSchema,
@@ -157,16 +157,25 @@ function convert({
         }
         if (block.type === "thinking") {
           // Only the provider's own Claude-native signatures are eligible for replay.
-          if (
-            message.provider !== CLAUDE_BRIDGE_PROVIDER ||
-            !model.startsWith("claude-") ||
-            (message.responseModel ?? message.model) !== model ||
-            !block.thinkingSignature
-          ) {
-            throw new Error(
-              "pi-claude: unsupported thinking provenance, model, or missing signature",
+          const historyModel = message.responseModel ?? message.model;
+          const reasons: string[] = [];
+          if (message.provider !== CLAUDE_BRIDGE_PROVIDER)
+            reasons.push(
+              `history provider ${boundedQuotedIdentity({ identity: message.provider })} is not this bridge provider`,
             );
-          }
+          if (!model.startsWith("claude-"))
+            reasons.push(
+              `target model ${boundedQuotedIdentity({ identity: model })} is not a Claude model`,
+            );
+          if (historyModel !== model)
+            reasons.push(
+              `history model ${boundedQuotedIdentity({ identity: historyModel })} differs from target model ${boundedQuotedIdentity({ identity: model })}`,
+            );
+          if (!block.thinkingSignature) reasons.push("thinking signature is missing");
+          if (reasons.length)
+            throw new Error(
+              `pi-claude: unsupported thinking provenance at history index ${messageIndex}: ${reasons.join("; ")}. Only signed thinking produced by this provider for the same fully qualified Claude model can be replayed; it is never stripped, re-signed, or silently dropped`,
+            );
           if (block.redacted) {
             if (block.thinking !== "")
               throw new Error("pi-claude: redacted thinking contains unexpected visible text");

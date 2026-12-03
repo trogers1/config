@@ -1156,6 +1156,15 @@
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/jobs/*/trace' *",
             "decision": "allow"
+          },
+          {
+            "pattern": "npx jest*",
+            "decision": "deny",
+            "guidance": "Use local commands, not `npx`. E.g. use `npm test` NOT `npx jest`"
+          },
+          {
+            "pattern": "xcrun simctl *",
+            "decision": "allow"
           }
         ]
       },

@@ -75,10 +75,10 @@ function readOwnership() {
   return paths.map((path) => join(REPO_DIR, path));
 }
 
-// Pi runs OpenAI models and Claude runs Anthropic models from the same agent prompts.
+// Pi runs GLM and Claude runs Anthropic models from the same agent prompts.
 const MODEL_TIERS = {
-  default: { pi: "openai/gpt-6.1-sol", claude: "opus" },
-  fast: { pi: "openai/gpt-6.1-sol", claude: "haiku" },
+  default: { pi: "glm-5.3", claude: "opus" },
+  fast: { pi: "glm-5.3", claude: "haiku" },
 };
 // Shared agent `tools` use Pi's tool names.
 const CLAUDE_TOOLS = {

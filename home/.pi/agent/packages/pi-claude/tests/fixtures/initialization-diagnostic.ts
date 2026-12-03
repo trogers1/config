@@ -5,9 +5,11 @@ import {
   COMPONENT_LIMITS,
   ComponentInventorySchema,
   hasApprovedComponents,
+  NATIVE_REGISTRY_SENTINEL_PATH,
 } from "../../extensions/components.ts";
 import { createTestSession, lastAssistant } from "./session.ts";
 import { failureCategory } from "./provider-diagnostics.ts";
+import { asciiEscape } from "../../extensions/validation.ts";
 
 export const DIAGNOSTIC_LIMITS = {
   ...COMPONENT_LIMITS,
@@ -16,16 +18,15 @@ export const DIAGNOSTIC_LIMITS = {
 };
 export const DIAGNOSTIC_PROMPT =
   "Initialization identity diagnostic only. Do not use any tools. Reply with OK only.";
-// Use the production raw boundary contract. Path is validated but never copied
-// into the report; only bounded identities are released.
+// Use the production raw boundary contract. Only bounded identities are
+// released; path metadata is exposed solely as the fixed native registry
+// sentinel or this fixed classification, never as a real filesystem path.
+export const NON_SENTINEL_PATH_REPORT = "<non-sentinel-path>";
 const EventKindSchema = Type.Object({
   type: Type.String({ minLength: 1, maxLength: 64 }),
   subtype: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
 });
-type Inventory = {
-  plugins: Omit<Static<typeof ComponentInventorySchema>["plugins"][number], "path">[];
-  skills: Static<typeof ComponentInventorySchema>["skills"];
-};
+type Inventory = Static<typeof ComponentInventorySchema>;
 type DiagnosticReport = {
   diagnosticSuccess: boolean;
   bridgeAcceptance: "not-tested";
@@ -40,13 +41,10 @@ type DiagnosticReport = {
 };
 const CLEAN_STOP = "pi-claude-diagnostic: approved initialization stopped before output handling";
 
-/** ASCII-only JSON: JSON.stringify escapes C0; this also escapes DEL, bidi,
- * other format/control characters and all non-ASCII UTF-16 code units. */
+/** ASCII-only JSON: reuses the production boundary escaper so report content
+ * cannot smuggle DEL, bidi or other non-ASCII control content. */
 export function diagnosticJson({ report }: { report: DiagnosticReport }) {
-  return JSON.stringify(report).replace(
-    /[\u007f-\uffff]/g,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  return asciiEscape({ text: JSON.stringify(report) });
 }
 
 /** One prompt, one request, no retry. Live callers MUST separately opt in.
@@ -131,6 +129,14 @@ export async function runInitializationDiagnostic({ live }: { live: boolean }) {
                   name: plugin.name,
                   ...(plugin.source === undefined ? {} : { source: plugin.source }),
                   ...(plugin.version === undefined ? {} : { version: plugin.version }),
+                  ...(plugin.path === undefined
+                    ? {}
+                    : {
+                        path:
+                          plugin.path === NATIVE_REGISTRY_SENTINEL_PATH
+                            ? plugin.path
+                            : NON_SENTINEL_PATH_REPORT,
+                      }),
                 })),
                 skills: [...event.skills],
               };

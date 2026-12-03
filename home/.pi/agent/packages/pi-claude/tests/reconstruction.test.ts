@@ -343,6 +343,55 @@ describe("owned Claude session reconstruction", () => {
     ).rejects.toThrow("unsupported thinking provenance");
   });
 
+  it("explains unsupported thinking provenance with bounded, content-free reasons", async () => {
+    const options = await setup();
+    const foreign = {
+      ...assistant,
+      provider: "foreign-provider\u202e",
+      model: "foreign-model",
+      content: [
+        {
+          type: "thinking",
+          thinking: "PRIVATE_FOREIGN_REASONING",
+          thinkingSignature: "opaque",
+        },
+      ],
+    } satisfies ConversationMessage;
+    await expect(reconstructSession({ ...options, messages: [user, foreign] })).rejects.toThrow(
+      'pi-claude: unsupported thinking provenance at history index 1: history provider "foreign-provider\\u202e" is not this bridge provider; history model "foreign-model" differs from target model "claude-sonnet-4-6". Only signed thinking produced by this provider for the same fully qualified Claude model can be replayed; it is never stripped, re-signed, or silently dropped',
+    );
+    const unsigned = {
+      ...assistant,
+      content: [{ type: "thinking", thinking: "PRIVATE_UNSIGNED_REASONING" }],
+    } satisfies ConversationMessage;
+    await expect(
+      reconstructSession({ ...options, messages: [user, assistant, unsigned] }),
+    ).rejects.toThrow(
+      "pi-claude: unsupported thinking provenance at history index 2: thinking signature is missing",
+    );
+    const nonClaude = {
+      ...assistant,
+      content: [{ type: "thinking", thinking: "PRIVATE_REASONING", thinkingSignature: "opaque" }],
+    } satisfies ConversationMessage;
+    await expect(
+      reconstructSession({ ...options, model: "gpt-5", messages: [user, nonClaude] }),
+    ).rejects.toThrow(
+      'target model "gpt-5" is not a Claude model; history model "claude-sonnet-4-6" differs from target model "gpt-5"',
+    );
+    let failure: unknown;
+    try {
+      await reconstructSession({ ...options, messages: [user, foreign] });
+      throw new Error("expected reconstruction rejection");
+    } catch (error) {
+      failure = error;
+    }
+    expect(
+      failure instanceof Error &&
+        (failure.message.includes("PRIVATE_") || failure.message.includes("opaque")),
+    ).toBe(false);
+    await expect(stat(options.claudeConfigDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects unpaired, interrupted, unsupported, foreign-thinking and lossy histories without publishing files", async () => {
     const options = await setup();
     const call = {

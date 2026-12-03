@@ -77,14 +77,31 @@ model tool requests into real Pi tools and pi-guard; MCP itself does not perform
 the actions. Authentication, session identity, tool and MCP ownership checks all
 remain fail-closed.
 
-Initialization must advertise **no skills**, and either no plugins or exactly one
-native `cc-plugin-sec-default` record with source
-`cc-plugin-sec-default@builtin` and path exactly `builtin` (the native registry
-sentinel, not a filesystem path). An optional version must be a bounded nonempty
-string and is informational only, never proof of provenance.
-Missing/foreign sources, wrong names/paths, duplicates, additional fields in that
-plugin record, additional plugins and malformed inventories are rejected before
-Pi tool execution. There is no general `@builtin` whitelist.
+Initialization must advertise **no skills**. Plugins may be any combination
+(including empty) of these explicitly approved exact name/source pairs:
+
+- `cc-plugin-sec-default` / `cc-plugin-sec-default@builtin`
+- `cc-plugin-privacy` / `cc-plugin-privacy@builtin`
+- `cc-plugin-easel` / `cc-plugin-easel@builtin`
+
+Each requires path exactly `builtin` (the native registry sentinel, not a
+filesystem path). An optional version is bounded and informational only, never
+proof of provenance. Duplicate names, unknown plugins, missing/foreign sources,
+wrong paths, extra record fields and malformed inventories reject before Pi tool
+execution. There is no general `@builtin` whitelist. Rejection errors show the
+complete schema-bounded, escaped name/source inventory with per-record
+approved/unapproved status, plus capped mismatch details and duplicate detection;
+paths, versions and plugin/skill content are never printed. Inventories exceeding
+the schema's cardinality or identity bounds get a fixed schema error instead.
+
+The installed CLI 2.1.332 easel registration was inspected offline: its chart
+feature is availability/feature-flag controlled and registers session, prompt,
+tool and UI hooks, including native tool registration and session-message access.
+Taylor explicitly approved trusting this exact native component; that is not a
+claim that its hooks are Pi-guarded or a comprehensive audit. Its native chart
+tool remains outside the allowed tool surface and will cause rejection if
+advertised or invoked. This change does not enable native tools or loosen
+MCP, skill or permission gates.
 
 Invocation-scoped settings disable exactly these optional plugins:
 
@@ -103,15 +120,32 @@ the telemetry plugin does not promise that native CLI telemetry/network ceases.
 inert metadata and not a Pi-guarded action tool. The provider never disables or
 seats it, changes managed plugin ordering, or overrides managed policy. Managed
 instructions/policy remain preserved and trusted; non-managed instruction files
-are excluded by invocation settings. If managed policy forces any additional
+are excluded by invocation settings. If managed policy forces any unapproved
 plugin or advertised skill, the bridge remains incompatible and rejects it.
 Native startup hooks/model work may occur before host-side initialization
 validation; this is not a comprehensive sandbox or a zero-usage guarantee.
 
+## Owned tool heartbeats
+
+CLI 2.1.332 emits synthetic `tool_progress` heartbeats with a non-null parent
+pointing to an existing tool call; this is not by itself native-subagent activity.
+The bridge accepts only the exact heartbeat record shape (`heartbeat: true`,
+nonnegative integer elapsed time, no extra payload), same session, and synthetic
+ID `<owned-call>-heartbeat-<counter>` with the owned wire tool name, or
+`hook-<hook-event>-<owned-call>-heartbeat-<counter>` for `PreToolUse`, `PostToolUse`
+and `PostToolUseFailure`. The parent must belong to the current Pi/MCP ownership
+window, including pending approval. Ownership expires at the next assistant
+message. Unknown/stale parents, malformed IDs, wrong names, native task/subagent
+markers and other parent-marked events still reject. Heartbeats execute no tools
+and publish no conversation content or native checkpoints of their own.
+This compatibility path is based on offline inspection of the installed CLI
+emitters and production-like offline tests; it has not been live-verified with a
+long-running tool or approval prompt.
+
 ## Verification and explicit opt-ins
 
 Offline tests use real Pi sessions, real guard wiring and an external fake SDK
-(and a metadata-only fake executable). They cover the approved native singleton
+(and a metadata-only fake executable). They cover approved plugins and combinations
 through actual guarded write/read and protected-read denial, plus malformed,
 forged, duplicate and managed-forced additional inventories. Run the configured
 `npm test` script with `PI_TEST_AGENT_PACKAGE` pointing to the installed Pi package,
@@ -124,18 +158,25 @@ are **not** enabled by component-policy approval:
 - `PI_CLAUDE_INIT_PROBE=1`: metadata-only initialization, no user prompt; cannot
   establish the complete loaded component inventory.
 - `PI_CLAUDE_INIT_DIAGNOSTIC=1`: one harmless prompt, one request, no Pi actions;
-  captures only bounded/escaped plugin identities and advertised skill names.
-  Stops deliberately at either approved empty or approved singleton init; other
-  inventories reject. It is an identity diagnostic, not bridge acceptance.
+  captures only bounded/escaped plugin identities, advertised skill names, and
+  whether each plugin path is the native registry sentinel (never the actual
+  path value, which may be a filesystem location). Stops deliberately at either
+  approved empty or approved plugin-combination init; other inventories reject with the
+  production isolation failure. It is an identity diagnostic, not bridge
+  acceptance.
 - `PI_CLAUDE_LIVE_SMOKE=1`: bounded guarded-write then protected-read acceptance;
   the protected read only runs if the write succeeds.
 - `PI_CLAUDE_DIRECT_SDK=1`: separately authorized live direct-SDK diagnostic;
   sends a bounded prompt through the official SDK without Pi actions. This is
   diagnostic isolation, not bridge acceptance.
 
-The exact security-default exception and optional-component suppression are
-**offline-verified only**, not live-compatible/acceptance verified. Previous live
-attempts rejected the broader component inventory. No subsequent runtime call is
-implied or authorized by these changes. Claude.ai authentication-route checks
-are not proof of Enterprise entitlement, administrator permission, quota or
-billing treatment; no Enterprise billing claim is made.
+The exact security-default and privacy-default exceptions and
+optional-component suppression are offline-verified; the `cc-plugin-privacy`
+singleton was additionally observed live (CLI 2.1.332 / SDK 0.3.293) with the
+separately authorized one-prompt initialization diagnostic, which then stopped
+deliberately at the approved init. No live write/read acceptance was performed.
+Easel and approved-plugin combinations are offline-tested only, not live acceptance
+verified. No subsequent runtime call is implied or authorized by these changes. Claude.ai
+authentication-route checks are not proof of Enterprise entitlement,
+administrator permission, quota or billing treatment; no Enterprise billing
+claim is made.

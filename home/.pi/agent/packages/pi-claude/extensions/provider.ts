@@ -21,7 +21,7 @@ import { createOutput, type Output } from "./stream.ts";
 import { createRendezvous, MCP_NAME, sdkToolName } from "./mcp.ts";
 import { buildSdkOptions } from "./sdk-options.ts";
 import { nativeSystemPrompt, PROMPT_MODE } from "./prompt.ts";
-import { hasApprovedComponents } from "./components.ts";
+import { componentMismatchReason } from "./components.ts";
 import {
   effectiveSdkEnvironment,
   verifyCliAuthRoute,
@@ -41,10 +41,13 @@ import {
   userContent,
   type WireState,
 } from "./transcript.ts";
-import { parseJson, parseOrThrow } from "./validation.ts";
+import { boundedQuotedIdentity, parseJson, parseOrThrow } from "./validation.ts";
 import { reconstructSession, type ConversationMessage } from "./reconstruction/index.ts";
 import type { RecoveryDiagnostic } from "./reconstruction/schema.ts";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
+
+const unexpectedSurface =
+  "pi-claude: SDK advertised an unexpected native tool, plugin, skill or MCP surface";
 
 export type SessionBinding = {
   cwd: string;
@@ -577,6 +580,7 @@ export function createSessionProvider({
               "pi-claude: invalid SDK session initialization, resume or fork identity",
             );
           const expected = tools.map((tool) => sdkToolName({ name: tool.name })).sort();
+          const componentReason = componentMismatchReason({ value: event });
           if (
             fingerprint({ value: [...event.tools].sort() }) !== fingerprint({ value: expected }) ||
             event.mcp_servers.some(
@@ -587,10 +591,12 @@ export function createSessionProvider({
             ) ||
             event.mcp_servers.length !== 1 ||
             event.permissionMode !== "default" ||
-            !hasApprovedComponents({ value: event })
+            componentReason !== undefined
           )
             throw new Error(
-              "pi-claude: SDK advertised an unexpected native tool, plugin, skill or MCP surface",
+              componentReason === undefined
+                ? unexpectedSurface
+                : `${unexpectedSurface}: ${componentReason}`,
             );
           clearTimeout(generation.startupTimer);
           initialized = true;
@@ -608,8 +614,30 @@ export function createSessionProvider({
           throw new Error("pi-claude: SDK emitted content before session initialization");
         if ("session_id" in event && event.session_id !== sdkId)
           throw new Error("pi-claude: SDK changed session identity");
-        if ("parent_tool_use_id" in event && event.parent_tool_use_id !== null)
-          throw new Error("pi-claude: native Claude subagent events are not permitted");
+        if (event.type === "tool_progress") {
+          if (
+            event.task_id !== undefined ||
+            event.subagent_type !== undefined ||
+            event.subagent_retry !== undefined
+          )
+            throw new Error("pi-claude: native task/subagent tool progress is not permitted");
+          generation.rendezvous.assertProgress({ event });
+          continue; // Ownership-validated informational metadata, never a Pi action.
+        }
+        if ("parent_tool_use_id" in event && event.parent_tool_use_id !== null) {
+          // A parent marker is a rejection signal, not proof that the user
+          // requested a subagent. Preserve the gate and report only event kind
+          // and marker shape so newer runtime metadata can be investigated.
+          const kind = boundedQuotedIdentity({ identity: event.type });
+          const subtype =
+            "subtype" in event && typeof event.subtype === "string"
+              ? boundedQuotedIdentity({ identity: event.subtype })
+              : "<absent>";
+          const marker = typeof event.parent_tool_use_id;
+          throw new Error(
+            `pi-claude: native Claude subagent events are not permitted: rejected non-top-level SDK event type=${kind}, subtype=${subtype}, parent marker=${marker}. This may be native subagent activity or incompatible runtime metadata; report this event classification before changing the isolation policy. Parent IDs and event content are omitted.`,
+          );
+        }
         if (event.type === "stream_event") {
           const active = generation.output;
           if (!active)
@@ -705,13 +733,6 @@ export function createSessionProvider({
           generations.delete(key);
           active.finish({ reason: active.reason });
           return;
-        } else if (event.type === "tool_progress") {
-          if (event.task_id || event.subagent_type || event.subagent_retry)
-            throw new Error("pi-claude: native task/subagent tool progress is not permitted");
-          generation.rendezvous.assertProgress({
-            id: event.tool_use_id,
-            name: event.tool_name,
-          });
         } else handleNotification({ event });
       }
       if (!generation.closed)

@@ -1,4 +1,4 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookEvent, Options, SDKToolProgressMessage } from "@anthropic-ai/claude-agent-sdk";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   CallToolRequestSchema,
@@ -6,11 +6,14 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Tool, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { parseJson, validateJsonObject } from "./validation.ts";
 import { isDeepStrictEqual } from "node:util";
 
 export const MCP_NAME = "pi";
+const CANCELLED_QUERY_TEXT = "Pi cancelled the Claude query";
+export const MALFORMED_HEARTBEAT_ERROR = "pi-claude: malformed owned-tool heartbeat identity";
 export function sdkToolName({ name }: { name: string }) {
   return `mcp__${MCP_NAME}__${name}`;
 }
@@ -22,6 +25,27 @@ const ObjectSchema = Type.Object(
   },
   { additionalProperties: true },
 );
+// CLI 2.1.332 emits these informational frames during guarded work/approval.
+// Strict shape excludes native task/subagent and REPL payloads, even if empty.
+const HeartbeatSchema = Type.Object(
+  {
+    type: Type.Literal("tool_progress"),
+    tool_use_id: Type.String(),
+    tool_name: Type.String(),
+    parent_tool_use_id: Type.String({ minLength: 1 }),
+    elapsed_time_seconds: Type.Integer({ minimum: 0 }),
+    heartbeat: Type.Literal(true),
+    session_id: Type.String({ minLength: 1 }),
+    uuid: Type.String({ minLength: 1 }),
+  } satisfies { [Key in keyof SDKToolProgressMessage]?: TSchema },
+  { additionalProperties: false },
+);
+const TOOL_HOOK_EVENTS = new Set<string>([
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+] satisfies readonly HookEvent[]);
+
 type Pending = {
   name: string;
   arguments: ReturnType<typeof validateJsonObject>;
@@ -181,9 +205,23 @@ export function createRendezvous({
       deadline();
       release();
     },
-    assertProgress({ id, name }: { id: string; name: string }) {
+    assertProgress({ event }: { event: SDKToolProgressMessage }) {
+      let id = event.tool_use_id;
+      let hook = false;
+      if (event.parent_tool_use_id !== null) {
+        if (!Value.Check(HeartbeatSchema, event))
+          throw new Error("pi-claude: parent-marked tool progress is not an approved heartbeat");
+        id = event.parent_tool_use_id;
+        hook = TOOL_HOOK_EVENTS.has(event.tool_name);
+        const prefix = hook ? `hook-${event.tool_name}-${id}-heartbeat-` : `${id}-heartbeat-`;
+        if (
+          !event.tool_use_id.startsWith(prefix) ||
+          !/^(0|[1-9][0-9]*)$/.test(event.tool_use_id.slice(prefix.length))
+        )
+          throw new Error(MALFORMED_HEARTBEAT_ERROR);
+      }
       const pendingName = progressOwnership.get(id) ?? early.get(id)?.name;
-      if (!pendingName || name !== sdkToolName({ name: pendingName }))
+      if (!pendingName || (!hook && event.tool_name !== sdkToolName({ name: pendingName })))
         throw new Error("pi-claude: SDK tool progress does not belong to a pending Pi tool");
     },
     beginAssistantMessage() {
@@ -198,7 +236,7 @@ export function createRendezvous({
       closed = true;
       clearTimeout(timer);
       const cancelled = {
-        content: [{ type: "text", text: "Pi cancelled the Claude query" }],
+        content: [{ type: "text", text: CANCELLED_QUERY_TEXT }],
         isError: true,
       } satisfies CallToolResult;
       for (const call of early.values()) call.resolve(cancelled);

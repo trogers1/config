@@ -1,7 +1,7 @@
 ---
 name: worker
 description: General-purpose implementation agent with full capabilities and isolated context
-model: openai/gpt-6.1-sol
+model: glm-5.3
 profile: builtin:worker
 ---
 

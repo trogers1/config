@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type {
   AccountInfo,
+  HookEvent,
   Options,
   Query,
   SDKMessage,
@@ -69,6 +70,20 @@ export type Scenario =
   | "progress"
   | "foreign-progress"
   | "subagent-progress"
+  | "heartbeat-progress"
+  | "hook-heartbeat-progress"
+  | "post-hook-heartbeat-progress"
+  | "failed-hook-heartbeat-progress"
+  | "leading-zero-heartbeat-progress"
+  | "nonnumeric-heartbeat-progress"
+  | "empty-counter-heartbeat-progress"
+  | "mismatched-hook-heartbeat-progress"
+  | "foreign-heartbeat-progress"
+  | "forged-heartbeat-progress"
+  | "wrong-name-heartbeat-progress"
+  | "native-task-heartbeat-progress"
+  | "wrong-session-heartbeat-progress"
+  | "stale-heartbeat-progress"
   | "wrong-session-progress"
   | "wrong-name-progress"
   | "native-task-progress"
@@ -505,21 +520,61 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
           },
         } satisfies SDKUserMessage;
       }
+      const postResultHeartbeat =
+        selected === "post-hook-heartbeat-progress" ||
+        selected === "failed-hook-heartbeat-progress";
       if (selected.endsWith("progress")) {
         latestProgress = {
           type: "tool_progress",
           tool_use_id: selected === "foreign-progress" ? randomUUID() : delayed.id,
           tool_name: sdkToolName({
-            name: selected === "wrong-name-progress" ? READ_DEFINITION.name : delayed.name,
+            name: selected.startsWith("wrong-name-") ? READ_DEFINITION.name : delayed.name,
           }),
           parent_tool_use_id: selected === "subagent-progress" ? randomUUID() : null,
-          session_id: selected === "wrong-session-progress" ? randomUUID() : sessionId,
+          session_id: selected.startsWith("wrong-session-") ? randomUUID() : sessionId,
           elapsed_time_seconds: 5,
           uuid: randomUUID(),
           ...(selected === "native-task-progress" ? { task_id: randomUUID() } : {}),
           ...(selected === "native-subagent-progress" ? { subagent_type: "native-fixture" } : {}),
         } satisfies SDKMessage;
-        yield latestProgress;
+        if (selected.includes("heartbeat")) {
+          const parent: ToolRequest["id"] =
+            selected === "foreign-heartbeat-progress" ? randomUUID() : delayed.id;
+          const hookEvent: HookEvent | undefined =
+            selected === "post-hook-heartbeat-progress"
+              ? "PostToolUse"
+              : selected === "failed-hook-heartbeat-progress"
+                ? "PostToolUseFailure"
+                : selected === "hook-heartbeat-progress" ||
+                    selected === "mismatched-hook-heartbeat-progress"
+                  ? "PreToolUse"
+                  : undefined;
+          const counter: string =
+            selected === "leading-zero-heartbeat-progress"
+              ? "01"
+              : selected === "nonnumeric-heartbeat-progress"
+                ? "x"
+                : selected === "empty-counter-heartbeat-progress"
+                  ? ""
+                  : "0";
+          latestProgress = {
+            ...latestProgress,
+            heartbeat: true,
+            parent_tool_use_id: parent,
+            tool_use_id:
+              selected === "forged-heartbeat-progress"
+                ? randomUUID()
+                : hookEvent
+                  ? `hook-${hookEvent}-${parent}-heartbeat-${counter}`
+                  : `${parent}-heartbeat-${counter}`,
+            tool_name:
+              selected === "mismatched-hook-heartbeat-progress"
+                ? "PostToolUse"
+                : (hookEvent ?? latestProgress.tool_name),
+            ...(selected === "native-task-heartbeat-progress" ? { task_id: "" } : {}),
+          };
+        }
+        if (!postResultHeartbeat) yield latestProgress;
       }
       for (const call of (selected === "serialized" ? batch : batch.toReversed()).filter(
         (call) => !call.wireName,
@@ -530,6 +585,14 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         const received = await reply;
         observation.results.push({ id: call.id, result: received });
         observation.wireHistory.push(JSON.stringify(received));
+      }
+      if (postResultHeartbeat) {
+        assert(latestProgress, "post-result heartbeat fixture missing progress");
+        assert(
+          observation.deliveredToolIds.length > 0,
+          "post-result heartbeat requires delivered replies",
+        );
+        yield latestProgress;
       }
       if (observation.closed) return;
       if (selected === "mixed-delayed") {
@@ -636,7 +699,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     })) {
       yield event;
       if (
-        selected === "stale-progress" &&
+        (selected === "stale-progress" || selected === "stale-heartbeat-progress") &&
         event.type === "stream_event" &&
         event.event.type === "message_start"
       ) {

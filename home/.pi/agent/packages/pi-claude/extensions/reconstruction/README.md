@@ -34,8 +34,11 @@ Supported conversation content:
 - Signed thinking produced by this provider for the same fully qualified target
   Claude model (not an unresolved target alias), including redacted thinking with
   its opaque native data. The historical actual model is `responseModel ?? model`.
-  Unsigned/foreign/model-mismatched
-  thinking fails rather than being removed, flattened, or given a fake signature.
+  Unsigned/foreign/model-mismatched thinking fails with an actionable error —
+  history index, history provider, history/target models and a missing-signature
+  reason, never thinking content or signatures — rather than being removed,
+  flattened, or given a fake signature. History is preserved and re-attempted
+  only after the foreign thinking is gone; it is never silently discarded.
 
 Unsupported history fails before creating files: system records, text/tool
 signatures without a Claude representation, namespaced tools, deferred assistant

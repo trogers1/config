@@ -2,7 +2,7 @@
 name: reviewer
 description: Code review specialist for quality and security analysis
 tools: read, grep, find, ls, bash
-model: openai/gpt-6.1-sol
+model: glm-5.3
 profile: builtin:read-only
 ---
 

@@ -4,6 +4,7 @@ import type { Static } from "typebox";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { SDK_RUNTIME_METADATA } from "../extensions/cli.ts";
+import { MALFORMED_HEARTBEAT_ERROR } from "../extensions/mcp.ts";
 import { SDK_SETTINGS_ISOLATION } from "../extensions/sdk-options.ts";
 import { PROMPT, RESPONSE_TEXT, SDK_USAGE, WRITE_ARGS } from "./contract.ts";
 import { parseJson, parseOrThrow } from "../extensions/validation.ts";
@@ -532,8 +533,37 @@ test("reconstructed historical messages do not trigger model/tools before accoun
 });
 
 for (const scenario of [
+  "heartbeat-progress",
+  "hook-heartbeat-progress",
+  "post-hook-heartbeat-progress",
+  "failed-hook-heartbeat-progress",
+] satisfies Scenario[]) {
+  test(`${scenario} stays informational while the real guarded tool flow completes`, async () => {
+    configureFake({ next: scenario });
+    active = await createTestSession();
+    await active.session.prompt(PROMPT);
+    const assistant = lastAssistant(active);
+    expect(assistant.stopReason, assistant.errorMessage).toBe("stop");
+    expect(active.session.getLastAssistantText()).toBe(RESPONSE_TEXT);
+    expect(readFileSync(join(active.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
+    expect(observations[0]?.results).toHaveLength(1);
+    expect(observations[0]?.closed).toBe(true);
+  });
+}
+
+for (const scenario of [
   "foreign-progress",
   "subagent-progress",
+  "foreign-heartbeat-progress",
+  "forged-heartbeat-progress",
+  "leading-zero-heartbeat-progress",
+  "nonnumeric-heartbeat-progress",
+  "empty-counter-heartbeat-progress",
+  "mismatched-hook-heartbeat-progress",
+  "wrong-name-heartbeat-progress",
+  "native-task-heartbeat-progress",
+  "wrong-session-heartbeat-progress",
+  "stale-heartbeat-progress",
   "wrong-session-progress",
   "wrong-name-progress",
   "native-task-progress",
@@ -548,5 +578,24 @@ for (const scenario of [
     // query instead of laundering foreign native/subagent/session activity.
     await vi.waitFor(() => expect(observations[0]?.closed).toBe(true));
     expect(active.session.getLastAssistantText()).not.toBe(RESPONSE_TEXT);
+    if (
+      [
+        "leading-zero-heartbeat-progress",
+        "nonnumeric-heartbeat-progress",
+        "empty-counter-heartbeat-progress",
+        "mismatched-hook-heartbeat-progress",
+      ].includes(scenario)
+    )
+      expect(lastAssistant(active).errorMessage).toContain(MALFORMED_HEARTBEAT_ERROR);
+    if (scenario === "subagent-progress") {
+      const assistant = lastAssistant(active);
+      expect(assistant.stopReason).toBe("error");
+      expect(assistant.errorMessage).toContain(
+        "parent-marked tool progress is not an approved heartbeat",
+      );
+      expect(assistant.errorMessage).not.toMatch(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+      );
+    }
   });
 }

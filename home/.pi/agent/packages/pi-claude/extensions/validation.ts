@@ -53,6 +53,33 @@ export function validateJsonObject({
   return input.value;
 }
 
+/** ASCII-only text: JSON.stringify escapes C0, quotes and lone surrogates;
+ * this pass also escapes DEL, bidi/format characters and other non-ASCII
+ * UTF-16 code units so boundary messages cannot smuggle control or lookalike
+ * content. */
+export function asciiEscape({ text }: { text: string }): string {
+  return text.replace(
+    /[\u007f-\uffff]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/** Quote-escaped, ASCII-only rendering of a bounded identity string. */
+export function quotedIdentity({ identity }: { identity: string }): string {
+  return asciiEscape({ text: JSON.stringify(identity) });
+}
+
+export const IDENTITY_CHAR_LIMIT = 256;
+
+export function boundedQuotedIdentity({ identity }: { identity: string }): string {
+  return quotedIdentity({
+    identity:
+      identity.length <= IDENTITY_CHAR_LIMIT
+        ? identity
+        : `${identity.slice(0, IDENTITY_CHAR_LIMIT)}...`,
+  });
+}
+
 export function parseArguments({ text }: { text: string }): JsonObject {
   let value: unknown;
   try {
