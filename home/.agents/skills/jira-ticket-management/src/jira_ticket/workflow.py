@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from . import sprints
-from .core import Failure, authenticated_account, client_for, configuration, strict_json, metadata_id, issue_reference, named_choices, unique_choice
+from .core import Failure, authenticated_account, client_for, configuration, strict_json, metadata_id, issue_reference, named_choices, unique_choice, DEFAULT_CREATE_LABELS
 from .preferences import load_preferences
 from .updater import Updater, equal_field
 
@@ -253,6 +253,7 @@ def run_workflow(*, args):
                 **{k: {'value': v, 'source': 'project preferences'} for k, v in info['preferences'].items()},
                 'assignee': {'value': None, 'source': 'create default; unassigned'},
                 'reporter': {'value': 'authenticated user', 'source': 'create default'},
+                'labels': {'value': list(DEFAULT_CREATE_LABELS), 'source': 'create default; supplied labels are additional, never applied implicitly to updates'},
             }
             if info['current']:
                 issue_id = info['current']['id']

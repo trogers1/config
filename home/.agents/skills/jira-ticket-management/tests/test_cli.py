@@ -262,7 +262,7 @@ class CliTests(unittest.TestCase):
         config.assert_not_called()
         client.assert_not_called()
         example = json.loads(output.getvalue())
-        self.assertEqual(set(example), cli.REQUIRED | {'links', 'assignee'})
+        self.assertEqual(set(example), cli.REQUIRED | {'links', 'assignee', 'labels'})
         self.assertEqual(example['links'], [])
         self.assertEqual(example['story_points'], 'unset')
 

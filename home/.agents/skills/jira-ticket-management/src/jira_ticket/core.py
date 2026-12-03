@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -11,6 +12,62 @@ import httpx
 
 class Failure(Exception):
     """Only locally authored, credential-free messages belong here."""
+
+
+# Only a newly created issue's read-only estimation availability check retries.
+# Never reuse this policy for writes, existing issues, or post-write readback.
+CREATED_ESTIMATION_RETRY_DELAYS = (0.5, 1.0, 2.0)
+DEFAULT_CREATE_LABELS = ('MCP',)
+FIELD_SCHEMA = {'project': 'project', 'issuetype': 'issuetype', 'summary': 'string',
+                'description': 'string', 'assignee': 'user', 'reporter': 'user',
+                'parent': 'issuelink', 'customfield_10004': 'number', 'labels': 'array'}
+
+
+def validated_labels(*, value: object) -> list[str]:
+    message = 'Labels must be an array of unique nonempty strings without whitespace or control characters.'
+    if not isinstance(value, list):
+        raise Failure(message)
+    labels: list[str] = []
+    for label in value:
+        if (not isinstance(label, str) or not label or
+                any(c.isspace() or not c.isprintable() for c in label) or label in labels):
+            raise Failure(message)
+        labels.append(label)
+    return labels
+
+
+def labels_include(*, observed: object, expected: object) -> bool:
+    return set(validated_labels(value=expected)) <= set(validated_labels(value=observed))
+
+
+def check_label_metadata(*, field: object, value: list[str], screen: str) -> None:
+    # Operations remain lifecycle-owned: create uses set, additive edits use add.
+    if not isinstance(field, dict):
+        raise Failure(f'Labels {screen}-field metadata must be an object.')
+    schema = field.get('schema')
+    if (not isinstance(schema, dict) or schema.get('type') != FIELD_SCHEMA['labels']
+            or schema.get('items') != 'string'):
+        raise Failure(f'Labels {screen}-field schema must be an array of strings.')
+    if 'allowedValues' in field:
+        allowed = field['allowedValues']
+        if not isinstance(allowed, list):
+            raise Failure(f'Labels {screen}-field allowed values must be an array.')
+        permitted = [item.get('value') if isinstance(item, dict) else item for item in allowed]
+        if any(label not in permitted for label in value):
+            raise Failure(f'Requested labels are not allowed on this {screen} screen.')
+
+
+class EstimationUnavailable(Failure):
+    remaining_action = (
+        'Wait a few seconds, then recheck the existing ticket and board visibility read-only. '
+        'Prepare a new remaining-work plan and obtain explicit approval before any estimate, '
+        'transition, link or sprint mutation. Do not rerun creation or repeat uncertain writes.')
+
+
+class HttpFailure(Failure):
+    def __init__(self, *, message, status_code):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def configuration(path=None):
@@ -261,7 +318,8 @@ class Creator:
         prefix = 'rest/agile/1.0/' if agile else 'rest/api/3/'
         response = self.client.request(method, prefix + path, **kwargs)
         if not 200 <= response.status_code < 300:
-            raise Failure(f'{method} {path.split("?")[0]} failed: HTTP {response.status_code}.')
+            raise HttpFailure(message=f'{method} {path.split("?")[0]} failed: HTTP {response.status_code}.',
+                              status_code=response.status_code)
         return response.json() if response.content else {}
 
     def pages(self, path, key, *, params=None, agile=False, strict=False, require_total=False):
@@ -451,8 +509,9 @@ class Creator:
             link['status'] = 'verified'
 
     def prepare(self, *, project, summary, description, issue_type, status, points,
-                assignee=None, reporter=None, parent=None, board=None, links=None):
+                assignee=None, reporter=None, parent=None, board=None, links=None, labels=None):
         links = validate_links([] if links is None else links)
+        labels = list(dict.fromkeys((*DEFAULT_CREATE_LABELS, *validated_labels(value=[] if labels is None else labels))))
         if not all(isinstance(v, str) and v.strip() for v in (project, summary, issue_type, status)):
             raise Failure('Project, summary, type and status are required.')
         if not all(c.isalnum() or c in '-_' for c in project):
@@ -489,7 +548,7 @@ class Creator:
         payload = {'project': {'id': project_id}, 'issuetype': {'id': type_id},
                    'summary': summary, 'description': description,
                    'assignee': {'accountId': assigned} if assigned is not None else None,
-                   'reporter': {'accountId': reported}}
+                   'reporter': {'accountId': reported}, 'labels': labels}
         if parent:
             if not all(c.isalnum() or c == '-' for c in parent):
                 raise Failure('Invalid parent key/ID.')
@@ -523,17 +582,22 @@ class Creator:
                 estimate_plan = {'board_id': self.estimate_board(project_data['key'], board),
                                  'field_id': 'customfield_10004', 'value': format(Decimal(points), 'f'),
                                  'expected_value': estimate}
-        expected_schema = {'project': 'project', 'issuetype': 'issuetype', 'summary': 'string',
-                           'description': 'string', 'assignee': 'user', 'reporter': 'user',
-                           'parent': 'issuelink', 'customfield_10004': 'number'}
         for key, value in payload.items():
             field = fields.get(key)
             # Jira may advertise no set operation for issuetype: it is the
             # creation selector already verified against the project's types,
             # not an editable field. All other fields retain writable checks.
+            if key == 'labels':
+                operations = (field or {}).get('operations')
+                if (not isinstance(operations, list) or not all(isinstance(op, str) for op in operations)
+                        or 'set' not in operations):
+                    raise Failure('Labels create metadata must advertise a set operation.')
             writable = key == 'issuetype' or 'operations' not in (field or {}) or 'set' in field['operations']
-            if not field or field.get('schema', {}).get('type') != expected_schema[key] or not writable:
+            if not field or field.get('schema', {}).get('type') != FIELD_SCHEMA[key] or not writable:
                 raise Failure(f'Requested field {key} cannot be set on this create screen.')
+            if key == 'labels':
+                check_label_metadata(field=field, value=value, screen='create')
+                continue
             if value is None and field.get('required'):
                 raise Failure(f'Required field {key} cannot be cleared.')
             allowed = field.get('allowedValues')
@@ -571,6 +635,28 @@ class Creator:
             raise Failure('Direct transition requires additional fields; no values were guessed.')
         return matches[0]
 
+    def created_estimation(self, *, path, params):
+        for delay in (*CREATED_ESTIMATION_RETRY_DELAYS, None):
+            try:
+                return self.request('GET', path, agile=True, params=params)
+            except HttpFailure as exc:
+                if exc.status_code != 404:
+                    raise
+                if delay is None:
+                    raise EstimationUnavailable(
+                        'Jira created the ticket successfully, but its estimate is not currently accessible '
+                        f'through board {params["boardId"]}. The estimation endpoint still returned HTTP 404 '
+                        f'after {len(CREATED_ESTIMATION_RETRY_DELAYS) + 1} read-only checks with '
+                        f'{sum(CREATED_ESTIMATION_RETRY_DELAYS):g} seconds of waiting. '
+                        'A newly created ticket may take a few seconds to become visible to the Agile API '
+                        'while Jira updates its indexes. The cause is unconfirmed; board-filter exclusion '
+                        'or Agile permissions may also be responsible. '
+                        'No estimate write or subsequent workflow step was attempted. '
+                        'Wait a few seconds, then recheck this existing ticket read-only; do not rerun creation. '
+                        'Prepare and approve only the remaining work after availability is verified.') from None
+                time.sleep(delay)
+        raise AssertionError('Created estimation checks exhausted without an outcome.')
+
     def create(self, *, prepared):
         # Once POST begins, any exception is partial/unknown success. Never retry.
         result = {'outcome': 'unknown', 'message': 'Creation outcome unknown; no key is available, so no browser link can be supplied. Reconcile with Jira before any further mutation.'}
@@ -588,7 +674,7 @@ class Creator:
                 result['failed_step'] = 'estimate_precheck'
                 path = 'issue/' + key + '/estimation'
                 params = {'boardId': plan['board_id']}
-                before = self.request('GET', path, agile=True, params=params)
+                before = self.created_estimation(path=path, params=params)
                 if before.get('fieldId') != plan['field_id']:
                     raise Failure('Created issue board estimation field could not be verified; no estimate write attempted.')
                 result['failed_step'] = 'estimate_update'
@@ -617,6 +703,8 @@ class Creator:
                 if isinstance(expected, dict) and name != 'description':
                     attr = 'accountId' if name in ('assignee', 'reporter') else 'id'
                     equal = isinstance(observed, dict) and str(observed.get(attr)) == str(expected[attr])
+                elif name == 'labels':
+                    equal = name in actual and labels_include(observed=observed, expected=expected)
                 else:
                     equal = name in actual and observed == expected
                 if not equal:
@@ -627,6 +715,11 @@ class Creator:
                 self.apply_links(result, created.get('id'))
             result['outcome'] = 'created'
             result.pop('failed_step', None)
+        except EstimationUnavailable as exc:
+            result['message'] = str(exc)
+            result['remaining_action'] = (
+                exc.remaining_action + f' Previously approved work remains pending: Story Points Estimates={prepared["post_create_estimate"]["value"]}'
+                f' and status={prepared["requested_status"]["name"]}.')
         except Failure as exc:
             result['message'] = str(exc)
             if result['outcome'] == 'unknown':
@@ -635,7 +728,7 @@ class Creator:
             result['message'] = 'Request or verification failed; creation, estimate update, status transition or link write may have succeeded. Do not retry creation or repeat uncertain writes.'
             if result['outcome'] == 'unknown':
                 result['message'] += ' No key is available and no browser link can be supplied; reconciliation is required.'
-        if result['outcome'] == 'partial_failure':
+        if result['outcome'] == 'partial_failure' and 'remaining_action' not in result:
             if any(link['status'] == 'unverified' for link in result.get('links', [])):
                 result['message'] += ' Link write attempted but unverified; it may have succeeded. Reconcile before any further link writes.'
             estimate = prepared.get('post_create_estimate', {}).get('value', prepared['payload']['fields'].get('customfield_10004'))

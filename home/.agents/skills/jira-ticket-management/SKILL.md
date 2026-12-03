@@ -26,7 +26,7 @@ The bundled README documents the full contract and legacy commands.
    placeholders, fabricate scope/acceptance criteria, or omit requested content
    to bypass validation. LOE maps to `story_points`; use `sprint: {"select":"current"}`
    only when requested. Configuration supplies preferred type/board, not inferred
-   user intent. Ask exactly one question at a time for genuinely missing intent.
+   user intent. New tickets always include the MCP label; `labels` supplies additional labels. Existing-ticket labels are additive and preserve current labels; omitted/empty labels do not change them or inject creation defaults. Show the resolved labels for approval. Ask exactly one question at a time for genuinely missing intent.
 3. **Prepare:** `jira-ticket prepare --draft FILE --save-plan PLAN`; discover the
    documented existing-target flag in help when updating. Preparation is read-only
    in Jira but writes a private local plan. Let the CLI resolve semantic choices

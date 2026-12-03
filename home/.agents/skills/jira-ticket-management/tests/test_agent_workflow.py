@@ -8,10 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import httpx
 from jira_ticket import cli, workflow
+from jira_ticket.core import CREATED_ESTIMATION_RETRY_DELAYS, DEFAULT_CREATE_LABELS
 from test_sprint_updates import SprintJira
 
 
@@ -30,9 +31,17 @@ class AgentJira(SprintJira):
         self.deny_create_metadata = False
         self.sprint_automation = None
         self.metadata_error = None
+        self.estimation_responses = []
 
     def handle(self, request):
         path = request.url.path
+        if path.endswith('/estimation') and request.method == 'GET' and self.estimation_responses:
+            response = self.estimation_responses.pop(0)
+            if response != 200:
+                self.requests.append(('GET', 'estimation_unavailable'))
+                if response == 'timeout':
+                    raise httpx.ReadTimeout('SECRET', request=request)
+                return httpx.Response(response, json={'SECRET': 'private server response'})
         malformed = {
             'project': ('/rest/api/3/project/ADR', {'id': '../unsafe', 'key': 'ADR'}),
             'status': ('/rest/api/3/project/42/statuses', [{'id': '3', 'statuses': [{'id': '10', 'name': False}]}]),
@@ -287,6 +296,219 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(result['outcome'], 'created')
 
+    def test_creation_defaults_and_additional_labels_are_approved_and_verified(self):
+        for index, labels in enumerate((None, [], [*DEFAULT_CREATE_LABELS, 'security'], ['backend', 'audit'])):
+            with self.subTest(labels=labels):
+                self.plan = self.root / f'labels-{index}.json'
+                self.draft['summary'] = f'Independent label creation {index}'
+                if labels is None:
+                    self.draft.pop('labels', None)
+                else:
+                    self.draft['labels'] = labels
+                expected = list(dict.fromkeys((*DEFAULT_CREATE_LABELS, *(labels or []))))
+                code, preview = self.prepare()
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(preview['plan']['prepared']['payload']['fields']['labels'], expected)
+                code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+                self.assertEqual(code, 0, result)
+                self.assertEqual(self.jira.actual['labels'], expected)
+
+    def test_update_labels_are_additive_atomic_and_do_not_inject_creation_defaults(self):
+        self.jira.actual['labels'] = ['existing']
+        self.draft = {'labels': ['security', 'existing']}
+        code, preview = self.prepare(issue=self.jira.key)
+        self.assertEqual(code, 0, preview)
+        prepared = preview['plan']['prepared']
+        self.assertEqual(prepared['requested_fields']['labels'], ['existing', 'security'])
+        self.assertNotIn('labels', prepared['payload']['fields'])
+        self.assertEqual(prepared['payload']['update']['labels'], [{'add': 'security'}])
+        original = self.jira.handle
+
+        def concurrent_label(*, request):
+            if request.method == 'PUT' and request.url.path.endswith('/issue/999'):
+                self.jira.actual['labels'].append('concurrent')
+            return original(request)
+
+        self.jira.handle = lambda request: concurrent_label(request=request)
+        code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(set(self.jira.actual['labels']), {'existing', 'security', 'concurrent'})
+        self.assertNotIn(DEFAULT_CREATE_LABELS[0], self.jira.actual['labels'])
+        self.assertEqual(len(self.jira.puts), 1)
+
+    def test_update_omitted_empty_and_already_present_labels_do_not_write_labels(self):
+        self.jira.actual['labels'] = ['existing']
+        for index, draft in enumerate(({'summary': 'Changed summary'}, {'labels': []}, {'labels': ['existing']})):
+            self.plan = self.root / f'no-label-write-{index}.json'
+            self.draft = draft
+            before = len(self.jira.puts)
+            code, preview = self.prepare(issue=self.jira.key)
+            self.assertEqual(code, 0, preview)
+            code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+            self.assertEqual(code, 0, result)
+            self.assertEqual(self.jira.actual['labels'], ['existing'])
+            if 'summary' not in draft:
+                self.assertEqual(result['outcome'], 'unchanged')
+                self.assertEqual(len(self.jira.puts), before)
+            else:
+                self.assertEqual(self.jira.puts[-1], {'fields': draft})
+
+    def test_invalid_labels_fail_locally_without_requests(self):
+        creation = dict(self.draft)
+        for labels in (None, 'MCP', [''], ['two words'], ['tab\there'], ['newline\nhere'], [1], [{}], ['same', 'same']):
+            for existing in (False, True):
+                with self.subTest(labels=labels, existing=existing):
+                    self.draft = {'labels': labels} if existing else creation | {'labels': labels}
+                    self.jira.requests.clear()
+                    code, result = self.prepare(issue=self.jira.key if existing else None)
+                    self.assertEqual(code, 1, result)
+                    self.assertEqual(result['errors'][0]['fields'], ['labels'])
+                    self.assertEqual(self.jira.requests, [])
+
+    def test_creation_requires_explicit_label_set_operation(self):
+        field = next(field for field in self.jira.fields if field['fieldId'] == 'labels')
+        for index, operations in enumerate((None, [], 'set', ['add'], ['set', 1])):
+            with self.subTest(operations=operations):
+                self.plan = self.root / f'label-operation-{index}.json'
+                if operations is None:
+                    field.pop('operations', None)
+                else:
+                    field['operations'] = operations
+                code, result = self.prepare()
+                self.assertEqual(code, 1, result)
+                self.assertIn('set operation', result['message'])
+                self.assert_no_writes()
+
+    def test_shared_label_schema_and_allowed_values_on_create_and_update(self):
+        creation = dict(self.draft)
+        cases = [
+            ({'schema': {'type': 'array'}}, False),
+            ({'schema': {'type': 'array', 'items': 'number'}}, False),
+            ({'allowedValues': None}, False),
+            ({'allowedValues': []}, False),
+            ({'allowedValues': 'security'}, False),
+            ({'allowedValues': {}}, False),
+            ({'allowedValues': [*DEFAULT_CREATE_LABELS, 'security']}, True),
+            ({'allowedValues': [{'value': label} for label in (*DEFAULT_CREATE_LABELS, 'security')]}, True),
+        ]
+        for existing in (False, True):
+            for index, (metadata, valid) in enumerate(cases):
+                with self.subTest(existing=existing, metadata=metadata):
+                    self.jira = AgentJira()
+                    self.plan = self.root / f'shared-label-metadata-{existing}-{index}.json'
+                    self.draft = ({} if existing else creation) | {'labels': ['security']}
+                    field = (self.jira.edit['labels'] if existing else
+                             next(field for field in self.jira.fields if field['fieldId'] == 'labels'))
+                    field.update(metadata)
+                    code, result = self.prepare(issue=self.jira.key if existing else None)
+                    self.assertEqual(code, 0 if valid else 1, result)
+                    self.assert_no_writes()
+
+    def test_creation_enforces_present_label_allowed_values_even_when_empty(self):
+        field = next(field for field in self.jira.fields if field['fieldId'] == 'labels')
+        for index, allowed in enumerate(([], None, 'MCP', {}, ['different-label'])):
+            with self.subTest(allowed=allowed):
+                self.plan = self.root / f'label-allowed-invalid-{index}.json'
+                field['allowedValues'] = allowed
+                code, result = self.prepare()
+                self.assertEqual(code, 1, result)
+                self.assertIn('labels', result['message'].casefold())
+                self.assert_no_writes()
+        field['allowedValues'] = list(DEFAULT_CREATE_LABELS)
+        self.plan = self.root / 'label-allowed-valid.json'
+        code, preview = self.prepare()
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(preview['plan']['prepared']['payload']['fields']['labels'], list(DEFAULT_CREATE_LABELS))
+        self.assert_no_writes()
+        self.plan = self.root / 'label-allowed-extra.json'
+        self.draft['labels'] = ['not-permitted']
+        code, result = self.prepare()
+        self.assertEqual(code, 1, result)
+        self.assert_no_writes()
+
+    def test_label_readback_subset_and_failures_through_creation_and_update(self):
+        creation = dict(self.draft)
+        for existing in (False, True):
+            for mode in ('reordered', 'missing', 'malformed'):
+                with self.subTest(existing=existing, mode=mode):
+                    self.jira = AgentJira()
+                    self.plan = self.root / f'label-readback-{existing}-{mode}.json'
+                    target = next(iter(self.jira.targets.values()))
+                    self.draft = ({} if existing else creation) | {
+                        'labels': ['security'], 'status': 'code', 'story_points': 3,
+                        'summary': f'Independent label readback {existing} {mode}',
+                        'sprint': {'select': 'current'},
+                        'links': [{'type': self.jira.link_catalog['issueLinkTypes'][0]['id'],
+                                   'direction': 'outward', 'issue': target['key']}]}
+                    if mode == 'reordered':
+                        self.draft.pop('links')
+                    if existing:
+                        self.jira.actual['labels'] = ['preserved']
+                        self.jira.edit.pop('customfield_10004')
+                    code, preview = self.prepare(issue=self.jira.key if existing else None)
+                    self.assertEqual(code, 0, preview)
+                    original = self.jira.handle
+
+                    def readback(*, request):
+                        response = original(request)
+                        wrote = bool(self.jira.puts) if existing else ('POST', 'issue') in self.jira.requests
+                        if (wrote and request.method == 'GET' and
+                                request.url.path in ('/rest/api/3/issue/999', '/rest/api/3/issue/' + self.jira.key)):
+                            body = response.json()
+                            if 'labels' not in body['fields']:
+                                return response
+                            labels = body['fields']['labels']
+                            if mode == 'reordered':
+                                body['fields']['labels'] = ['automation', *reversed(labels)]
+                            elif mode == 'missing':
+                                unwanted = 'security' if existing else DEFAULT_CREATE_LABELS[0]
+                                body['fields']['labels'] = [label for label in labels if label != unwanted]
+                            else:
+                                body['fields']['labels'] = 'not-an-array'
+                            return httpx.Response(200, json=body)
+                        return response
+
+                    self.jira.handle = lambda request: readback(request=request)
+                    code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+                    if mode == 'reordered':
+                        self.assertEqual(code, 0, result)
+                        self.assertIn(result['outcome'], ('created', 'updated'))
+                    else:
+                        self.assertEqual(code, 1, result)
+                        self.assertEqual(result['outcome'], 'partial_failure')
+                        self.assertTrue(Path(result['execution_claim']).exists())
+                        self.assertEqual(self.jira.sprint_posts, [])
+                        self.assertEqual(self.jira.link_posts, [])
+                        if existing:
+                            self.assertEqual(len(self.jira.puts), 1)
+                            self.assertEqual(self.jira.transition_posts, [])
+                            self.assertFalse(any(method == 'PUT' and path.endswith('/estimation')
+                                                 for method, path in self.jira.requests))
+
+    def test_missing_or_unwritable_label_metadata_prevents_mutation(self):
+        self.jira.fields = [field for field in self.jira.fields if field['fieldId'] != 'labels']
+        code, result = self.prepare()
+        self.assertEqual(code, 1, result)
+        self.assert_no_writes()
+        self.draft = {'labels': ['security']}
+        self.jira.edit['labels']['operations'] = ['set']
+        code, result = self.prepare(issue=self.jira.key)
+        self.assertEqual(code, 1, result)
+        self.assert_no_writes()
+
+    def test_label_write_timeout_is_not_retried_or_followed_by_other_writes(self):
+        self.draft = {'labels': ['security'], 'status': 'code'}
+        code, preview = self.prepare(issue=self.jira.key)
+        self.assertEqual(code, 0, preview)
+        self.jira.failure = 'put_timeout'
+        code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result['outcome'], 'partial_failure')
+        self.assertEqual(result['uncertain_operation'], 'field_update')
+        self.assertEqual(len(self.jira.puts), 1)
+        self.assertEqual(self.jira.transition_posts, [])
+        self.assertTrue(Path(result['execution_claim']).exists())
+
     def test_existing_work_does_not_require_create_permission(self):
         self.jira.deny_create_metadata = True
         code, result = self.invoke(args=['get-info', self.jira.key])
@@ -311,6 +533,109 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'created')
         self.assertEqual(self.jira.actual['customfield_10004'], self.draft['story_points'])
         self.assertEqual(len(self.jira.sprint_posts), 1)
+
+    def test_new_issue_estimation_visibility_recovers_without_repeating_writes(self):
+        self.jira.estimate = None
+        code, prepared = self.prepare()
+        self.assertEqual(code, 0, prepared)
+        self.jira.estimation_responses = [404] * len(CREATED_ESTIMATION_RETRY_DELAYS)
+        with patch('jira_ticket.core.time.sleep') as sleep:
+            code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+        self.assertEqual(sleep.call_args_list, [call(delay) for delay in CREATED_ESTIMATION_RETRY_DELAYS])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result['outcome'], 'created')
+        self.assertEqual(self.jira.actual['customfield_10004'], self.draft['story_points'])
+        self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
+        self.assertEqual(len(self.jira.sprint_posts), 1)
+        estimate_writes = [(method, path) for method, path in self.jira.requests
+                           if method == 'PUT' and path.endswith('/estimation')]
+        self.assertEqual(len(estimate_writes), 1)
+
+    def test_persistent_estimation_404_retains_claim_and_stops_all_followup_writes(self):
+        target = next(iter(self.jira.targets.values()))
+        self.draft['links'] = [{'type': self.jira.link_catalog['issueLinkTypes'][0]['id'],
+                                'direction': 'outward', 'issue': target['key']}]
+        self.jira.estimate = None
+        code, prepared = self.prepare()
+        self.assertEqual(code, 0, prepared)
+        checks = len(CREATED_ESTIMATION_RETRY_DELAYS) + 1
+        self.jira.estimation_responses = [404] * (checks + 1)
+        with patch('jira_ticket.core.time.sleep') as sleep:
+            code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+        self.assertEqual(sleep.call_args_list, [call(delay) for delay in CREATED_ESTIMATION_RETRY_DELAYS])
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result['outcome'], 'partial_failure')
+        self.assertEqual(result['failed_step'], 'estimate_precheck')
+        self.assertEqual(result['key'], self.jira.key)
+        self.assertTrue(result['link'].endswith('/' + self.jira.key))
+        self.assertIn(self.preferences['projects']['ADR']['board'], result['message'])
+        self.assertIn('Jira created the ticket successfully', result['message'])
+        self.assertIn(f'{checks} read-only checks', result['message'])
+        self.assertIn(f'{sum(CREATED_ESTIMATION_RETRY_DELAYS):g} seconds of waiting', result['message'])
+        self.assertIn('while Jira updates its indexes', result['message'])
+        self.assertIn('cause is unconfirmed', result['message'])
+        self.assertIn('No estimate write', result['message'])
+        self.assertIn('Wait a few seconds, then recheck', result['message'])
+        self.assertIn('do not rerun creation', result['message'])
+        self.assertIn('pending_sprint', result)
+        self.assertEqual(self.jira.requests.count(('GET', 'estimation_unavailable')), checks)
+        self.assertEqual([(method, path) for method, path in self.jira.requests if method != 'GET'],
+                         [('POST', 'issue')])
+        claim = Path(result['execution_claim'])
+        receipt = claim.with_name(claim.name.replace('.claim.json', '.receipt.json'))
+        self.assertTrue(claim.exists())
+        saved = json.loads(receipt.read_text())
+        self.assertEqual(saved['failed_step'], 'estimate_precheck')
+        self.assertEqual(saved['remaining_action'], result['remaining_action'])
+        self.assertIn('Wait a few seconds, then recheck', result['remaining_action'])
+        self.assertIn('read-only', result['remaining_action'])
+        self.assertIn('new remaining-work plan', result['remaining_action'])
+        self.assertIn('explicit approval before any estimate, transition, link or sprint mutation',
+                      result['remaining_action'])
+        self.assertNotIn('Manually', result['remaining_action'])
+        self.assertEqual(result['links'][0]['status'], 'pending')
+        self.assertEqual(result['links'][0]['issue']['key'], target['key'])
+        self.assertEqual(saved['links'], result['links'])
+        self.assertEqual(saved['pending_sprint'], result['pending_sprint'])
+        code, replay = self.invoke(args=['execute', '--plan', str(self.plan)])
+        self.assertEqual(code, 1, replay)
+        self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
+
+    def test_estimation_permission_timeout_and_postwrite_404_are_not_retried(self):
+        for failure in (403, 'timeout', 'postwrite'):
+            with self.subTest(failure=failure):
+                self.plan = self.root / (str(failure) + '.json')
+                self.draft['summary'] = 'Independent estimation failure: ' + str(failure)
+                self.jira.estimate = None
+                code, prepared = self.prepare()
+                self.assertEqual(code, 0, prepared)
+                self.jira.requests.clear()
+                self.jira.estimation_responses = [200, 404] if failure == 'postwrite' else [failure, 200]
+                with patch('jira_ticket.core.time.sleep') as sleep:
+                    code, result = self.invoke(args=['execute', '--plan', str(self.plan)])
+                sleep.assert_not_called()
+                self.assertEqual(code, 1, result)
+                self.assertEqual(result['failed_step'],
+                                 'estimate_verification' if failure == 'postwrite' else 'estimate_precheck')
+                self.assertEqual(self.jira.requests.count(('GET', 'estimation_unavailable')), 1)
+                self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
+                writes = [(method, path) for method, path in self.jira.requests
+                          if method == 'PUT' and path.endswith('/estimation')]
+                self.assertEqual(len(writes), 1 if failure == 'postwrite' else 0)
+                self.jira.estimation_responses = []
+
+    def test_existing_issue_estimation_404_is_not_retried(self):
+        self.jira.edit.pop('customfield_10004')
+        self.draft = {'story_points': 3}
+        self.jira.estimation_responses = [404, 404]
+        with patch('jira_ticket.core.time.sleep') as sleep:
+            code, result = self.prepare(issue=self.jira.key)
+        self.assertEqual(code, 1, result)
+        self.assertIn('HTTP 404', result['message'])
+        self.assertEqual(self.jira.requests.count(('GET', 'estimation_unavailable')), 1)
+        sleep.assert_not_called()
+        self.assert_no_writes()
+        self.assertFalse(self.plan.exists())
 
     def test_sprint_automation_drift_is_partial_with_refreshed_canonical_identity(self):
         for name, value in (('summary', 'Automation changed summary'), ('status', self.jira.statuses[0])):

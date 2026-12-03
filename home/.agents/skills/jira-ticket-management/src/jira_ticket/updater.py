@@ -5,14 +5,11 @@ never retried, and use the established immutable issue ID, not its mutable key.
 """
 from decimal import Decimal
 
-from .core import Creator, Failure, assignee_selector, issue_reference, points_value
+from .core import Creator, Failure, assignee_selector, issue_reference, points_value, validated_labels, labels_include, FIELD_SCHEMA, check_label_metadata
 from . import sprints
 
 
-FIELD_SCHEMA = {'project': 'project', 'issuetype': 'issuetype', 'summary': 'string',
-                'description': 'string', 'assignee': 'user', 'reporter': 'user',
-                'parent': 'issuelink', 'customfield_10004': 'number'}
-SUPPORTED = 'summary,description,project,issuetype,status,assignee,reporter,parent,customfield_10004,issuelinks'
+SUPPORTED = 'summary,description,project,issuetype,status,assignee,reporter,parent,customfield_10004,issuelinks,labels'
 
 
 def numeric_id(value):
@@ -20,6 +17,8 @@ def numeric_id(value):
 
 
 def equal_field(name, observed, expected):
+    if name == 'labels':
+        return labels_include(observed=observed, expected=expected)
     if isinstance(expected, dict) and name != 'description':
         attr = 'accountId' if name in ('assignee', 'reporter') else 'id'
         return isinstance(observed, dict) and str(observed.get(attr)) == str(expected[attr])
@@ -72,7 +71,8 @@ class Updater(Creator):
                             'assignee': selected_details(fields.get('assignee'), ('accountId', 'displayName', 'active')),
                             'reporter': selected_details(fields.get('reporter'), ('accountId', 'displayName', 'active')),
                             'parent': selected_details(fields.get('parent'), ('id', 'key')),
-                            'story_points': fields.get('customfield_10004'), 'links': safe_links}}
+                            'story_points': fields.get('customfield_10004'), 'links': safe_links,
+                            'labels': fields.get('labels')}}
 
     def get(self, reference):
         return self.details(self.read_issue(reference))
@@ -81,8 +81,11 @@ class Updater(Creator):
     def check_edit_field(*, metadata, name, value):
         field = metadata.get(name)
         if (not isinstance(field, dict) or field.get('schema', {}).get('type') != FIELD_SCHEMA[name]
-                or 'set' not in field.get('operations', [])):
+                or ('add' if name == 'labels' else 'set') not in field.get('operations', [])):
             raise Failure(f'Requested field {name} cannot be set on this edit screen; unsupported moves require a separately approved Jira UI workflow.')
+        if name == 'labels':
+            check_label_metadata(field=field, value=value, screen='edit')
+            return
         if value is None:
             if field.get('required'):
                 raise Failure(f'Required field {name} cannot be cleared.')
@@ -120,6 +123,13 @@ class Updater(Creator):
         if not isinstance(metadata, dict):
             raise Failure('Invalid edit metadata; expected an unpaginated fields object.')
         requested, payload = {}, {}
+        additions = []
+        if draft.get('labels'):
+            existing = validated_labels(value=old.get('labels'))
+            supplied = validated_labels(value=draft['labels'])
+            additions = [label for label in supplied if label not in existing]
+            requested['labels'] = existing + additions
+            self.check_edit_field(metadata=metadata, name='labels', value=supplied)
         project_id, type_id = str(old['project']['id']), str(old['issuetype']['id'])
         project = old['project']
         selected_type = old['issuetype']
@@ -215,6 +225,8 @@ class Updater(Creator):
                             'value': format(Decimal(str(draft['story_points'])), 'f'), 'expected_value': numeric_points,
                             'write_needed': old.get('customfield_10004') != numeric_points}
         for name, value in requested.items():
+            if name == 'labels':
+                continue # Atomic add operations preserve concurrent label additions.
             if name == 'customfield_10004' and estimate:
                 continue
             self.check_edit_field(metadata=metadata, name=name, value=value)
@@ -223,7 +235,7 @@ class Updater(Creator):
         for name, field in metadata.items():
             if not isinstance(field, dict):
                 raise Failure('Malformed edit field metadata.')
-            if payload and field.get('required') and name not in requested and old.get(name) in (None, '', []):
+            if (payload or additions) and field.get('required') and name not in requested and old.get(name) in (None, '', []):
                 raise Failure('A required edit field has no existing or supplied value; no values were invented.')
         status, transition = None, None
         if 'status' in draft:
@@ -245,7 +257,8 @@ class Updater(Creator):
                 link['status'] = 'verified' if (link['type']['id'], link['direction'], link['issue']['id'], link['issue']['key']) in existing else 'pending'
         return {'id': issue_id, 'key': current['key'], 'link': self.issue_link(key=current['key']),
                 'current': self.details(current)['details'], 'requested_fields': requested,
-                'payload': {'fields': payload}, 'estimate': estimate, 'requested_status': status,
+                'payload': {'fields': payload, **({'update': {'labels': [{'add': label} for label in additions]}} if additions else {})},
+                'estimate': estimate, 'requested_status': status,
                 'transition': transition, 'links': links,
                 **({'sprint': sprint} if sprint else {}),
                 'note': 'Omitted fields unchanged. No generic clearing. Execution: inline edit, estimate, direct status transition, optional exact sprint operation, then link additions. All preparation is read-only; update revalidates live metadata on every invocation. Sprint approval binds the exact supplied ID, never a rollover.'}
@@ -298,14 +311,15 @@ class Updater(Creator):
         if sprint:
             result['sprint'] = {**sprint, 'status': 'pending'}
         try:
-            if fields:
+            if fields or prepared['payload'].get('update'):
                 result['failed_step'] = 'field_update'
                 result['uncertain_operation'] = 'field_update'
                 result['writes'] += 1
-                self.request('PUT', 'issue/' + result['id'], json={'fields': fields})
+                self.request('PUT', 'issue/' + result['id'], json=prepared['payload'])
                 result['failed_step'] = 'field_verification'
                 actual = self.refresh(result)
-                for name, value in fields.items():
+                for name, value in {**fields, **({'labels': prepared['requested_fields']['labels']}
+                                               if prepared['payload'].get('update') else {})}.items():
                     if name not in actual or not equal_field(name, actual.get(name), value):
                         raise Failure(f'Requested field {name} failed verification.')
                 result.pop('uncertain_operation', None)

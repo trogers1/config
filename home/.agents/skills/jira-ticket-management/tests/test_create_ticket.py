@@ -22,6 +22,8 @@ class Jira:
         schemas = {'project': 'project', 'issuetype': 'issuetype', 'summary': 'string',
                    'description': 'string', 'assignee': 'user', 'reporter': 'user', 'parent': 'issuelink'}
         self.fields = [{'fieldId': k, 'schema': {'type': v}, 'required': k not in ('parent', 'assignee'), 'operations': ['set']} for k, v in schemas.items()]
+        self.fields.append({'fieldId': 'labels', 'schema': {'type': 'array', 'items': 'string'},
+                            'required': False, 'operations': ['set', 'add']})
         # Estimates deliberately only appear on the second metadata page.
         self.estimate = {'fieldId': 'customfield_10004', 'schema': {'type': 'number'}, 'operations': ['set']}
         self.catalog = [{'id': 'customfield_10004', 'name': 'Story Points Estimates', 'schema': {'type': 'number'}},
@@ -264,7 +266,11 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
                 self.assertIn(result['failed_step'], ('estimate_precheck', 'estimate_update', 'estimate_verification'))
                 self.assertIn('Story Points Estimates=3.5', result['remaining_action'])
-                self.assertIn('Manually repair', result['remaining_action'])
+                if error == 'get':
+                    self.assertIn('explicit approval', result['remaining_action'])
+                    self.assertNotIn('Manually repair', result['remaining_action'])
+                else:
+                    self.assertIn('Manually repair', result['remaining_action'])
                 self.assertEqual(self.jira.requests.count(('POST', 'issue')), 1)
                 self.assertLessEqual(self.jira.requests.count(('PUT', 'agile/issue/ADR-999/estimation')), 1)
                 self.assertNotIn(('POST', 'issue/ADR-999/transitions'), self.jira.requests)

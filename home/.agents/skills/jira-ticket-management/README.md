@@ -98,6 +98,28 @@ clarification; neither the agent nor CLI chooses the first result. LOE is user
 wording for `story_points`, not an additional draft field. Do not change an
 estimate or omit a requested sprint just to make validation pass.
 
+### Labels
+
+Every new ticket includes the `MCP` label, including when `labels` is omitted or
+`[]`. Supply additional labels with `"labels": ["security", "oauth"]`; creation
+merges them with the default and shows the full label list in the approval
+payload. Supplying `MCP` explicitly does not duplicate it. This default applies
+to all projects handled by this CLI.
+
+Existing-ticket drafts accept the same array, but labels are **additive**:
+existing labels are preserved, no creation default is injected, and omitted,
+empty, or already-present labels cause no label write. Updates use Jira's
+atomic label-add operations instead of replacing the label list, preserving
+concurrent additions. The preview shows the preserved and requested labels.
+
+Labels must be unique nonempty strings without whitespace or control characters.
+Null, strings instead of arrays, and duplicate entries are rejected locally.
+Create/edit metadata must advertise the appropriate string-array schema and
+write operation; inaccessible or unwritable label fields stop before mutation.
+Requested labels are verified as a subset of readback, so Jira automation may
+add other labels without causing destructive replacement or false failure.
+Label removal/replacement is not supported.
+
 ### Local project preferences
 
 Non-secret preferences live at
@@ -364,7 +386,7 @@ Preparation reads project/type/status metadata, **all pages** of create fields, 
 
 Story points use the **exact** numeric `Story Points Estimates`, verified as `customfield_10004`. Never substitute `Story point estimate` (`customfield_14308`) or similarly named fields. If writable on the paginated create screen, points are inline. Otherwise preparation fully paginates project Agile boards and verifies configuration estimator ID/name, requiring one eligible board or an explicitly verified board override. Preflight displays `post_create_estimate` separately from the payload. A populated estimate on an existing issue does not prove create/edit writability; no generic edit API bypass is supported.
 
-After creation, **before transitioning**, the helper reads Agile issue estimation on the verified board and checks the exact field, PUTs a string-valued estimate (e.g. `{"value":"2"}`), then verifies Agile and issue field readback. Post-create availability/permissions/write/readback failures retain the existing key/link for manual recovery; writes are never retried.
+After creation, **before transitioning**, the helper reads Agile issue estimation on the verified board and checks the exact field, PUTs a string-valued estimate (e.g. `{"value":"2"}`), then verifies Agile and issue field readback. Only HTTP 404 from this new-issue, pre-write estimation GET is retried: at most four checks, waiting 0.5, 1 and 2 seconds. This can accommodate short visibility delays; it does not establish the cause of a 404 or guarantee board membership. Persistent 404 reports the board, confirms no estimate/subsequent write was attempted, and requires read-only reconciliation followed by a newly approved remaining-work plan. Other errors, existing-issue checks, and post-write verification are not retried. Post-create availability/permissions/write/readback failures retain the existing key/link and execution claim for recovery; writes are never retried.
 
 Status belongs to the selected project's type, but typically cannot be set in the create payload. After one create POST, the helper reads status, skips transitioning if already at target, otherwise requires exactly one direct transition with no unsupplied required fields. No guessed intermediate transitions. Preflight cannot guarantee post-create board membership or a unique transition; such failures are partial success, not permission to create a duplicate.
 

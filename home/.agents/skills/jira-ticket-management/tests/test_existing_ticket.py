@@ -25,7 +25,7 @@ class ExistingJira(Jira):
                        'description': text_adf('Current\n\nfull description'),
                        'assignee': {'accountId': 'existing-assignee', 'displayName': 'Original Assignee'},
                        'reporter': {'accountId': 'existing-reporter', 'displayName': 'Original Reporter'},
-                       'customfield_10004': 1.0, 'issuelinks': []}
+                       'customfield_10004': 1.0, 'issuelinks': [], 'labels': []}
         self.edit = {f['fieldId']: copy.deepcopy(f) for f in self.fields + [self.estimate]}
         self.estimate_value = 1.0
         self.puts = []
@@ -68,6 +68,10 @@ class ExistingJira(Jira):
                 self.puts.append(body)
                 if self.failure == 'put_http':
                     return httpx.Response(400, json={'SECRET': 'server exception'})
+                for operation in body.get('update', {}).get('labels', []):
+                    assert set(operation) == {'add'}
+                    if operation['add'] not in self.actual['labels']:
+                        self.actual['labels'].append(operation['add'])
                 for name, value in body['fields'].items():
                     self.actual[name] = copy.deepcopy(value)
                     if name == 'project':
@@ -191,7 +195,7 @@ class ExistingCliTests(unittest.TestCase):
             self.assertEqual(result['key'], 'ADR-999')
             self.assertEqual(result['link'], 'https://browser.example/browse/ADR-999')
             details = result['details']
-            self.assertEqual(set(details), {'summary', 'description', 'project', 'type', 'status', 'assignee', 'reporter', 'parent', 'story_points', 'links'})
+            self.assertEqual(set(details), {'summary', 'description', 'project', 'type', 'status', 'assignee', 'reporter', 'parent', 'story_points', 'links', 'labels'})
             self.assertEqual(details['description'], self.jira.actual['description'])
             self.assertEqual(details['story_points'], 1)
             self.assertEqual(details['links'][0]['direction'], 'outward')

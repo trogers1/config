@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from . import __version__
-from .core import Creator, DuplicateKeys, Failure, NonFiniteNumber, assignee_selector, authenticated_account, client_for, literal_text, strict_json, configuration, issue_reference, points_value, text_adf, validate_adf, validate_links
+from .core import Creator, DuplicateKeys, Failure, NonFiniteNumber, assignee_selector, authenticated_account, client_for, literal_text, strict_json, configuration, issue_reference, points_value, text_adf, validate_adf, validate_links, validated_labels, DEFAULT_CREATE_LABELS
 from .updater import Updater
 from . import sprints
 from .search import search
@@ -13,7 +13,7 @@ from . import comments
 
 
 REQUIRED = {'summary', 'description', 'type', 'status', 'story_points'}
-OPTIONAL = {'project', 'assignee', 'reporter', 'parent', 'board', 'links'}
+OPTIONAL = {'project', 'assignee', 'reporter', 'parent', 'board', 'links', 'labels'}
 
 
 class DraftFailure(Failure):
@@ -34,7 +34,7 @@ def example_draft():
     return {'summary': 'Example only: document a local setup workflow',
             'description': 'Example only; do not create this ticket.\n\nReplace this with the complete user-approved description.',
             'type': 'VERIFIED_TYPE_ID_OR_NAME', 'status': 'VERIFIED_STATUS_ID_OR_NAME',
-            'story_points': 'unset', 'assignee': None, 'links': []}
+            'story_points': 'unset', 'assignee': None, 'links': [], 'labels': list(DEFAULT_CREATE_LABELS)}
 
 
 def load_draft(*, path=None, update=False, value=None):
@@ -66,6 +66,11 @@ def load_draft(*, path=None, update=False, value=None):
             draft['sprint'] = sprints.validate_request(value=draft['sprint'])
         except Failure as exc:
             raise invalid(str(exc), 'sprint') from None
+    if 'labels' in draft:
+        try:
+            validated_labels(value=draft['labels'])
+        except Failure as exc:
+            raise invalid(str(exc), 'labels') from None
     if 'links' in draft:
         try:
             validate_links(draft['links'])
@@ -76,7 +81,7 @@ def load_draft(*, path=None, update=False, value=None):
             draft['assignee'] = assignee_selector(value=draft['assignee'])
         except Failure as exc:
             raise invalid(str(exc), 'assignee') from None
-    for key in sorted((REQUIRED - {'description', 'story_points'}) | (OPTIONAL - {'links', 'assignee'})):
+    for key in sorted((REQUIRED - {'description', 'story_points'}) | (OPTIONAL - {'links', 'assignee', 'labels'})):
         if key in draft and (not isinstance(draft[key], str) or not draft[key].strip()):
             raise invalid('This field must be a nonempty string; omit unused optional fields rather than using null.', key)
     if 'summary' in draft and len(draft['summary']) > 255:
@@ -114,7 +119,7 @@ def load_draft(*, path=None, update=False, value=None):
         return draft | {'description': description}
     return dict(project=draft.get('project'), summary=draft['summary'], description=description,
                 issue_type=draft['type'], status=draft['status'], points=str(points),
-                **{key: draft.get(key) for key in ('assignee', 'reporter', 'parent', 'board', 'links')})
+                **{key: draft.get(key) for key in ('assignee', 'reporter', 'parent', 'board', 'links', 'labels')})
 
 
 def parser_for_cli():
@@ -149,7 +154,7 @@ def parser_for_cli():
         else:
             sub.add_argument('--plan', type=Path, required=True)
     commands.add_parser('draft-example', help='Print a safe JSON draft example offline; no configuration or requests',
-                        description='Print a JSON example, not an approved ticket. Create requires summary, description (literal string or ADF), type, status, story_points (JSON number or unset). With --update: partial draft, create keys plus sprint {action: add|remove, id: VERIFIED_ACTIVE_SPRINT_ID}, at least one key; discover with sprints TARGET [--board ID]. Sprint approval binds that exact active ID; additional active/future displacement is rejected, closed history preserved. Board may be sprint context without points. Otherwise: omitted fields unchanged, no identity defaults; assignee null/blank explicitly unassigns; unset points and [] links are no-ops. Assignee: omitted on create means UNASSIGNED; null/blank unassigns; email resolves exactly one active user (or use id:ACCOUNT_ID/exact display name). Optional string selectors: project, reporter, parent, board (only with numeric Agile estimate). Optional links array (or []): each object has exactly type (verified link type ID/unique name), direction (inward/outward from target ticket perspective), issue (existing Jira key/ID). Discover labels with jira-ticket link-types and approve natural-language relationships; no synthetic/batch targets. Never include credentials.',
+                        description='Print a JSON example, not an approved ticket. Create requires summary, description (literal string or ADF), type, status, story_points (JSON number or unset). With --update: partial draft, create keys plus sprint {action: add|remove, id: VERIFIED_ACTIVE_SPRINT_ID}, at least one key; discover with sprints TARGET [--board ID]. Sprint approval binds that exact active ID; additional active/future displacement is rejected, closed history preserved. Board may be sprint context without points. Otherwise: omitted fields unchanged, no identity defaults; assignee null/blank explicitly unassigns; unset points and [] links are no-ops. Assignee: omitted on create means UNASSIGNED; null/blank unassigns; email resolves exactly one active user (or use id:ACCOUNT_ID/exact display name). Optional string selectors: project, reporter, parent, board (only with numeric Agile estimate). Optional links array (or []): each object has exactly type (verified link type ID/unique name), direction (inward/outward from target ticket perspective), issue (existing Jira key/ID). New tickets always include MCP plus supplied labels; update labels are additive and preserve existing labels (empty list is a no-op). Discover relationship labels with jira-ticket link-types and approve natural-language relationships; no synthetic/batch targets. Never include credentials.',
                         epilog='Example: jira-ticket draft-example > draft.json; replace example values and obtain approval.')
     commands.choices['draft-example'].add_argument('--update', action='store_true', help='Partial update example: omitted fields unchanged; assignee null/blank unassigns; no create defaults')
     search_command = commands.add_parser('search', help='Read-only raw JQL search with explicit token pagination',
