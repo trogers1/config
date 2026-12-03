@@ -29,6 +29,7 @@
   "home/.claude/skills/review-policy",
   "home/.claude/skills/start-ticket",
   "home/.claude/skills/testing",
+  "home/.claude/skills/tests",
   "home/.claude/skills/types",
   "home/.pi/agent/packages/pi-guard-subagents/agents/explore.md",
   "home/.pi/agent/packages/pi-guard-subagents/agents/planner.md",

@@ -1,8 +1,9 @@
 # Taylor's defaults
 
 Always-on preferences for every repository. Project instructions take
-precedence. Detailed guidance lives in the `code` and `types` snippets and the
-`testing`, `review-policy`, and `flow-review` skills.
+precedence. Detailed standards live in the `code`, `types`, `patterns`, and `tests`
+snippets; task workflows live in the `testing`, `review-policy`, and `flow-review`
+skills.
 
 ## Implementation
 
@@ -28,10 +29,7 @@ precedence. Detailed guidance lives in the `code` and `types` snippets and the
 
 ## Testing
 
-- Test behavior through the real public entry point, as production-like as
-  possible: real wiring, realistic config and data, fakes rather than mocked
-  internals.
-- Tests should survive a rewrite of the implementation. Drop to unit tests only
-  for genuinely complex logic or edge cases the boundary cannot reach.
-- Validate boundary inputs against a schema so test fixtures cannot drift from
-  what production receives.
+- Before writing or reviewing tests, read `~/.agents/snippets/tests.md` in full.
+  It owns the testing standards: behavioral public-entry tests, real dependencies
+  first, justified test doubles, and explicit limits on what verification proves.
+- Use the `testing` skill for dedicated suite audits and refactors.

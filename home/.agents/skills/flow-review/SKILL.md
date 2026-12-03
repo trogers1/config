@@ -6,7 +6,9 @@ description: >-
 ---
 
 
-I like comprehensive, behavioral testing that is as production-like as possible. I also like implementation to be as simple, extremely typesafe, config-derived and obvious as possible. Any hard-coding, redefining, or type casting are red-flags. So:
+Apply the canonical testing standards in `~/.agents/snippets/tests.md`; the shared
+review policy below requires every reviewer to read them in full. I also like
+implementation to be as simple, extremely typesafe, config-derived and obvious as possible. Any hard-coding, redefining, or type casting are red-flags. So:
 
 - Typecasting outside of a typebox validation function (or similar) IS A RED FLAG
 - Hard coded values that exist elsewhere ARE RED FLAGS

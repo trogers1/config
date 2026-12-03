@@ -22,6 +22,7 @@ code, and apply them subject to repository instructions:
 - `~/.agents/snippets/code.md` (Code Style)
 - `~/.agents/snippets/types.md` (Typesafety and Casting)
 - `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse)
+- `~/.agents/snippets/tests.md` (Testing Standards)
 
 Inspect the surrounding subsystem, including unchanged implementations and their
 call sites, for existing patterns before approving a new one. Require the reuse,
@@ -52,8 +53,9 @@ below, and include its assignment explicitly in the delegated task:
   existing owner instead.
 
 These are priorities, not ownership boundaries: **both reviewers inspect the
-full change and apply all three required snippets**. Neither may skip correctness,
-pattern discovery, or type/style checks because the other has that emphasis.
+full change and apply all required snippets**. Neither may skip correctness,
+pattern discovery, testing standards, or type/style checks because the other has
+that emphasis.
 Keep these assignments in this shared policy; review and orchestration skills
 should reference it rather than duplicate reviewer definitions or launch rules.
 If another agent is used for a review, include the same full-scope requirements

@@ -16,7 +16,7 @@ Do NOT use the subagent tool — nested delegation is disabled.
 
 Strategy:
 
-1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), and `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
+1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse), and `~/.agents/snippets/tests.md` (Testing Standards) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
 2. Run `git diff` to see recent changes (if applicable)
 3. Read the modified files and trace the surrounding subsystem, including unchanged shared definitions, sibling implementations, and call sites. Independently search for existing patterns before accepting any new one.
 4. Check for bugs, security issues, code smells, and compliance with all required snippets, subject to repository instructions.
