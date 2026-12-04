@@ -385,22 +385,25 @@ export function createSessionProvider({
           clearTimeout(generation.correctionTimer);
           releaseInput?.();
           inputReady.resolve(); // unblock the iterable, but closed queries never yield
-          controller.abort();
-          await rendezvous.close();
-          const sdk = generation.sdk;
-          if (sdk) {
-            let timer: ReturnType<typeof setTimeout> | undefined;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const sdk = generation.sdk;
+            // interrupt() writes to the transport. Bound that attempt before
+            // aborting, then settle MCP calls only once writes are disabled.
+            if (sdk && interrupt)
+              await Promise.race([
+                sdk.interrupt(),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, 500);
+                }),
+              ]);
+          } finally {
+            clearTimeout(timer);
+            controller.abort();
             try {
-              if (interrupt)
-                await Promise.race([
-                  sdk.interrupt(),
-                  new Promise<void>((resolve) => {
-                    timer = setTimeout(resolve, 500);
-                  }),
-                ]);
+              await rendezvous.close();
             } finally {
-              clearTimeout(timer);
-              sdk.close();
+              generation.sdk?.close();
             }
           }
         },

@@ -12,7 +12,7 @@ import { parseJson, validateJsonObject } from "./validation.ts";
 import { isDeepStrictEqual } from "node:util";
 
 export const MCP_NAME = "pi";
-const CANCELLED_QUERY_TEXT = "Pi cancelled the Claude query";
+export const CANCELLED_QUERY_TEXT = "Pi cancelled the Claude query";
 export const MALFORMED_HEARTBEAT_ERROR = "pi-claude: malformed owned-tool heartbeat identity";
 export function sdkToolName({ name }: { name: string }) {
   return `mcp__${MCP_NAME}__${name}`;

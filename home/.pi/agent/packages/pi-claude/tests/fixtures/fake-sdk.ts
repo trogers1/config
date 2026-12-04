@@ -15,7 +15,7 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_NAME, sdkToolName } from "../../extensions/mcp.ts";
+import { CANCELLED_QUERY_TEXT, MCP_NAME, sdkToolName } from "../../extensions/mcp.ts";
 import { SDK_RUNTIME_METADATA } from "../../extensions/cli.ts";
 import { WrittenRecordSchema, type WrittenRecord } from "../../extensions/reconstruction/schema.ts";
 import { parseJson } from "../../extensions/validation.ts";
@@ -123,8 +123,12 @@ export type Observation = {
   tools: string[];
   closed: boolean;
   interrupted: boolean;
+  liveCancelledReplies: number;
   initContinuationReached: boolean;
 };
+export const INTERRUPT_FAILURE = "SDK interrupt control request failed";
+type InterruptBehavior = "ack" | "hang" | "reject";
+let interruptBehavior: InterruptBehavior = "ack";
 let scenario: Scenario = "text";
 let sequence: Scenario[] = [];
 // Sanitized current CLI 2.1.301 / SDK 0.3.293 accountInfo observation:
@@ -149,6 +153,7 @@ export function configureFake({
   account = SDK_ACCOUNT_METADATA,
   failAccount,
   rawInit = {},
+  interrupt = "ack",
 }: {
   next: Scenario;
   reset?: boolean;
@@ -156,7 +161,9 @@ export function configureFake({
   account?: AccountInfo;
   failAccount?: typeof accountFailure;
   rawInit?: Record<string, unknown>;
+  interrupt?: InterruptBehavior;
 }) {
+  interruptBehavior = interrupt;
   initOverrides = rawInit;
   accountMetadata = account;
   accountFailure = failAccount;
@@ -177,6 +184,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
   const model = options.model;
   assert(model, "Owned provider must select an SDK model");
   const selected = scenario;
+  const interrupt = interruptBehavior;
   const metadata = structuredClone(accountMetadata);
   const failure = accountFailure;
   const rawInit = structuredClone(initOverrides);
@@ -215,6 +223,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     tools: [],
     closed: false,
     interrupted: false,
+    liveCancelledReplies: 0,
     initContinuationReached: false,
   };
   observations.push(observation);
@@ -434,6 +443,13 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
           })
           .then((value) => {
             const result = CallToolResultSchema.parse(value);
+            if (
+              result.content.some(
+                (part) => part.type === "text" && part.text === CANCELLED_QUERY_TEXT,
+              ) &&
+              options.abortController?.signal.aborted !== true
+            )
+              observation.liveCancelledReplies++;
             // MCP transport resolves independently of the paused SDK event
             // iterator (and of Pi's public provider-stream observers).
             observation.deliveredToolIds.push(call.id);
@@ -714,7 +730,12 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
   })();
   return Object.assign(generator, {
     interrupt: async () => {
+      // SDK 0.3.293 interrupt() writes a control request; its transport rejects
+      // writes after abort. Keep this network-free double faithful to that rule.
+      if (options.abortController?.signal.aborted) throw new Error("Operation aborted");
       observation.interrupted = true;
+      if (interrupt === "reject") throw new Error(INTERRUPT_FAILURE);
+      if (interrupt === "hang") await new Promise<void>(() => {});
       stopped.resolve();
       return undefined;
     },

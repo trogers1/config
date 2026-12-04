@@ -18,6 +18,7 @@ import {
 } from "./contract.ts";
 import {
   configureFake,
+  INTERRUPT_FAILURE,
   observations,
   PAYLOAD_SECRETS,
   type Scenario,
@@ -168,6 +169,7 @@ for (const duringTools of [false, true]) {
     await aborted;
     await pending;
     expect(observations[0]?.closed).toBe(true);
+    expect(observations[0]?.liveCancelledReplies).toBe(0);
     const completedResults = run.session.messages.filter(
       (message) => message.role === "toolResult",
     );
@@ -181,6 +183,96 @@ for (const duringTools of [false, true]) {
       expect(completedResults.length).toBeGreaterThan(0);
       for (const completed of completedResults) expect(recovered).toContain(completed.toolCallId);
     } else expect(recovered).toContain(IN_FLIGHT_TEXT);
+  });
+}
+
+test("steering during a guarded tool rebuilds the paused query and completes the same Pi run", async () => {
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const steering = "Continue the review with the updated instructions.";
+  const run = await setup({
+    scenario: "parked",
+    extensions: [
+      (pi) => {
+        pi.on("tool_call", async () => {
+          entered.resolve();
+          await released.promise;
+        });
+      },
+    ],
+  });
+  const pending = run.session.prompt(PROMPT);
+  try {
+    await Promise.race([
+      entered.promise,
+      pending.then(() => {
+        throw new Error(`Run ended before steering: ${lastAssistant(run).errorMessage}`);
+      }),
+    ]);
+    configureFake({ next: "text", reset: false });
+    await run.session.steer(steering);
+  } finally {
+    released.resolve();
+  }
+  await pending;
+  successful({ run });
+  expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
+  expect(
+    run.session.messages.some(
+      (message) => message.role === "assistant" && message.stopReason === "error",
+    ),
+  ).toBe(false);
+  expect(observations).toHaveLength(2);
+  expect(observations[0]?.interrupted).toBe(true);
+  expect(observations[0]?.liveCancelledReplies).toBe(0);
+  const reconstructed = JSON.stringify(observations.at(-1)?.resumedRecords);
+  expect(reconstructed).toContain(PROMPT);
+  expect(reconstructed).toContain(WRITE_ARGS.content);
+  expect(JSON.stringify(observations.at(-1)?.inputs)).toContain(steering);
+  await run.session.prompt("Continue after the steered run.");
+  successful({ run });
+});
+
+for (const interrupt of ["hang", "reject"] satisfies NonNullable<
+  Parameters<typeof configureFake>[0]["interrupt"]
+>[]) {
+  test(`steering cleanup remains bounded and drops cancelled replies when interrupt controls ${interrupt}`, async () => {
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const run = await setup({
+      extensions: [
+        (pi) => {
+          pi.on("tool_call", async () => {
+            entered.resolve();
+            await released.promise;
+          });
+        },
+      ],
+    });
+    configureFake({ next: "parked", interrupt });
+    const pending = run.session.prompt(PROMPT);
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error(`Run ended before interrupt test: ${lastAssistant(run).errorMessage}`);
+        }),
+      ]);
+      configureFake({ next: "text", reset: false });
+      await run.session.steer("Continue after interrupted tool cleanup.");
+    } finally {
+      released.resolve();
+    }
+    await pending;
+    const closed = observations[0];
+    expect(closed?.interrupted).toBe(true);
+    expect(closed?.closed).toBe(true);
+    expect(closed?.options.abortController?.signal.aborted).toBe(true);
+    expect(closed?.liveCancelledReplies).toBe(0);
+    if (interrupt === "reject") {
+      expect(lastAssistant(run).stopReason).toBe("error");
+      expect(lastAssistant(run).errorMessage).toContain(INTERRUPT_FAILURE);
+    } else successful({ run });
   });
 }
 
