@@ -57,7 +57,7 @@
       "Bash(node -e *)",
       "Bash(rm *)"
     ],
-    "defaultMode": "acceptEdits"
+    "defaultMode": "auto"
   },
   "hooks": {
     "SessionStart": [
