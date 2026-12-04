@@ -12,6 +12,11 @@ const timestamp = Type.String({
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 });
 const identifier = Type.String({ pattern: "^[a-zA-Z0-9_-]{1,128}$" });
+/** Claude wire tool-use IDs. Reconstruction maps incompatible Pi history IDs onto this. */
+export const ClaudeToolUseIdSchema = identifier;
+// Pi history keeps provider-native call IDs verbatim (OpenAI Responses joins call and
+// item IDs with `|`). Opaque, but bounded printable ASCII without whitespace.
+const piToolCallId = Type.String({ pattern: "^[\\x21-\\x7e]{1,512}$" });
 const TextBlockSchema = Type.Object({ type: Type.Literal("text"), text: Type.String() }, closed);
 export const ImageBlockSchema = Type.Object(
   {
@@ -368,7 +373,7 @@ const piUsage = Type.Object({
 const piTool = Type.Object(
   {
     type: Type.Literal("toolCall"),
-    id: identifier,
+    id: piToolCallId,
     name: identifier,
     arguments: Type.Record(Type.String(), piJsonValue),
     thoughtSignature: Type.Optional(Type.String()),
@@ -415,7 +420,7 @@ export const PiConversationSchema = Type.Array(
     Type.Object({
       role: Type.Literal("toolResult"),
       timestamp: Type.Number(),
-      toolCallId: identifier,
+      toolCallId: piToolCallId,
       toolName: identifier,
       isError: Type.Boolean(),
       content: Type.Array(Type.Union([piText, piImage])),

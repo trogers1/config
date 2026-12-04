@@ -28,8 +28,14 @@ Supported conversation content:
 - User and assistant text, with its original ordering and content.
 - Base64 PNG/JPEG/GIF/WebP user and tool-result images, unchanged. Base64 must be
   canonical. Image payload decoding/format detection is left to Claude.
-- Tool uses with lossless JSON arguments, original valid IDs, matching named
-  results, and error flags. Parallel results remain separate linked user records
+- Tool uses with lossless JSON arguments, matching named results, and error
+  flags. Pi history keeps provider-native call IDs verbatim (for example OpenAI
+  Responses `call|item` IDs): they are validated as bounded (1–512) printable
+  non-space ASCII and paired on their original values. Only in the owned draft,
+  IDs outside Claude's `^[a-zA-Z0-9_-]{1,128}$` are mapped to deterministic
+  `pi_<sha256>` stand-ins (suffixed on collision with any other history ID),
+  identically on `tool_use.id` and `tool_result.tool_use_id`. Compatible IDs are
+  unchanged; tool names, native wire IDs and live tool delivery are not affected. Parallel results remain separate linked user records
   in their original order; they are not hoisted across steering messages.
 - Signed thinking produced by this provider for the same fully qualified target
   Claude model (not an unresolved target alias), including redacted thinking with

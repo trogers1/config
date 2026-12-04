@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -11,6 +11,7 @@ import { assertToolPairing } from "./pairing.ts";
 export type { ConversationMessage } from "./schema.ts";
 import {
   AssistantContentSchema,
+  ClaudeToolUseIdSchema,
   ImageBlockSchema,
   NativeRecordSchema,
   PiConversationSchema,
@@ -54,6 +55,36 @@ function contentBlocks({
   });
 }
 
+/** Pi history keeps provider-native tool-call IDs (e.g. OpenAI `call|item`) that
+ * Claude's wire format rejects. Map only those, deterministically, onto IDs that
+ * collide with neither compatible history IDs nor each other. Pairing was
+ * already checked on the original IDs, so calls and results map identically.
+ * The Pi transcript is never rewritten; only the owned Claude draft uses this. */
+function claudeToolUseIds({
+  messages,
+}: {
+  messages: readonly ConversationMessage[];
+}): ReadonlyMap<string, string> {
+  const ids = messages.flatMap((message) =>
+    message.role === "assistant"
+      ? message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : []))
+      : [],
+  );
+  const compatible = ids.filter((id) => Value.Check(ClaudeToolUseIdSchema, id));
+  const taken = new Set(compatible);
+  const mapping = new Map(compatible.map((id) => [id, id]));
+  for (const id of ids) {
+    if (mapping.has(id)) continue;
+    const digest = createHash("sha256").update(id, "utf8").digest("hex");
+    let candidate = `pi_${digest}`;
+    for (let suffix = 1; taken.has(candidate); suffix++) candidate = `pi_${digest}_${suffix}`;
+    parseOrThrow({ schema: ClaudeToolUseIdSchema, value: candidate, source: "mapped tool ID" });
+    taken.add(candidate);
+    mapping.set(id, candidate);
+  }
+  return mapping;
+}
+
 function convert({
   messages,
   model,
@@ -74,6 +105,12 @@ function convert({
   });
   if (!messages.length) throw new Error("pi-claude: cannot reconstruct an empty conversation");
   assertToolPairing({ messages });
+  const toolUseIds = claudeToolUseIds({ messages });
+  function toolUseId({ id }: { id: string }) {
+    const mapped = toolUseIds.get(id);
+    if (!mapped) throw new Error("pi-claude: missing Claude tool-use ID mapping");
+    return mapped;
+  }
   const records: WrittenRecord[] = [];
   let parentUuid: string | null = null;
   function append({
@@ -188,7 +225,12 @@ function convert({
         validateJsonObject({ value: block.arguments, source: "reconstruction tool arguments" });
         const name = toolNameMap ? toolNameMap.get(block.name) : block.name;
         if (!name) throw new Error("pi-claude: missing SDK tool name mapping for historical tool");
-        return { type: "tool_use", id: block.id, name, input: block.arguments };
+        return {
+          type: "tool_use",
+          id: toolUseId({ id: block.id }),
+          name,
+          input: block.arguments,
+        };
       });
       const content = parseOrThrow({
         schema: AssistantContentSchema,
@@ -205,7 +247,7 @@ function convert({
         value: [
           {
             type: "tool_result",
-            tool_use_id: message.toolCallId,
+            tool_use_id: toolUseId({ id: message.toolCallId }),
             content: contentBlocks({ content: message.content }),
             is_error: message.isError,
           },

@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ImageContent, Message, Usage } from "@earendil-works/pi-ai";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
@@ -494,6 +494,102 @@ describe("owned Claude session reconstruction", () => {
     await expect(
       reconstructSession({ ...options, messages: [user, call, result], toolNameMap: new Map() }),
     ).rejects.toThrow("missing SDK tool name mapping");
+  });
+
+  it("maps foreign Pi tool-call IDs consistently and collision-free while keeping Claude IDs", async () => {
+    const options = await setup();
+    const foreign = ["call_one|fc_one", "call_two|fc_two"];
+    // A compatible history ID that squats on the first foreign ID's natural stand-in.
+    const squatter = `pi_${createHash("sha256")
+      .update(foreign[0] ?? "")
+      .digest("hex")}`;
+    const ids = [...foreign, squatter, "toolu_native"];
+    const messages = validateMessages({
+      messages: [
+        user,
+        {
+          ...assistant,
+          provider: "openai",
+          api: "openai-responses",
+          model: "gpt-5",
+          stopReason: "toolUse",
+          content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { id } })),
+        },
+        ...ids.toReversed().map(
+          (id) =>
+            ({
+              role: "toolResult",
+              toolCallId: id,
+              toolName: "read",
+              isError: false,
+              content: [{ type: "text", text: `result for ${id}` }],
+              timestamp,
+            }) satisfies ConversationMessage,
+        ),
+        assistant,
+      ],
+    });
+    const snapshot = structuredClone(messages);
+    const records = await readRecords(await reconstructSession({ ...options, messages }));
+    expect(messages).toEqual(snapshot);
+    const uses = records.flatMap((record) =>
+      record.type === "assistant"
+        ? record.message.content.flatMap((block) => (block.type === "tool_use" ? [block] : []))
+        : [],
+    );
+    const results = records.flatMap((record) =>
+      record.type === "user" && Array.isArray(record.message.content)
+        ? record.message.content.flatMap((block) => (block.type === "tool_result" ? [block] : []))
+        : [],
+    );
+    const wire = new Map(uses.map((use) => [use.input.id, use.id]));
+    expect(wire.get("toolu_native")).toBe("toolu_native");
+    expect(wire.get(squatter)).toBe(squatter);
+    expect(new Set(wire.values()).size).toBe(ids.length);
+    for (const id of foreign) expect(wire.get(id)).toMatch(/^pi_[0-9a-f]{64}(_\d+)?$/);
+    for (const result of results) expect(result.tool_use_id).not.toContain("|");
+    expect(results.map((result) => [result.tool_use_id, result.content])).toEqual(
+      ids.toReversed().map((id) => [wire.get(id), [{ type: "text", text: `result for ${id}` }]]),
+    );
+    const again = await readRecords(await reconstructSession({ ...options, messages }));
+    expect(JSON.stringify(again.map((record) => record.message.content))).toBe(
+      JSON.stringify(records.map((record) => record.message.content)),
+    );
+  });
+
+  it("keeps strict pairing and bounds for foreign Pi tool-call IDs", async () => {
+    const options = await setup();
+    const id = "call_x|fc_y";
+    const call = {
+      ...assistant,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+    } satisfies ConversationMessage;
+    const result = {
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      isError: false,
+      content: [],
+      timestamp,
+    } satisfies ConversationMessage;
+    const cases: [readonly ConversationMessage[], string][] = [
+      [[user, call, result, result], "wrong-name tool result"],
+      [[user, call, { ...result, toolCallId: "call_x|fc_z" }], "wrong-name tool result"],
+      [[user, call, { ...result, toolName: "write" }], "wrong-name tool result"],
+      [[user, call, result, call, result], "duplicate tool use ID"],
+      [[user, { ...call, content: [{ ...call.content[0], id: "call x" }] }], "schema mismatch"],
+      [
+        [user, { ...call, content: [{ ...call.content[0], id: "c".repeat(513) }] }],
+        "schema mismatch",
+      ],
+      [[user, call, { ...result, toolName: "read|x" }], "schema mismatch"],
+    ];
+    for (const [messages, error] of cases) {
+      expect(() => projectRecoveryHistory({ messages })).toThrow(error);
+      await expect(reconstructSession({ ...options, messages })).rejects.toThrow(error);
+    }
+    await expect(stat(options.claudeConfigDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("recovers empty error/cancelled attempts explicitly and keeps the next successful turn usable", async () => {

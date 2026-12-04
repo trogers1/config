@@ -1,8 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Type } from "typebox";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import { DeliverySchema, PayloadSchema } from "../extensions/transcript.ts";
 import { parseJson, parseOrThrow } from "../extensions/validation.ts";
@@ -15,6 +17,7 @@ import {
   THINKING_SIGNATURE,
   THINKING_TEXT,
   WRITE_ARGS,
+  WRITE_DEFINITION,
 } from "./contract.ts";
 import {
   configureFake,
@@ -311,6 +314,92 @@ for (const retry of [false, true]) {
     successful({ run });
   });
 }
+
+test("retained OpenAI tool-call IDs survive compaction and a switch to the bridge without re-execution", async () => {
+  // Synthetic OpenAI Responses shape: `<call id>|<item id>`, invalid on Claude's wire.
+  const callId = `call_${"a".repeat(24)}|fc_${"b".repeat(60)}`;
+  const historicalWrite = { path: "openai-history.txt", content: "already written" };
+  const usage = {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  } satisfies Usage;
+  const openai = {
+    role: "assistant",
+    api: "openai-responses",
+    provider: "openai",
+    model: "gpt-5",
+    usage,
+    stopReason: "stop",
+    content: [{ type: "text", text: "OpenAI answered the first turn." }],
+    timestamp: 1,
+  } satisfies AssistantMessage;
+  const history = SessionManager.inMemory();
+  history.appendModelChange(openai.provider, openai.model);
+  history.appendMessage({ role: "user", content: "first OpenAI turn", timestamp: 0 });
+  history.appendMessage(openai);
+  history.appendMessage({ role: "user", content: "second OpenAI turn", timestamp: 2 });
+  history.appendMessage({
+    ...openai,
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "Writing the file." },
+      { type: "toolCall", id: callId, name: WRITE_DEFINITION.name, arguments: historicalWrite },
+    ],
+    timestamp: 3,
+  });
+  history.appendMessage({
+    role: "toolResult",
+    toolCallId: callId,
+    toolName: WRITE_DEFINITION.name,
+    isError: false,
+    content: [{ type: "text", text: "Wrote openai-history.txt" }],
+    timestamp: 4,
+  });
+  const run = await setup({
+    history,
+    settings: { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 256 } },
+  });
+  configureFake({ next: "text", reset: false, then: ["text", "text"] });
+  await run.session.compact();
+  // The split-turn compaction must retain the OpenAI call and its result verbatim.
+  const retained = JSON.stringify(run.session.messages);
+  expect(retained).toContain("compactionSummary");
+  expect(retained).toContain(JSON.stringify(callId));
+  const before = observations.length;
+  await run.session.prompt("continue with Claude after compaction");
+  successful({ run });
+  const first = observations[before];
+  const records = first?.resumedRecords ?? [];
+  expect(isAbsolute(first?.options.resume ?? "")).toBe(true);
+  const uses = records.flatMap((record) =>
+    record.type === "assistant"
+      ? record.message.content.flatMap((block) => (block.type === "tool_use" ? [block] : []))
+      : [],
+  );
+  const results = records.flatMap((record) =>
+    record.type === "user" && Array.isArray(record.message.content)
+      ? record.message.content.flatMap((block) => (block.type === "tool_result" ? [block] : []))
+      : [],
+  );
+  expect(uses).toHaveLength(1);
+  expect(uses[0]?.input).toEqual(historicalWrite);
+  expect(results).toHaveLength(1);
+  expect(results[0]?.tool_use_id).toBe(uses[0]?.id);
+  expect(JSON.stringify(records)).not.toContain(callId);
+  // The historical tool is replayed as history, never dispatched again.
+  expect(first?.batches).toEqual([]);
+  expect(existsSync(join(run.cwd, historicalWrite.path))).toBe(false);
+  // Pi's own transcript keeps the original provider ID.
+  expect(JSON.stringify(run.session.messages)).toContain(JSON.stringify(callId));
+  // The completed native session is a reusable checkpoint for the same mixed history.
+  await run.session.prompt("continue on the native checkpoint");
+  successful({ run });
+  expect(observations.at(-1)?.options.resume).toBe(first?.sessionId);
+});
 
 for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
   test(`${mode} payload redaction survives ordinary native continuation and forced branch reconstruction`, async () => {
