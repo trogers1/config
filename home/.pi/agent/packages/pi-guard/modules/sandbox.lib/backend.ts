@@ -28,7 +28,7 @@ function toRuntimeConfig(spec: SandboxSpec): SandboxRuntimeConfig {
     // runtime API deliberately supports their absence for this posture.
     return {
       filesystem,
-      network: {},
+      network: { allowMachLookup: [...(spec.allowMachLookup ?? [])] },
       enableWeakerNetworkIsolation: spec.enableWeakerNetworkIsolation,
       allowAppleEvents: spec.allowAppleEvents,
     } as SandboxRuntimeConfig;
@@ -38,6 +38,7 @@ function toRuntimeConfig(spec: SandboxSpec): SandboxRuntimeConfig {
     enableWeakerNetworkIsolation: spec.enableWeakerNetworkIsolation,
     allowAppleEvents: spec.allowAppleEvents,
     network: {
+      allowMachLookup: [...(spec.allowMachLookup ?? [])],
       allowedDomains: [],
       deniedDomains: ["*"],
       strictAllowlist: true,

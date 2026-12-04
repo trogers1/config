@@ -84,6 +84,66 @@ export function isDateDisplayCommand({
   );
 }
 
+/** Build scripts are trusted project code; only ordinary build/test and
+ * discovery arguments are preauthorized. Unknown flags/actions require approval. */
+export function isXcodeDevelopmentCommand({
+  command,
+}: {
+  command: string;
+}): boolean {
+  const script = parse(command);
+  const node = script.commands[0]?.command;
+  if (
+    script.errors?.length ||
+    script.commands.length !== 1 ||
+    !isCommand(node) ||
+    !node.name ||
+    staticShellWord({ word: node.name }) !== "xcodebuild"
+  )
+    return false;
+  const words = node.suffix.map((word) => staticLiteralShellWord({ word }));
+  const actions = [
+    "build",
+    "test",
+    "build-for-testing",
+    "test-without-building",
+    "-version",
+    "-list",
+    "-showBuildSettings",
+  ];
+  if (!words[0] || !actions.includes(words[0])) return false;
+  const valuedOptions = new Set([
+    "-project",
+    "-workspace",
+    "-scheme",
+    "-configuration",
+    "-sdk",
+    "-destination",
+    "-destination-timeout",
+    "-derivedDataPath",
+    "-resultBundlePath",
+    "-parallel-testing-enabled",
+    "-maximum-concurrent-test-simulator-destinations",
+    "-testPlan",
+  ]);
+  const flags = new Set([
+    "-quiet",
+    "-verbose",
+    "-json",
+    "-disableAutomaticPackageResolution",
+    "-skipPackageUpdates",
+  ]);
+  for (let index = 1; index < words.length; index++) {
+    const word = words[index];
+    if (!word) return false;
+    if (flags.has(word)) continue;
+    if (!valuedOptions.has(word)) return false;
+    const value = words[++index];
+    if (!value || value.startsWith("-")) return false;
+  }
+  return true;
+}
+
 export function shellCommandWords(command: string): string[] {
   const script = parse(command);
   const node = script.commands[0]?.command;
@@ -102,18 +162,7 @@ export function isDateDisplayArguments({
 }: {
   words: readonly Word[];
 }): boolean {
-  const arguments_ = words.map((word) =>
-    isDynamicWord(word) ||
-    (word.parts === undefined &&
-      hasActivePathnamePattern({ text: word.text })) ||
-    (word.parts ?? []).some(
-      (part) =>
-        part.type === "Literal" &&
-        hasActivePathnamePattern({ text: part.text }),
-    )
-      ? undefined
-      : word.value,
-  );
+  const arguments_ = words.map((word) => staticLiteralShellWord({ word }));
   let index = 0;
   if (arguments_[index] === "-u") index++;
   if (index === arguments_.length) return true;
@@ -121,6 +170,19 @@ export function isDateDisplayArguments({
     index === arguments_.length - 1 &&
     arguments_[index]?.startsWith("+") === true
   );
+}
+
+function staticLiteralShellWord({ word }: { word: Word }): string | undefined {
+  return isDynamicWord(word) ||
+    (word.parts === undefined &&
+      hasActivePathnamePattern({ text: word.text })) ||
+    (word.parts ?? []).some(
+      (part) =>
+        part.type === "Literal" &&
+        hasActivePathnamePattern({ text: part.text }),
+    )
+    ? undefined
+    : word.value;
 }
 
 function hasActivePathnamePattern({ text }: { text: string }): boolean {

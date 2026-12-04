@@ -56,6 +56,10 @@ describe.each(["builtin:default", "builtin:read-only"])(
       try {
         for (const command of [
           "date -s '2026-07-01'",
+          "echo 0101 | xargs date",
+          "env date",
+          "command date",
+          "exec date",
           "date --set '2026-07-01'",
           "date --set=2026-07-01",
           "date -u -s '2026-07-01'",

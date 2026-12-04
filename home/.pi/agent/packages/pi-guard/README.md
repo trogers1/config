@@ -394,12 +394,59 @@ fsck --lost-found`, etc.).
   toolchain-cache runtime requirement.
 - `ruleset:vitest` — supported Vitest/package test commands plus the internal,
   exact `node_modules/.vite-temp` runtime requirement required by Vitest/Vite.
+- `ruleset:xcode-development` opts into Xcode build/test and common simulator
+  lifecycle commands, plus narrow runtime directories and CoreSimulator IPC.
+  `mcp-committer` selects this ruleset; other profiles are unchanged.
+
 - `ruleset:docs-write` — writes gated to Markdown, docs/, and /tmp.
 - `ruleset:test-write-protection` — test-file write denies.
 
 When authoring a from-scratch profile, include `ruleset:shell-guards` so the
 destructive shell guards stay in force. The two deps-mutations rule sets are
 decision twins generated from one subcommand table.
+
+### Xcode development (macOS, opt-in)
+
+Compose `ruleset:xcode-development` with a sandbox-enabled base profile. This is
+not a protected-directory waiver and does not disable the kernel sandbox.
+The audited runtime requirement opens writes to `~/Library/Developer/CoreSimulator`,
+`~/Library/Logs/CoreSimulator`, Xcode `DerivedData`, and the Xcode/Clang caches;
+it also permits only `xcrun_db` and `xcrun_db-*` beneath the OS-validated user temp
+root. Exact Mach lookup permissions are added for
+`com.apple.CoreSimulator.CoreSimulatorService` and
+`com.apple.CoreSimulator.simdiskimaged`. It does not open all of `~/Library`,
+Keychains, provisioning profiles, or all Mach services. No Apple Events or
+network relaxation is added by this ruleset. Runtime grants apply to all Bash
+children of a profile that selects it, not exclusively to `xcrun`.
+
+Preauthorized simulator verbs are `list`, `boot`, `bootstatus`, `shutdown`,
+`install`, `launch`, and `terminate`. Erase/delete, uninstall, device creation,
+cloning, runtime management and unknown verbs remain approval-gated under an
+ordinary base profile. Stronger transforms or custom command rules can change
+that gate. The ruleset replaces the former broad `xcrun simctl *` allowance in
+`mcp-committer`.
+
+Use action-first Xcode commands, such as
+`xcodebuild test -workspace App.xcworkspace -scheme App`. Build/test actions and
+metadata queries accept a conservative set of static options; mixed actions,
+unknown/dynamic options, clean/archive/export, and provisioning options require
+approval. An explicit `xcode-development` argument policy validates the parsed
+command rather than relying on glob specificity to catch destructive flags.
+Builds/tests run trusted project scripts, and installing/launching simulator apps
+executes code through system services. Mach access delegates to services outside
+the child sandbox: the command approval gate is not a kernel guarantee that
+those services cannot mutate other simulator state. This is a capability/trust
+expansion for development, not signing access or a sandbox around simulator apps.
+
+`PI_GUARD_XCODE_ACCEPTANCE=1` enables the local Xcode acceptance test, using real
+Pi guard wiring, SRT and Seatbelt: simulator discovery fails with a command allow
+alone and succeeds with this ruleset; `xcodebuild -version` also succeeds without
+sandbox cache errors. It requires macOS/Xcode and queries existing local-service
+metadata. Builds, device boot/install/launch and destructive operations are only
+permission-tested, not executed against operator state. Other tests substitute a
+recording backend solely to inspect the compiled grants; they do not establish
+real Xcode compatibility. Xcode/signing workflows may need additional explicitly
+reviewed permissions.
 
 ### Custom rule sets
 

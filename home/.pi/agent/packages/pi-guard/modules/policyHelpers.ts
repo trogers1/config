@@ -204,7 +204,12 @@ const decisionRuleProperties = {
 export const ruleSchema = Type.Object(
   {
     pattern: Type.String(),
-    argumentPolicy: Type.Optional(Type.Literal("date-display")),
+    argumentPolicy: Type.Optional(
+      Type.Union([
+        Type.Literal("date-display"),
+        Type.Literal("xcode-development"),
+      ]),
+    ),
     ...decisionRuleProperties,
   },
   { additionalProperties: false },

@@ -1,7 +1,10 @@
 import path from "node:path";
 import { matchesGlobPattern } from "../shell/pathPolicy";
 import { parseResolvedProfile } from "../policyHelpers";
-import { resolveRuntimeRequirementWritePaths } from "../runtimeRequirements";
+import {
+  resolveRuntimeRequirementWritePaths,
+  runtimeRequirementDefinition,
+} from "../runtimeRequirements";
 import { getSandboxBackend } from "./backend";
 import {
   currentUserTemporaryDirectory,
@@ -110,7 +113,22 @@ async function resolveSandboxLocked(
           userTemporaryDirectory.replace(/^\/private\/var\//, "/var/"),
         ]
       : [];
+  const userTempPatterns = runtime.requirements.flatMap(
+    (name) =>
+      runtimeRequirementDefinition({ name }).sandboxUserTemporaryFilePatterns ??
+      [],
+  );
+  const runtimeUserTemp = userTempPatterns.length
+    ? currentUserTemporaryDirectory()
+    : undefined;
+  const runtimeTempPaths = runtimeUserTemp
+    ? userTempPatterns.flatMap((pattern) => {
+        const canonical = path.join(runtimeUserTemp, pattern);
+        return [canonical, canonical.replace(/^\/private\/var\//, "/var/")];
+      })
+    : [];
   const runtimeWritePaths = [
+    ...runtimeTempPaths,
     ...resolveRuntimeRequirementWritePaths({
       requirements: runtime.requirements,
     }),
@@ -135,7 +153,16 @@ async function resolveSandboxLocked(
         })),
       ]
     : [];
+  const allowMachLookup = [
+    ...new Set(
+      runtime.requirements.flatMap(
+        (name) =>
+          runtimeRequirementDefinition({ name }).sandboxMachServices ?? [],
+      ),
+    ),
+  ];
   const cacheKey = JSON.stringify({
+    allowMachLookup,
     profile: state.profile,
     policy,
     startupCwd: state.startupCwd,
@@ -179,6 +206,8 @@ async function resolveSandboxLocked(
     sandboxCache.set(cacheKey, resolution);
     return resolution;
   }
+
+  translated.spec.allowMachLookup = allowMachLookup;
 
   // Add scratch only after translation: putting it in extraWritePaths would
   // preauthorize parent ASK rules. Retain every effective parent deny/ask root,

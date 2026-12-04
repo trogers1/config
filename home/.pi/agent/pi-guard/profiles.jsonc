@@ -1125,7 +1125,7 @@
       "emoji": "✍️",
       // The command-only git-commit rule set does not grant sandbox writes
       // to a linked worktree's shared metadata outside its startup directory.
-      "extends": ["mcp", "builtin:committer", "ruleset:git-refs"],
+      "extends": ["mcp", "builtin:committer", "ruleset:git-refs", "ruleset:xcode-development"],
       "sandbox": {
         // Preserve MCP networking; builtin:committer otherwise selects deny.
         "network": "allow",
@@ -1161,10 +1161,6 @@
             "pattern": "npx jest*",
             "decision": "deny",
             "guidance": "Use local commands, not `npx`. E.g. use `npm test` NOT `npx jest`"
-          },
-          {
-            "pattern": "xcrun simctl *",
-            "decision": "allow"
           }
         ]
       },

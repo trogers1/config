@@ -17,6 +17,7 @@ import { goTestRules } from "./go";
 import { typeScriptNodeTestRules } from "./node";
 import { rustDependencyManagementRules, rustTestRules } from "./rust";
 import { vitestRules } from "./vitest";
+import { xcodeDevelopmentRules } from "./xcode";
 import {
   defaultReadPaths,
   defaultWritePaths,
@@ -117,6 +118,10 @@ export const ruleSetRegistry = {
   "ruleset:rust-dep-management": {
     policy: { tools: { bash: rustDependencyManagementRules } },
     runtimeRequirements: ["rust-toolchain-cache", "rust-toolchain-management"],
+  },
+  "ruleset:xcode-development": {
+    policy: { tools: { bash: xcodeDevelopmentRules } },
+    runtimeRequirements: ["xcode-development"],
   },
   "ruleset:vitest": {
     policy: { tools: { bash: vitestRules } },

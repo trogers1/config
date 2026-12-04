@@ -4,6 +4,7 @@ import { setPromptSection } from "../modules/promptSections";
 import {
   extractShellCommands,
   isDateDisplayCommand,
+  isXcodeDevelopmentCommand,
   matchesCommandPattern,
   normalizeCommandForDecision,
   splitShellCommands,
@@ -1484,6 +1485,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
     "ruleset:rust-test": "Permit Rust build and test commands.",
     "ruleset:rust-dep-management":
       "Permit Rust toolchain mutations and tool installation runtime state.",
+    "ruleset:xcode-development":
+      "Permit Xcode build/test and common simulator commands with scoped runtime state and CoreSimulator IPC.",
     "ruleset:vitest":
       "Permit exact Vitest commands and its scoped Vite runtime directory.",
     "ruleset:docs-write": "Permit documentation writes.",
@@ -3407,6 +3410,7 @@ function decideSubagentBashScope(
 type BashGateEvaluation = {
   parseErrors: ReturnType<typeof classifyShell>["errors"];
   commands: string[];
+  segments: string[];
   protectedPathDecision: ReturnType<typeof decideProtectedBashPathReferences>;
   readValidationError: string | undefined;
   pathDecision: ReturnType<typeof decideBashPathReferences>;
@@ -3428,9 +3432,10 @@ function evaluateBashGate(
   activePolicy: ProfilePolicy,
 ): BashGateEvaluation {
   const parseErrors = classifyShell(command).errors;
-  const commands = extractShellCommands(command)
-    .map(normalizeCommandForDecision)
-    .filter(Boolean);
+  const segments = extractShellCommands(command).filter((segment) =>
+    Boolean(normalizeCommandForDecision(segment)),
+  );
+  const commands = segments.map(normalizeCommandForDecision);
   const pathSegments = effectivePathAnalysisSegments(command);
   const protectedPathDecision = decideProtectedBashPathReferences(
     pathSegments,
@@ -3471,9 +3476,9 @@ function evaluateBashGate(
     ? deniedPathAnalysis.trace
     : (pathAnalysis.trace ?? deniedPathAnalysis.trace);
   const commandDecisions =
-    commands.length > 0
-      ? commands.map((item) => evaluateBash(item, activePolicy))
-      : [evaluateBash("", activePolicy)];
+    segments.length > 0
+      ? segments.map((segment) => evaluateBash({ segment, activePolicy }))
+      : [evaluateBash({ segment: "", activePolicy })];
   // Keep the decision's short-circuit semantics, but collect the complete
   // concrete trace separately for the request-level ASK editor. This avoids
   // re-analyzing (and potentially resolving relative paths differently) in
@@ -3497,6 +3502,7 @@ function evaluateBashGate(
   return {
     parseErrors,
     commands,
+    segments,
     protectedPathDecision,
     readValidationError,
     pathDecision,
@@ -3859,7 +3865,7 @@ export function decideBash(
   command: string,
   activePolicy = defaultPolicy,
 ): Decision {
-  return evaluateBash(command, activePolicy).decision;
+  return evaluateBash({ segment: command, activePolicy }).decision;
 }
 
 function pathRuleMatchMode({
@@ -3910,11 +3916,17 @@ export type PermissionExplanation = {
   fallback: Decision;
 };
 
-function evaluateBash(
-  command: string,
-  activePolicy: ProfilePolicy,
-): PolicyDecision {
-  const winner = rankCommandRules(command, activePolicy.tools.bash ?? [])[0];
+function evaluateBash({
+  segment,
+  activePolicy,
+}: {
+  segment: string;
+  activePolicy: ProfilePolicy;
+}): PolicyDecision {
+  const winner = rankCommandRules({
+    segment,
+    rules: activePolicy.tools.bash ?? [],
+  })[0];
   return {
     decision: winner?.item.decision ?? "ask",
     rule: winner?.item,
@@ -4135,7 +4147,10 @@ function explainBashPermission({
 
   const segmentExplanations: BashSegmentExplanation[] = commands.map(
     (command, index) => {
-      const ranked = rankCommandRules(command, rules);
+      const ranked = rankCommandRules({
+        segment: evaluation.segments[index] ?? "",
+        rules,
+      });
       const winner = ranked[0];
       return {
         segment: command,
@@ -4249,15 +4264,28 @@ function resolveCompositionChain(
   return resolve(profileName);
 }
 
-function rankCommandRules(
-  command: string,
-  rules: readonly Rule[],
-): RankedItem<Rule>[] {
+const argumentPolicies = {
+  "date-display": isDateDisplayCommand,
+  "xcode-development": isXcodeDevelopmentCommand,
+} satisfies Record<
+  NonNullable<Rule["argumentPolicy"]>,
+  (args: { command: string }) => boolean
+>;
+
+function rankCommandRules({
+  segment,
+  rules,
+}: {
+  segment: string;
+  rules: readonly Rule[];
+}): RankedItem<Rule>[] {
+  const command = normalizeCommandForDecision(segment);
   return rankMatchingRules(
     rules,
     (rule) =>
       matchesCommandPattern(rule.pattern, command) &&
-      (rule.argumentPolicy === undefined || isDateDisplayCommand({ command })),
+      (rule.argumentPolicy === undefined ||
+        argumentPolicies[rule.argumentPolicy]({ command: segment })),
     (rule) => commandPatternSpecificity(rule.pattern),
   );
 }
@@ -4457,16 +4485,16 @@ export function formatParsedCommands(
   command: string,
   activePolicy = defaultPolicy,
 ): string {
-  const commands = extractShellCommands(command)
-    .map(normalizeCommandForDecision)
-    .filter(Boolean);
-  if (commands.length === 0) return ansi.dim("(no parsed command segments)");
+  const segments = extractShellCommands(command).filter((segment) =>
+    Boolean(normalizeCommandForDecision(segment)),
+  );
+  if (segments.length === 0) return ansi.dim("(no parsed command segments)");
 
-  return commands
-    .map((cmd, index) => {
-      const decision = decideBash(cmd, activePolicy);
+  return segments
+    .map((segment, index) => {
+      const decision = decideBash(segment, activePolicy);
       const label = formatDecision(decision);
-      return `${String(index + 1).padStart(2, " ")}. [${label}] ${cmd}`;
+      return `${String(index + 1).padStart(2, " ")}. [${label}] ${normalizeCommandForDecision(segment)}`;
     })
     .join("\n");
 }

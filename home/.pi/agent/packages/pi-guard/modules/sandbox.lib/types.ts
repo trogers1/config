@@ -30,6 +30,8 @@ export type SandboxSpec = {
   allowLocalBinding: boolean;
   /** Permit macOS Apple Events and LaunchServices handoffs (for example `open`). */
   allowAppleEvents: boolean;
+  /** Audited exact Mach services selected by runtime-bearing rule sets. */
+  allowMachLookup?: readonly string[];
   filesystem: SandboxFilesystemSpec;
   readRules: SandboxPathRule[];
   writeRules: SandboxPathRule[];

@@ -1,0 +1,289 @@
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { createExtensionHarness } from "./support/extensionHarness";
+import { runtimeRequirementDefinition } from "../modules/runtimeRequirements";
+import { expandHome } from "../modules/canonicalPath";
+import {
+  clearSandboxCaches,
+  setSandboxBackendForTesting,
+  type SandboxSpec,
+} from "../modules/sandbox.lib";
+
+const directories: string[] = [];
+const workflow = "ruleset:xcode-development";
+const networkModes: SandboxSpec["network"][] = ["deny", "allow"];
+function setup({
+  enabled = true,
+  network = "deny",
+}: { enabled?: boolean; network?: SandboxSpec["network"] } = {}) {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "pi-xcode-")),
+  );
+  directories.push(root);
+  const config = path.join(root, "profiles.json");
+  fs.writeFileSync(
+    config,
+    JSON.stringify({
+      defaultProfile: "xcode",
+      profiles: {
+        xcode: {
+          description: "Xcode test",
+          sandbox: { network },
+          extends: ["builtin:default", ...(enabled ? [workflow] : [])],
+          tools: {
+            bash: [
+              {
+                pattern: "xcrun simctl list devices booted",
+                decision: "allow",
+              },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  process.env.PI_GUARD_PROFILE_CONFIG = config;
+  const previous = process.cwd();
+  try {
+    process.chdir(root);
+    return { root, harness: createExtensionHarness({ contextCwd: root }) };
+  } finally {
+    process.chdir(previous);
+  }
+}
+afterEach(async () => {
+  await clearSandboxCaches();
+  setSandboxBackendForTesting(undefined);
+  delete process.env.PI_GUARD_PROFILE_CONFIG;
+  for (const root of directories.splice(0))
+    fs.rmSync(root, { recursive: true, force: true });
+});
+
+// Commands are evaluated, not executed: tests must not mutate real simulators,
+// sign apps or execute arbitrary project build scripts as routine verification.
+test("opt-in Xcode commands allow build/test and common lifecycle but ask for destructive or unknown actions", async () => {
+  const { harness } = setup();
+  await harness.start();
+  try {
+    for (const command of [
+      "xcodebuild -version",
+      "xcodebuild -list -project App.xcodeproj",
+      "xcodebuild build -scheme App -destination 'platform=iOS Simulator,name=iPhone'",
+      "xcodebuild test -workspace App.xcworkspace -scheme App -quiet",
+      "xcodebuild build -scheme App -destination 'platform=iOS Simulator,name=iPhone*'",
+      "xcodebuild build -scheme App\\*",
+      "xcodebuild build -scheme 'App?'",
+      "xcrun simctl list devices booted",
+      "xcrun simctl boot device-id",
+      "xcrun simctl bootstatus device-id -b",
+      "xcrun simctl shutdown device-id",
+      "xcrun simctl install booted App.app",
+      "xcrun simctl launch booted example.app",
+    ])
+      expect(
+        (
+          await harness.observeDecision({
+            toolName: "bash",
+            input: { command },
+          })
+        ).decision,
+        command,
+      ).toBe("allow");
+    for (const command of [
+      "xcrun simctl erase all",
+      "xcrun simctl delete unavailable",
+      "xcrun simctl runtime delete all",
+      "xcrun simctl spawn booted sh",
+      "xcodebuild clean",
+      "xcodebuild archive -scheme App",
+      "xcodebuild test-without-building clean",
+      "xcodebuild build archive",
+      "xcodebuild build -allowProvisioningUpdates",
+      "xcodebuild build -downloadAllPlatforms",
+      "xcodebuild test -scheme App clean",
+      'xcodebuild build -project "$PROJECT"',
+      "xcodebuild build -scheme *",
+      "xcodebuild build -project App?.xcodeproj",
+      "xcodebuild build -scheme App[1]",
+      "cat args.txt | xargs xcodebuild build",
+      "printf archive | xargs xcodebuild build -scheme App",
+      "env xcodebuild build -allowProvisioningUpdates",
+      "env xcodebuild build",
+      "command xcodebuild build",
+      "exec xcodebuild build",
+      "echo 0101 | xargs date",
+    ])
+      expect(
+        (
+          await harness.observeDecision({
+            toolName: "bash",
+            input: { command },
+          })
+        ).decision,
+        command,
+      ).not.toBe("allow");
+  } finally {
+    await harness.shutdown();
+  }
+});
+
+test.each(
+  networkModes.flatMap((network) =>
+    [true, false].map((enabled) => ({ enabled, network })),
+  ),
+)(
+  "Xcode runtime grants are opt-in (enabled=$enabled, network=$network) and do not open HOME or signing state",
+  async ({ enabled, network }) => {
+    const specs: SandboxSpec[] = [];
+    // Only inspect compiler output here: the recording backend bypasses SRT
+    // translation. The opt-in test below exercises real SRT/Seatbelt in both
+    // network modes. Fake output does not establish CoreSimulator access.
+    setSandboxBackendForTesting({
+      dispose: async () => {},
+      probe: () => Promise.resolve({ supported: true }),
+      prepare: (spec) => {
+        specs.push(spec);
+        return Promise.resolve({
+          backend: "fake",
+          report: {
+            uncoveredRestrictions: [],
+            waivedRestrictions: [],
+            untranslatedAllows: [],
+            noKernelMeaning: [],
+          },
+          denialSignatures: [],
+          operations: { exec: () => Promise.resolve({ exitCode: 0 }) },
+        });
+      },
+    });
+    const { harness } = setup({ enabled, network });
+    await harness.start();
+    try {
+      await harness.callTool({ toolName: "bash", input: { command: "pwd" } });
+      expect(specs).toHaveLength(1);
+      const spec = specs[0];
+      if (!spec) throw new Error("Sandbox spec missing");
+      const requirement = runtimeRequirementDefinition({
+        name: "xcode-development",
+      });
+      expect(spec.network).toBe(network);
+      expect(spec.allowMachLookup ?? []).toEqual(
+        enabled ? requirement.sandboxMachServices : [],
+      );
+      for (const configured of requirement.sandboxWritePaths) {
+        expect(
+          spec.filesystem.writeAllowRoots.includes(
+            expandHome({ value: configured }),
+          ),
+        ).toBe(enabled);
+      }
+      // Resolve the expected root from the OS, not the private sandbox helper.
+      const userTemp =
+        process.platform === "darwin"
+          ? fs.realpathSync(
+              execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
+                encoding: "utf8",
+              }).trim(),
+            )
+          : undefined;
+      const tempPaths = userTemp
+        ? (requirement.sandboxUserTemporaryFilePatterns ?? []).flatMap(
+            (pattern) => {
+              const canonical = path.join(userTemp, pattern);
+              return [
+                canonical,
+                canonical.replace(/^\/private\/var\//, "/var/"),
+              ];
+            },
+          )
+        : [];
+      for (const tempPath of tempPaths)
+        expect(
+          spec.filesystem.writeAllowRoots.includes(tempPath),
+          tempPath,
+        ).toBe(enabled);
+      for (const relative of [
+        "Library/Keychains",
+        "Library/MobileDevice/Provisioning Profiles",
+        "Library/Developer/Xcode/UserData",
+        ".ssh",
+      ]) {
+        const candidate = path.join(os.homedir(), relative);
+        expect(
+          spec.filesystem.writeAllowRoots.some(
+            (root) =>
+              candidate === root || candidate.startsWith(root + path.sep),
+          ),
+          candidate,
+        ).toBe(false);
+      }
+    } finally {
+      await harness.shutdown();
+    }
+  },
+);
+
+// Requires macOS + installed Xcode and explicit local-service opt-in; only
+// metadata is queried, never boot/install/erase/build against operator state.
+test.skipIf(process.env.PI_GUARD_XCODE_ACCEPTANCE !== "1").each(networkModes)(
+  "real sandbox permits simulator discovery and Xcode version queries (network=%s)",
+  async (network) => {
+    if (process.platform !== "darwin")
+      throw new Error("Xcode acceptance requires macOS");
+    const baseline = setup({ enabled: false, network }).harness;
+    await baseline.start();
+    try {
+      const command = "xcrun simctl list devices booted";
+      const call = baseline.createToolCall({
+        toolName: "bash",
+        input: { command, timeout: 30 },
+      });
+      expect((await baseline.callTool(call))?.block).not.toBe(true);
+      const result = await baseline.executeTool({
+        name: "bash",
+        params: call.input,
+        toolCallId: call.toolCallId,
+      });
+      expect(result).not.toMatchObject({ details: { exitCode: 0 } });
+      expect(JSON.stringify(result)).toMatch(
+        /Operation not permitted|Connection invalid|Connection refused/,
+      );
+    } finally {
+      await baseline.shutdown();
+    }
+    const { harness } = setup({ network });
+    await harness.start();
+    try {
+      for (const command of [
+        "xcrun simctl list devices booted",
+        "xcodebuild -version",
+      ]) {
+        const call = harness.createToolCall({
+          toolName: "bash",
+          input: { command, timeout: 30 },
+        });
+        const gate = await harness.callTool(call);
+        expect(gate?.block, gate?.reason).not.toBe(true);
+        const result = await harness.executeTool({
+          name: "bash",
+          params: call.input,
+          toolCallId: call.toolCallId,
+        });
+        expect(result).toMatchObject({ details: { exitCode: 0 } });
+        const output = JSON.stringify(result);
+        expect(output).not.toMatch(
+          /Command exited with code [1-9]|Operation not permitted|Connection invalid|Connection refused/,
+        );
+        expect(output).toContain(
+          command.startsWith("xcrun") ? "Devices" : "Xcode",
+        );
+      }
+    } finally {
+      await harness.shutdown();
+    }
+  },
+  70000,
+);

@@ -3,6 +3,10 @@ export type RuntimeRequirementDefinition = {
   readonly sandboxWritePaths: readonly string[];
   /** Direct Pi access remains denied even when a selected child needs these roots. */
   readonly protectedPathPatterns: readonly string[];
+  /** Exact macOS Mach service names; no wildcard or global IPC exception. */
+  readonly sandboxMachServices?: readonly string[];
+  /** Narrow filenames beneath Darwin's validated current-user scratch root. */
+  readonly sandboxUserTemporaryFilePatterns?: readonly string[];
 };
 
 /** Vite creates this exact workspace directory while Vitest executes. */
@@ -61,6 +65,24 @@ const runtimeRequirementDefinitions = [
         "~/.cargo/.crates2.json",
       ],
       protectedPathPatterns: [],
+    },
+  ],
+  [
+    "xcode-development",
+    {
+      sandboxWritePaths: [
+        "~/Library/Developer/CoreSimulator",
+        "~/Library/Logs/CoreSimulator",
+        "~/Library/Developer/Xcode/DerivedData",
+        "~/Library/Caches/com.apple.dt.Xcode",
+        "~/Library/Caches/org.llvm.clang",
+      ],
+      protectedPathPatterns: [],
+      sandboxUserTemporaryFilePatterns: ["xcrun_db", "xcrun_db-*"],
+      sandboxMachServices: [
+        "com.apple.CoreSimulator.CoreSimulatorService",
+        "com.apple.CoreSimulator.simdiskimaged",
+      ],
     },
   ],
   [

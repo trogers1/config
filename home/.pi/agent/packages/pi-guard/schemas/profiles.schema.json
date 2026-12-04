@@ -22,8 +22,10 @@
                     "properties": {
                       "pattern": { "type": "string" },
                       "argumentPolicy": {
-                        "type": "string",
-                        "const": "date-display"
+                        "anyOf": [
+                          { "type": "string", "const": "date-display" },
+                          { "type": "string", "const": "xcode-development" }
+                        ]
                       },
                       "decision": {
                         "anyOf": [
@@ -206,8 +208,10 @@
                     "properties": {
                       "pattern": { "type": "string" },
                       "argumentPolicy": {
-                        "type": "string",
-                        "const": "date-display"
+                        "anyOf": [
+                          { "type": "string", "const": "date-display" },
+                          { "type": "string", "const": "xcode-development" }
+                        ]
                       },
                       "decision": {
                         "anyOf": [
