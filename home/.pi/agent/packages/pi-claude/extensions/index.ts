@@ -10,6 +10,7 @@ import {
 } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import { createSessionProvider, type SessionBinding } from "./provider.ts";
 import { checkLatestClaudeSession } from "./reconstruction/index.ts";
+import { registerClaudeUsage } from "./usage.ts";
 
 export default function piClaude(pi: ExtensionAPI) {
   const bindings = new Map<string, SessionBinding>();
@@ -111,5 +112,6 @@ export default function piClaude(pi: ExtensionAPI) {
       api,
     }),
   );
+  registerClaudeUsage({ pi });
   approveProviderExtension({ pi, provider: CLAUDE_BRIDGE_PROVIDER });
 }

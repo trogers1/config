@@ -8,6 +8,7 @@ import type {
   Options,
   Query,
   SDKMessage,
+  SDKControlGetUsageResponse,
   SDKSystemMessage,
   SDKUserMessage,
   query,
@@ -101,6 +102,8 @@ export type Scenario =
   | "cancel"
   | "parked"
   | "quota"
+  | "paid-overage"
+  | "usage"
   | "auth"
   | "malformed"
   | "eof"
@@ -182,7 +185,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
   // Match the real public SDK query() side effect before constructing a query.
   process.env.CLAUDE_AGENT_SDK_VERSION = SDK_RUNTIME_METADATA.version;
   const model = options.model;
-  assert(model, "Owned provider must select an SDK model");
+  if (scenario !== "usage") assert(model, "Owned provider must select an SDK model");
   const selected = scenario;
   const interrupt = interruptBehavior;
   const metadata = structuredClone(accountMetadata);
@@ -246,6 +249,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     if (selected === "throw") throw new Error("SDK transport failure");
     // Consume precisely the first input: do not invent a second query at a Pi tool boundary.
     const first = await firstInput;
+    assert(model, "Usage control must never enter the model stream");
     assert(!first.done, "SDK must receive a user input");
     assert.equal(first.value.type, "user");
     assert.equal(first.value.message.role, "user");
@@ -641,15 +645,28 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         return;
       }
     }
-    if (selected === "quota" || selected === "quota-after-tool") {
+    const quotaFailure = selected === "quota" || selected === "quota-after-tool";
+    if (quotaFailure || selected === "paid-overage") {
       yield {
         type: "rate_limit_event",
-        rate_limit_info: { status: "rejected", rateLimitType: "five_hour" },
+        rate_limit_info: {
+          status: "rejected",
+          rateLimitType: "five_hour",
+          ...(quotaFailure
+            ? {
+                overageStatus: "rejected",
+                isUsingOverage: false,
+                overageDisabledReason: "out_of_credits",
+              }
+            : { overageStatus: "allowed", isUsingOverage: true }),
+        },
         uuid: randomUUID(),
         session_id: sessionId,
       } satisfies SDKMessage;
-      yield result({ sessionId, error: "Claude quota exceeded" });
-      return;
+      if (quotaFailure) {
+        yield result({ sessionId, error: "Claude quota exceeded" });
+        return;
+      }
     }
     if (selected === "transient") {
       yield result({ sessionId, error: "overloaded: temporary service failure" });
@@ -757,7 +774,42 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     supportedAgents: unsupported,
     mcpServerStatus: unsupported,
     getContextUsage: unsupported,
-    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: unsupported,
+    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (
+      request: Parameters<Query["usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET"]>[0],
+    ) => {
+      assert.equal(selected, "usage");
+      assert.equal(request?.skipBehaviors, true);
+      assert(observation.accountChecked);
+      assert.equal(options.persistSession, false);
+      assert.equal(options.resume, undefined);
+      assert.deepEqual(options.tools, []);
+      assert.equal(options.strictMcpConfig, true);
+      assert.equal(options.mcpServers, undefined);
+      assert.equal(observation.inputs.length, 0);
+      return {
+        session: {
+          total_cost_usd: 0,
+          total_api_duration_ms: 0,
+          total_duration_ms: 0,
+          total_lines_added: 0,
+          total_lines_removed: 0,
+          model_usage: {},
+        },
+        subscription_type: "max",
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 100, resets_at: "2026-12-04T20:00:00Z" },
+          seven_day: { utilization: 24, resets_at: null },
+          extra_usage: {
+            is_enabled: true,
+            monthly_limit: null,
+            used_credits: null,
+            utilization: 8,
+          },
+        },
+        behaviors: null,
+      } satisfies SDKControlGetUsageResponse;
+    },
     readFile: unsupported,
     reloadPlugins: unsupported,
     reloadSkills: unsupported,

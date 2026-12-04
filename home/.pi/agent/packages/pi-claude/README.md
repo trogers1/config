@@ -142,6 +142,19 @@ This compatibility path is based on offline inspection of the installed CLI
 emitters and production-like offline tests; it has not been live-verified with a
 long-running tool or approval prompt.
 
+## Claude subscription usage
+
+In a trusted Pi project, `/claude-usage` requests current subscription usage for
+the bridge's Claude login: five-hour and seven-day windows, per-model windows,
+and Extra usage when Claude reports them. It uses the pinned SDK's experimental
+usage control with transcript scanning disabled. The command does not send a
+model prompt, run tools, or write a session transcript. If the runtime cannot
+provide this data, check Claude's Usage settings instead.
+
+Rate-limit notifications are advisory. Pi warns about limits and includes any
+reported overage status, active overage flag, or disabled reason in the notice.
+Claude, not the bridge, decides whether to continue or fail the turn.
+
 ## Verification and explicit opt-ins
 
 Offline tests use real Pi sessions, real guard wiring and an external fake SDK

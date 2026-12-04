@@ -416,6 +416,80 @@ test("same-name siblings and reverse/delayed MCP dispatch preserve IDs, includin
   expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
 });
 
+test("/claude-usage fetches subscription meters without prompting a model or adding history", async () => {
+  const notify = vi.fn();
+  configureFake({ next: "usage" });
+  const run = await createTestSession({
+    extensions: [
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          vi.spyOn(ctx.ui, "notify").mockImplementation(notify);
+        });
+      },
+    ],
+  });
+  active = run;
+  try {
+    const history = structuredClone(run.session.messages);
+    await run.session.prompt("/claude-usage");
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining("Five-hour limit: 100% used (resets 2026-12-04T20:00:00.000Z)"),
+      "info",
+    );
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining("Seven-day limit: 24% used"),
+      "info",
+    );
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("Extra usage: 8% used"), "info");
+    expect(run.session.messages).toEqual(history);
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({ inputs: [], closed: true });
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test.each(["paid-overage", "quota"] satisfies Scenario[])(
+  "%s: quota notification warns, but Claude's terminal result determines the outcome",
+  async (scenario) => {
+    const exhausted = scenario === "quota";
+    const notify = vi.fn();
+    configureFake({ next: scenario });
+    const run = await createTestSession({
+      extensions: [
+        (pi) => {
+          pi.on("before_provider_request", (_event, ctx) => {
+            vi.spyOn(ctx.ui, "notify").mockImplementation(notify);
+          });
+        },
+      ],
+    });
+    active = run;
+    try {
+      await run.session.prompt(PROMPT);
+      const notice = notify.mock.calls.find(
+        ([message]) => typeof message === "string" && message.includes("Claude rate limit notice"),
+      );
+      expect(notice).toEqual([expect.stringContaining('status="rejected"'), "warning"]);
+      expect(notice?.[0]).toContain(`overageStatus="${exhausted ? "rejected" : "allowed"}"`);
+      expect(notice?.[0]).toContain(`isUsingOverage=${!exhausted}`);
+      const reply = assistant(run);
+      expect(reply.stopReason, reply.errorMessage).toBe(exhausted ? "error" : "stop");
+      if (exhausted) {
+        expect(notice?.[0]).toContain('overageDisabledReason="out_of_credits"');
+        expect(reply.errorMessage).toBe(
+          "pi-claude: Claude returned an error: Claude quota exceeded",
+        );
+      } else {
+        expect(notice?.[0]).not.toContain("overageDisabledReason");
+        expect(run.session.getLastAssistantText()).toBe(RESPONSE_TEXT);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+
 test("quota after a tool boundary fails the held query without losing the Pi tool result", async () => {
   const run = await setup({ scenario: "quota-after-tool" });
   await run.session.prompt(PROMPT);

@@ -505,6 +505,7 @@ export function createSessionProvider({
       void consume({
         key,
         generation,
+        binding,
         model,
         cwd: binding.cwd,
         forkSourceId: reconstructed?.sessionId,
@@ -522,6 +523,7 @@ export function createSessionProvider({
     async function consume({
       key,
       generation,
+      binding,
       model,
       cwd,
       forkSourceId,
@@ -530,6 +532,7 @@ export function createSessionProvider({
     }: {
       key: string;
       generation: Generation;
+      binding: SessionBinding;
       model: Model<string>;
       cwd: string;
       forkSourceId?: string;
@@ -736,7 +739,7 @@ export function createSessionProvider({
           generations.delete(key);
           active.finish({ reason: active.reason });
           return;
-        } else handleNotification({ event });
+        } else handleNotification({ event, binding });
       }
       if (!generation.closed)
         throw new Error("pi-claude: SDK stream ended without a terminal result");
@@ -824,11 +827,34 @@ function sdkFailure({ message, kind }: { message: string; kind: string }) {
     `pi-claude: ${overflow ? "context_length_exceeded" : `Claude ${kind}`}${message ? `: ${message}` : ""}`,
   );
 }
-function handleNotification({ event }: { event: SDKMessage }) {
+function handleNotification({ event, binding }: { event: SDKMessage; binding: SessionBinding }) {
   if (event.type === "user") return;
   if (event.type === "rate_limit_event") {
-    if (event.rate_limit_info.status === "rejected")
-      throw new Error("pi-claude: Claude quota exceeded");
+    const { status, rateLimitType, overageStatus, isUsingOverage, overageDisabledReason } =
+      event.rate_limit_info;
+    // Subscription limits and paid overage are reported separately. Only Claude
+    // knows whether the request can proceed; this notification is not terminal.
+    if (
+      status === "allowed" &&
+      isUsingOverage !== true &&
+      overageStatus !== "allowed_warning" &&
+      overageStatus !== "rejected"
+    )
+      return;
+    const fields = Object.entries({
+      status,
+      rateLimitType,
+      overageStatus,
+      isUsingOverage,
+      overageDisabledReason,
+    }).flatMap(([name, value]) =>
+      typeof value === "string"
+        ? [`${name}=${boundedQuotedIdentity({ identity: value })}`]
+        : typeof value === "boolean"
+          ? [`${name}=${value}`]
+          : [],
+    );
+    binding.warn({ message: `pi-claude: Claude rate limit notice (${fields.join(", ")})` });
     return;
   }
   // Progress estimates are not assistant content or authoritative billed usage.

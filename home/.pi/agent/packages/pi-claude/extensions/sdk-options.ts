@@ -87,6 +87,34 @@ function thinkingOptions({
 }
 import { MCP_NAME, sdkToolName, type createRendezvous } from "./mcp.ts";
 
+export function isolatedSdkOptions({
+  cwd,
+  claudeExecutablePath,
+  env,
+  controller,
+}: {
+  cwd: string;
+  claudeExecutablePath: string;
+  env: NonNullable<Options["env"]>;
+  controller: AbortController;
+}) {
+  return {
+    cwd,
+    pathToClaudeCodeExecutable: claudeExecutablePath,
+    tools: [],
+    settingSources: [],
+    strictMcpConfig: true,
+    permissionMode: "default",
+    skills: [],
+    plugins: [],
+    agents: {},
+    settings: SDK_SETTINGS_ISOLATION,
+    env,
+    abortController: controller,
+    enableFileCheckpointing: false,
+  } satisfies Options;
+}
+
 export function buildSdkOptions({
   cwd,
   claudeExecutablePath,
@@ -136,24 +164,12 @@ export function buildSdkOptions({
   const names = tools.map((tool) => sdkToolName({ name: tool.name }));
   const thinking = thinkingOptions({ model, sourceModel, request });
   return {
-    cwd,
-    pathToClaudeCodeExecutable: claudeExecutablePath,
+    ...isolatedSdkOptions({ cwd, claudeExecutablePath, env, controller }),
     model: sdkModel,
     systemPrompt,
-    tools: [],
-    settingSources: [],
-    strictMcpConfig: true,
     mcpServers: { [MCP_NAME]: rendezvous.config },
-    permissionMode: "default",
     includePartialMessages: true,
     verbatimPrompts: true,
-    skills: [],
-    plugins: [],
-    agents: {},
-    settings: SDK_SETTINGS_ISOLATION,
-    env,
-    abortController: controller,
-    enableFileCheckpointing: false,
     persistSession: true,
     ...(resume ? { resume, forkSession: forkSession ?? false } : {}),
     ...thinking,
