@@ -124,6 +124,10 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 | `glm-5.3`
 | `haiku`
 
+| `tier: review` (reviewer)
+| `claude-bridge/opus`
+| `opus`
+
 | `tools` (Pi names)
 | unchanged
 | `read`→`Read`, `grep`→`Grep`, `find`/`ls`→`Glob`, `bash`→`Bash`; omitted means all tools

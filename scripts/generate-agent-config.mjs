@@ -75,10 +75,11 @@ function readOwnership() {
   return paths.map((path) => join(REPO_DIR, path));
 }
 
-// Pi runs GLM and Claude runs Anthropic models from the same agent prompts.
+// Shared prompts select a model tier; reviewers use the Claude bridge in Pi.
 const MODEL_TIERS = {
   default: { pi: "glm-5.3", claude: "opus" },
   fast: { pi: "glm-5.3", claude: "haiku" },
+  review: { pi: "claude-bridge/opus", claude: "opus" },
 };
 // Shared agent `tools` use Pi's tool names.
 const CLAUDE_TOOLS = {
