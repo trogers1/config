@@ -2,9 +2,12 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createExtensionHarness } from "./support/extensionHarness";
-import { runtimeRequirementDefinition } from "../modules/runtimeRequirements";
+import {
+  runtimeRequirementDefinition,
+  xcodeCacheNamespace,
+} from "../modules/runtimeRequirements";
 import { expandHome } from "../modules/canonicalPath";
 import {
   clearSandboxCaches,
@@ -49,7 +52,10 @@ function setup({
   const previous = process.cwd();
   try {
     process.chdir(root);
-    return { root, harness: createExtensionHarness({ contextCwd: root }) };
+    return {
+      root,
+      harness: createExtensionHarness({ contextCwd: root, confirm: true }),
+    };
   } finally {
     process.chdir(previous);
   }
@@ -58,6 +64,7 @@ afterEach(async () => {
   await clearSandboxCaches();
   setSandboxBackendForTesting(undefined);
   delete process.env.PI_GUARD_PROFILE_CONFIG;
+  vi.unstubAllEnvs();
   for (const root of directories.splice(0))
     fs.rmSync(root, { recursive: true, force: true });
 });
@@ -176,7 +183,11 @@ test.each(
       for (const configured of requirement.sandboxWritePaths) {
         expect(
           spec.filesystem.writeAllowRoots.includes(
-            expandHome({ value: configured }),
+            expandHome({
+              value: configured.endsWith("*/**")
+                ? `${configured}/*`
+                : configured,
+            }),
           ),
         ).toBe(enabled);
       }
@@ -220,6 +231,74 @@ test.each(
           candidate,
         ).toBe(false);
       }
+    } finally {
+      await harness.shutdown();
+    }
+  },
+);
+
+// Exercise the real kernel boundary without launching Xcode or touching operator caches.
+test.skipIf(process.platform !== "darwin").each([true, false])(
+  "sandboxed Bash limits Xcode caches and advises on real denials (enabled=%s)",
+  async (enabled) => {
+    const home = fs.realpathSync(
+      fs.mkdtempSync(path.join(import.meta.dirname, ".xcode-home-")),
+    );
+    directories.push(home);
+    vi.stubEnv("HOME", home);
+    const cacheRoot = expandHome({ value: xcodeCacheNamespace.root });
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    const { harness } = setup({ enabled });
+    await harness.start();
+    async function bash({ command }: { command: string }) {
+      const call = harness.createToolCall({
+        toolName: "bash",
+        input: { command },
+      });
+      const gate = await harness.callTool(call);
+      expect(gate?.block, gate?.reason).not.toBe(true);
+      return await harness.executeTool({
+        name: "bash",
+        params: call.input,
+        toolCallId: call.toolCallId,
+      });
+    }
+    try {
+      const allowed = `${xcodeCacheNamespace.root}/${xcodeCacheNamespace.prefix}probe`;
+      const allowedResult = await bash({
+        command: `mkdir -p ${allowed}/build/lock`,
+      });
+      expect(
+        fs.existsSync(expandHome({ value: `${allowed}/build/lock` })),
+      ).toBe(enabled);
+      if (enabled) {
+        expect(allowedResult).toMatchObject({ details: { exitCode: 0 } });
+      } else {
+        expect(allowedResult).toMatchObject({
+          details: { exitCode: 1 },
+          isError: true,
+        });
+      }
+      const other = `${xcodeCacheNamespace.root}/unrelated-probe`;
+      const result = await bash({ command: `mkdir ${other}` });
+      expect(result).toMatchObject({
+        details: { exitCode: 1 },
+        structuredContent: { exit_code: 1 },
+        isError: true,
+      });
+      expect(fs.existsSync(expandHome({ value: other }))).toBe(false);
+      const output = JSON.stringify(result);
+      expect(output).toMatch(/Operation not permitted|EPERM/);
+      const hint = `${xcodeCacheNamespace.root}/${xcodeCacheNamespace.prefix}*`;
+      if (enabled) {
+        expect(output).toContain(hint);
+        expect(output).toContain("or at a folder in the workspace");
+      } else {
+        expect(output).not.toContain("pi-guard hint:");
+      }
+      expect(JSON.stringify(await bash({ command: "false" }))).not.toContain(
+        "pi-guard hint:",
+      );
     } finally {
       await harness.shutdown();
     }

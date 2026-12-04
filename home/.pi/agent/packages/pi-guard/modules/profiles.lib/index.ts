@@ -123,6 +123,7 @@ function resolveCompositionRuntime({
       transforms: chain.filter(isProfileTransformName),
     }),
     requirements,
+    ruleSets: selectors,
     provenance,
   };
 }

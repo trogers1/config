@@ -1,3 +1,8 @@
+import {
+  cacheNamespaceWritePaths,
+  type CacheNamespace,
+} from "./sandboxDenialHints";
+
 /** Audited runtime-only filesystem requirements. */
 export type RuntimeRequirementDefinition = {
   readonly sandboxWritePaths: readonly string[];
@@ -8,6 +13,16 @@ export type RuntimeRequirementDefinition = {
   /** Narrow filenames beneath Darwin's validated current-user scratch root. */
   readonly sandboxUserTemporaryFilePatterns?: readonly string[];
 };
+
+/**
+ * Project-chosen caches outside the workspace (for example an e2e runner's
+ * simulator build cache) go under this prefix; the rest of Caches stays closed.
+ */
+export const xcodeCacheNamespace = {
+  root: "~/Library/Caches",
+  prefix: "xcode-",
+  owner: "ruleset:xcode-development",
+} as const satisfies CacheNamespace;
 
 /** Vite creates this exact workspace directory while Vitest executes. */
 export const vitestViteTemporaryWritePaths = [
@@ -76,6 +91,7 @@ const runtimeRequirementDefinitions = [
         "~/Library/Developer/Xcode/DerivedData",
         "~/Library/Caches/com.apple.dt.Xcode",
         "~/Library/Caches/org.llvm.clang",
+        ...cacheNamespaceWritePaths({ namespace: xcodeCacheNamespace }),
       ],
       protectedPathPatterns: [],
       sandboxUserTemporaryFilePatterns: ["xcrun_db", "xcrun_db-*"],

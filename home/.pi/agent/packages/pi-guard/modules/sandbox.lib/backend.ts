@@ -117,7 +117,7 @@ const backend: SandboxBackend = {
           });
         },
       },
-      denialSignatures: [/operation not permitted/i, /sandbox/i, /blocked/i],
+      denialSignatures: [/operation not permitted/i, /\bEPERM\b/],
       dispose: () => withRuntimeLock(() => SandboxManager.reset()),
     };
   },

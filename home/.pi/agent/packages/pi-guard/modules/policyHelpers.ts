@@ -477,6 +477,12 @@ const runtimeMetadataSchema = Type.Object(
     // authorable policy rule (for example opaque Bash paths or parse errors).
     implicitAskDecision: decisionSchema,
     requirements: Type.Array(runtimeRequirementSchema, { uniqueItems: true }),
+    // Every shipped rule set the profile selects, deduplicated. Names
+    // are checked against the registry where it is available (it depends on
+    // this module), e.g. when selecting sandbox-denial hints.
+    ruleSets: Type.Array(Type.String({ pattern: "^ruleset:.+$" }), {
+      uniqueItems: true,
+    }),
     provenance: Type.Record(
       Type.String(),
       Type.Array(Type.String({ minLength: 1 }), {
@@ -501,12 +507,14 @@ export type ResolvedProfile = {
   readonly runtime: {
     readonly implicitAskDecision: ImplicitAskDecision;
     readonly requirements: readonly RuntimeRequirementName[];
+    readonly ruleSets: readonly string[];
     readonly provenance: RuntimeRequirementProvenance;
   };
 };
 export const emptyResolvedRuntime = {
   implicitAskDecision: "ask",
   requirements: [],
+  ruleSets: [],
   provenance: {},
 } as const satisfies ResolvedProfile["runtime"];
 export const policyConfigSchema = Type.Object(
@@ -671,6 +679,7 @@ export function parseResolvedProfile({
     runtime: {
       implicitAskDecision: parsed.runtime.implicitAskDecision,
       requirements,
+      ruleSets: parsed.runtime.ruleSets,
       provenance: runtimeRequirementProvenanceFor({
         requirements,
         provenance: parsed.runtime.provenance,
@@ -732,6 +741,7 @@ export function finalizeResolvedProfile({
     runtime: Object.freeze({
       implicitAskDecision: resolved.runtime.implicitAskDecision,
       requirements: Object.freeze([...resolved.runtime.requirements]),
+      ruleSets: Object.freeze([...resolved.runtime.ruleSets]),
       provenance: Object.freeze(frozenProvenance),
     }),
   });

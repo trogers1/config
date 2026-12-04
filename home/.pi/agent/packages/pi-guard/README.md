@@ -396,7 +396,8 @@ fsck --lost-found`, etc.).
   exact `node_modules/.vite-temp` runtime requirement required by Vitest/Vite.
 - `ruleset:xcode-development` opts into Xcode build/test and common simulator
   lifecycle commands, plus narrow runtime directories and CoreSimulator IPC.
-  `mcp-committer` selects this ruleset; other profiles are unchanged.
+  The repository's `mcp` profile selects this ruleset; `mcp-committer` inherits it.
+  `builtin:default` does not select it.
 
 - `ruleset:docs-write` — writes gated to Markdown, docs/, and /tmp.
 - `ruleset:test-write-protection` — test-file write denies.
@@ -418,6 +419,15 @@ root. Exact Mach lookup permissions are added for
 Keychains, provisioning profiles, or all Mach services. No Apple Events or
 network relaxation is added by this ruleset. Runtime grants apply to all Bash
 children of a profile that selects it, not exclusively to `xcrun`.
+
+For a project-managed build or simulator cache, point the runner's cache-directory
+option or environment variable at `~/Library/Caches/xcode-<project>` (for example,
+`~/Library/Caches/xcode-writer-listener-e2e`) or a writable folder in the workspace.
+The opt-in grant covers the prefixed directories and their contents, not the
+whole cache directory. Guard does not rewrite commands or cache settings. When a
+failed sandboxed Bash command reports `EPERM` or “Operation not permitted” and
+mentions a non-prefixed cache path there, Guard adds this advice without changing
+its exit status. The hint is heuristic; it is not proof of the cause of failure.
 
 Preauthorized simulator verbs are `list`, `boot`, `bootstatus`, `shutdown`,
 `install`, `launch`, and `terminate`. Erase/delete, uninstall, device creation,
@@ -443,7 +453,9 @@ Pi guard wiring, SRT and Seatbelt: simulator discovery fails with a command allo
 alone and succeeds with this ruleset; `xcodebuild -version` also succeeds without
 sandbox cache errors. It requires macOS/Xcode and queries existing local-service
 metadata. Builds, device boot/install/launch and destructive operations are only
-permission-tested, not executed against operator state. Other tests substitute a
+permission-tested, not executed against operator state. A separate macOS test
+uses a disposable home to verify cache creation, neighboring-cache denial, and
+the post-failure hint through the real sandbox without launching Xcode. Other tests substitute a
 recording backend solely to inspect the compiled grants; they do not establish
 real Xcode compatibility. Xcode/signing workflows may need additional explicitly
 reviewed permissions.

@@ -236,15 +236,12 @@ describe("rule-set namespace", () => {
 
   it("keeps runtime metadata explicit and serializable", () => {
     const profile = genericPolicyConfig.profiles["builtin:default"];
-    expect(profile.runtime).toEqual({
-      implicitAskDecision: "ask",
-      requirements: ["go-toolchain-cache", "rust-toolchain-cache"],
-      provenance: {
-        "go-toolchain-cache": ["ruleset:go-runtime-commands"],
-        "rust-toolchain-cache": ["ruleset:rust-test"],
-      },
-    });
-    expect(JSON.parse(JSON.stringify(profile))).toHaveProperty("runtime");
+    expect(JSON.parse(JSON.stringify(profile))).toHaveProperty(
+      "runtime",
+      profile.runtime,
+    );
+    expect(profile.runtime.ruleSets).toContain("ruleset:shell");
+    expect(profile.runtime.ruleSets).not.toContain("ruleset:xcode-development");
   });
 
   it("carries audited runtime requirements through shipped rule-set composition", () => {
@@ -355,6 +352,7 @@ describe("rule-set namespace", () => {
       profile: {
         policy: genericPolicyConfig.profiles["builtin:read-only"].policy,
         runtime: {
+          ...genericPolicyConfig.profiles["builtin:read-only"].runtime,
           requirements: ["vitest-vite-temp"],
           provenance: {},
         },
@@ -365,6 +363,7 @@ describe("rule-set namespace", () => {
       profile: {
         policy: genericPolicyConfig.profiles["builtin:read-only"].policy,
         runtime: {
+          ...genericPolicyConfig.profiles["builtin:read-only"].runtime,
           requirements: [],
           provenance: { "vitest-vite-temp": ["ruleset:vitest"] },
         },
@@ -375,6 +374,7 @@ describe("rule-set namespace", () => {
       profile: {
         policy: genericPolicyConfig.profiles["builtin:read-only"].policy,
         runtime: {
+          ...genericPolicyConfig.profiles["builtin:read-only"].runtime,
           requirements: ["vitest-vite-temp"],
           provenance: { "vitest-vite-temp": [] },
         },

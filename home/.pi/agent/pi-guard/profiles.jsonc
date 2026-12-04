@@ -751,6 +751,7 @@
         "customruleset:infra-mutation-deny",
         "gitlab-skills",
         "customruleset:flow-review",
+        "ruleset:xcode-development",
       ],
       "sandbox": {
         "network": "allow",
@@ -1125,7 +1126,7 @@
       "emoji": "✍️",
       // The command-only git-commit rule set does not grant sandbox writes
       // to a linked worktree's shared metadata outside its startup directory.
-      "extends": ["mcp", "builtin:committer", "ruleset:git-refs", "ruleset:xcode-development"],
+      "extends": ["mcp", "builtin:committer", "ruleset:git-refs"],
       "sandbox": {
         // Preserve MCP networking; builtin:committer otherwise selects deny.
         "network": "allow",

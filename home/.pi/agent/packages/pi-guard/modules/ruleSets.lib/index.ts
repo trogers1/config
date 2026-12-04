@@ -1,5 +1,12 @@
 import type { ProfilePolicy } from "../policyHelpers";
-import type { RuntimeRequirementName } from "../runtimeRequirements";
+import {
+  xcodeCacheNamespace,
+  type RuntimeRequirementName,
+} from "../runtimeRequirements";
+import {
+  cacheNamespaceDenialHint,
+  type SandboxDenialHint,
+} from "../sandboxDenialHints";
 import {
   codemodeToolRules,
   subagentOffToolRules,
@@ -40,6 +47,8 @@ type RuleSetPolicy = Partial<
 export type RuleSetDefinition = {
   readonly policy: RuleSetPolicy;
   readonly runtimeRequirements: readonly RuntimeRequirementName[];
+  /** Advice after a sandboxed command in a profile selecting this set is denied. */
+  readonly sandboxDenialHints?: readonly SandboxDenialHint[];
 };
 
 /** Registry-derived names prevent a declaration from drifting from the catalog. */
@@ -119,9 +128,12 @@ export const ruleSetRegistry = {
     policy: { tools: { bash: rustDependencyManagementRules } },
     runtimeRequirements: ["rust-toolchain-cache", "rust-toolchain-management"],
   },
-  "ruleset:xcode-development": {
+  [xcodeCacheNamespace.owner]: {
     policy: { tools: { bash: xcodeDevelopmentRules } },
     runtimeRequirements: ["xcode-development"],
+    sandboxDenialHints: [
+      cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
+    ],
   },
   "ruleset:vitest": {
     policy: { tools: { bash: vitestRules } },
@@ -162,6 +174,20 @@ export function ruleSetDefinition({
   readonly name: RuleSetName;
 }): RuleSetDefinition {
   return ruleSetRegistry[name];
+}
+
+/** Hints for a resolved profile's selected rule sets. Unknown names fail loudly. */
+export function sandboxDenialHintsFor({
+  ruleSets,
+}: {
+  readonly ruleSets: readonly string[];
+}): SandboxDenialHint[] {
+  return ruleSets.flatMap((selected) => {
+    const name = ruleSetNames().find((candidate) => candidate === selected);
+    if (!name)
+      throw new Error(`Unknown rule set in resolved profile: '${selected}'`);
+    return ruleSetDefinition({ name }).sandboxDenialHints ?? [];
+  });
 }
 
 export { defaultGuardRules, testFilePatterns, workspaceHarnessConfigFiles };

@@ -29,6 +29,8 @@ import {
   injectRipgrepProtectedPathGlobs,
 } from "../modules/shell/searchPolicy";
 import { validateReadCommands } from "../modules/shell/readCommands";
+import { collectSandboxDenialHints } from "../modules/sandboxDenialHints";
+import { sandboxDenialHintsFor } from "../modules/ruleSets.lib/index";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { withPermissionInteraction } from "../modules/permissionUi";
 import {
@@ -959,6 +961,47 @@ export default function (pi: GuardExtensionAPI) {
         throw new Error("Invalid interrupted Bash result");
       return result;
     }
+  }
+
+  /** Append advisory hints to a failed sandboxed result; never changes its outcome. */
+  function withSandboxDenialHints({
+    result,
+    denialSignatures,
+    ruleSets,
+  }: {
+    readonly result: BashExecutionResult;
+    readonly denialSignatures: readonly RegExp[];
+    readonly ruleSets: ResolvedProfile["runtime"]["ruleSets"];
+  }): BashExecutionResult {
+    if (result.details.exitCode === 0) return result;
+    const output = result.content
+      .map((item) => (item.type === "text" ? item.text : ""))
+      .join("\n");
+    const hints = collectSandboxDenialHints({
+      output,
+      denialSignatures,
+      hints: sandboxDenialHintsFor({ ruleSets }),
+    });
+    if (!hints.length) return result;
+    const appendix = `\n\n${hints.join("\n")}`;
+    const structured = result.structuredContent;
+    if (
+      typeof structured !== "object" ||
+      structured === null ||
+      Array.isArray(structured)
+    )
+      throw new Error("Sandboxed Bash result has no structured output");
+    const priorOutput = readProperty(structured, "output");
+    if (typeof priorOutput !== "string")
+      throw new Error("Sandboxed Bash result has no structured output");
+    const hinted = {
+      ...result,
+      content: [...result.content, { type: "text" as const, text: appendix }],
+      structuredContent: { ...structured, output: `${priorOutput}${appendix}` },
+    };
+    if (!isBashToolResult(hinted))
+      throw new Error("Invalid Bash result after sandbox denial hints");
+    return hinted;
   }
 
   function isBashToolOwned(): boolean {
@@ -2576,6 +2619,9 @@ The permissions gate remains loaded and will fail closed until the profile is co
           configurationErrorReason() ?? "Invalid permissions",
         );
       }
+      const { ruleSets } = effectiveSandboxProfile({
+        profile: activeProfile,
+      }).runtime;
       const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
 
       if (
@@ -2628,9 +2674,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
       const sandboxedBash = createBashToolDefinition(ctx.cwd ?? startupCwd, {
         operations: resolution.prepared.operations,
       });
-      return await executeBashWithExitCode({
-        execute: () =>
-          sandboxedBash.execute(toolCallId, params, signal, onUpdate, ctx),
+      return withSandboxDenialHints({
+        result: await executeBashWithExitCode({
+          execute: () =>
+            sandboxedBash.execute(toolCallId, params, signal, onUpdate, ctx),
+        }),
+        denialSignatures: resolution.prepared.denialSignatures,
+        ruleSets,
       });
     },
   });

@@ -656,6 +656,7 @@ function loadProfileConfigSource({
       readonly policy: ProfilePolicyFragment;
       readonly implicitAskDecision: ResolvedProfile["runtime"]["implicitAskDecision"];
       readonly requirements: readonly RuntimeRequirementName[];
+      readonly ruleSets: readonly string[];
       readonly provenance: Readonly<
         Partial<Record<RuntimeRequirementName, readonly string[]>>
       >;
@@ -664,6 +665,7 @@ function loadProfileConfigSource({
     const emptyRuntime = {
       implicitAskDecision: "ask",
       requirements: [],
+      ruleSets: [],
       provenance: {},
     } as const satisfies Omit<ResolvedFragment, "policy">;
     const resolvedUsers = new Map<string, ResolvedProfile>();
@@ -677,6 +679,7 @@ function loadProfileConfigSource({
       policy: resolved.policy,
       implicitAskDecision: resolved.runtime.implicitAskDecision,
       requirements: resolved.runtime.requirements,
+      ruleSets: resolved.runtime.ruleSets,
       provenance: resolved.runtime.provenance,
     });
 
@@ -712,6 +715,7 @@ function loadProfileConfigSource({
             ? base.implicitAskDecision
             : override.implicitAskDecision,
         requirements,
+        ruleSets: [...new Set([...base.ruleSets, ...override.ruleSets])],
         provenance,
       };
     };
@@ -769,6 +773,7 @@ function loadProfileConfigSource({
           policy: definition.policy,
           implicitAskDecision: "ask",
           requirements: definition.runtimeRequirements,
+          ruleSets: [shippedName],
           provenance: runtimeRequirementProvenanceFor({
             requirements: definition.runtimeRequirements,
             provenance: Object.fromEntries(
@@ -866,6 +871,7 @@ function loadProfileConfigSource({
         runtime: {
           implicitAskDecision: resolved.implicitAskDecision,
           requirements: resolved.requirements,
+          ruleSets: resolved.ruleSets,
           provenance: resolved.provenance,
         },
       });
