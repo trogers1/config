@@ -204,6 +204,22 @@ rg 15 accepts `--maxdepth` as another spelling of `--max-depth`.
 - The sandbox's `hasUnrepresentableProtectedPrecedence` compares raw patterns.
 - A Bash `cp` source is never checked against `readPaths`.
 
+### 17. Share shell-word interpretation without changing policy
+
+**Complexity:** Medium. `modules/shell/parse.ts` and `modules/shell/pathPolicy.ts`
+both decide whether shell syntax denotes a literal word. Keep item 14's quoted
+`cd` behavior change separate from this refactor.
+
+1. Pin current gate and explain decisions for bare, quoted and escaped wildcards,
+   substitutions, and mixed quoting. For example, a bare `-scheme *` is not a
+   literal, while a quoted destination containing `iPhone*` is; path policy may
+   still ask on an escaped wildcard.
+2. Extract the common syntax interpretation, leaving each caller's tolerance
+   explicit. Keep argument checks on raw segments, not normalized commands.
+3. Require unchanged decisions across the shell, date, Xcode and path suites.
+   Revisit unifying the argument-policy schema names and validator registry only
+   if a new policy exposes real drift; the current exhaustive map checks it.
+
 ## Suggested order
 
 1. Items 1 and 2: small, high impact, no design choice beyond the fix.
