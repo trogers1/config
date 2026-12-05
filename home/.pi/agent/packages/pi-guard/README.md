@@ -398,6 +398,12 @@ fsck --lost-found`, etc.).
   lifecycle commands, plus narrow runtime directories and CoreSimulator IPC.
   The repository's `mcp` profile selects this ruleset; `mcp-committer` inherits it.
   `builtin:default` does not select it.
+- `ruleset:maestro-deps` opts into sandbox writes only to `~/.maestro/deps` and
+  `~/Library/Logs/maestro`, including per-run log directories. The `mcp` profile
+  selects it for native Maestro tests. This does not preauthorize Maestro
+  commands or grant writes to other dependency or log directories. Dependencies
+  may contain executable artifacts, so opt in only for trusted workflows. If
+  either parent directory is missing, create it outside the sandbox first.
 
 - `ruleset:docs-write` — writes gated to Markdown, docs/, and /tmp.
 - `ruleset:test-write-protection` — test-file write denies.

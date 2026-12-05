@@ -1530,6 +1530,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
       "Permit Rust toolchain mutations and tool installation runtime state.",
     "ruleset:xcode-development":
       "Permit Xcode build/test and common simulator commands with scoped runtime state and CoreSimulator IPC.",
+    "ruleset:maestro-deps":
+      "Permit sandbox writes to Maestro's dependency cache and macOS logs without preapproving commands.",
     "ruleset:vitest":
       "Permit exact Vitest commands and its scoped Vite runtime directory.",
     "ruleset:docs-write": "Permit documentation writes.",

@@ -135,6 +135,10 @@ export const ruleSetRegistry = {
       cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
     ],
   },
+  "ruleset:maestro-deps": {
+    policy: {},
+    runtimeRequirements: ["maestro-deps"],
+  },
   "ruleset:vitest": {
     policy: { tools: { bash: vitestRules } },
     runtimeRequirements: ["vitest-vite-temp"],

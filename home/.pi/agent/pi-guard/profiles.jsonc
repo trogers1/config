@@ -752,6 +752,7 @@
         "gitlab-skills",
         "customruleset:flow-review",
         "ruleset:xcode-development",
+        "ruleset:maestro-deps",
       ],
       "sandbox": {
         "network": "allow",
