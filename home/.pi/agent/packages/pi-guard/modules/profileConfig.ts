@@ -38,7 +38,7 @@ import {
   type ResolvedProfile,
   type ProfileTransformName,
 } from "./policyHelpers";
-import { ruleSetNames, type RuleSetName } from "./ruleSets.lib/index";
+import { findRuleSetName, ruleSetNames } from "./ruleSets.lib/index";
 import type { RuntimeRequirementName } from "./runtimeRequirements";
 import { shippedRuleSetDefinition } from "./profiles.lib";
 import {
@@ -231,14 +231,6 @@ function parse({
   // before traversing that partial tree and let callers report parser detail.
   if (parseErrors.length > 0) return undefined;
   return root === undefined ? undefined : materializeJsoncNode({ node: root });
-}
-
-function isShippedRuleSetName({
-  value,
-}: {
-  readonly value: string;
-}): RuleSetName | undefined {
-  return ruleSetNames().find((name) => name === value);
 }
 
 /**
@@ -777,7 +769,7 @@ export function loadProfileConfigSource({
         }
         return fragmentFromResolved({ resolved: builtin });
       }
-      const shippedName = isShippedRuleSetName({ value: target });
+      const shippedName = findRuleSetName({ value: target });
       if (shippedName) {
         const definition = shippedRuleSetDefinition({
           catalog: fallback,

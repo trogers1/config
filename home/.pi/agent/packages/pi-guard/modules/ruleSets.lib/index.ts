@@ -230,6 +230,15 @@ export function ruleSetNames(): RuleSetName[] {
   return [...ruleSetNameList];
 }
 
+/** The shipped rule-set name equal to `value`, or undefined for any other. */
+export function findRuleSetName({
+  value,
+}: {
+  readonly value: string;
+}): RuleSetName | undefined {
+  return ruleSetNameList.find((name) => name === value);
+}
+
 export function ruleSetDefinition({
   name,
   runtime,
@@ -249,7 +258,7 @@ export function sandboxDenialHintsFor({
   readonly runtime: RuntimeInputs;
 }): SandboxDenialHint[] {
   return ruleSets.flatMap((selected) => {
-    const name = ruleSetNames().find((candidate) => candidate === selected);
+    const name = findRuleSetName({ value: selected });
     if (!name)
       throw new Error(`Unknown rule set in resolved profile: '${selected}'`);
     return ruleSetDefinition({ name, runtime }).sandboxDenialHints ?? [];

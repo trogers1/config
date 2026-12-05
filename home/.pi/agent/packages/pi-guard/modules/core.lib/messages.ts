@@ -102,6 +102,21 @@ export function decideBashCommand({
   return evaluateBash({ segment: command, activePolicy: policy }).decision;
 }
 
+/**
+ * The raw shell segments of a command that rules decide: those with a
+ * command left after normalization. The gate and the parsed-segment display
+ * both use it, so they agree on which segments count.
+ */
+export function decisionSegments({
+  command,
+}: {
+  readonly command: string;
+}): string[] {
+  return extractShellCommands(command).filter((segment) =>
+    Boolean(normalizeCommandForDecision(segment)),
+  );
+}
+
 /** One shell segment, raw: rules match its normalized form. */
 export function evaluateBash({
   segment,
@@ -154,9 +169,7 @@ export function formatParsedCommands(
   command: string,
   activePolicy = defaultPolicy,
 ): string {
-  const segments = extractShellCommands(command).filter((segment) =>
-    Boolean(normalizeCommandForDecision(segment)),
-  );
+  const segments = decisionSegments({ command });
   if (segments.length === 0) return ansi.dim("(no parsed command segments)");
 
   return segments

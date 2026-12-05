@@ -10,6 +10,7 @@ import {
   type ProfileTransformName,
 } from "../policyHelpers";
 import {
+  findRuleSetName,
   ruleSetDefinition,
   ruleSetNames,
   type RuleSetName,
@@ -78,16 +79,15 @@ function selectorsInComposition({
 }: {
   readonly chain: readonly string[];
 }): RuleSetName[] {
-  const knownSelectors = ruleSetNames();
   for (const name of chain) {
     if (
       name.startsWith("ruleset:") &&
-      !knownSelectors.some((selector) => selector === name)
+      findRuleSetName({ value: name }) === undefined
     ) {
       throw new Error(`Unknown rule set in built-in composition: '${name}'`);
     }
   }
-  return knownSelectors.filter((selector) => chain.includes(selector));
+  return ruleSetNames().filter((selector) => chain.includes(selector));
 }
 
 function isProfileTransformName(name: string): name is ProfileTransformName {

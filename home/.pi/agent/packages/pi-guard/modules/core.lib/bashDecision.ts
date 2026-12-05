@@ -1,6 +1,5 @@
 /** The Bash decision: every stage the Bash gate and its explanation use. */
 import {
-  extractShellCommands,
   normalizeCommandForDecision,
   splitShellCommands,
 } from "../shell/parse";
@@ -22,6 +21,7 @@ import { terminalSafeText } from "./terminalText";
 import {
   appendPolicySteering,
   denialReasons,
+  decisionSegments,
   evaluateBash,
   formatDecision,
   formatParsedCommands,
@@ -169,9 +169,7 @@ function evaluateBashGate(
   activePolicy: ProfilePolicy,
 ): BashGateEvaluation {
   const parseErrors = classifyShell(command).errors;
-  const segments = extractShellCommands(command).filter((segment) =>
-    Boolean(normalizeCommandForDecision(segment)),
-  );
+  const segments = decisionSegments({ command });
   const commands = segments.map(normalizeCommandForDecision);
   const pathSegments = effectivePathAnalysisSegments(command);
   const protectedPathDecision = decideProtectedBashPathReferences(
