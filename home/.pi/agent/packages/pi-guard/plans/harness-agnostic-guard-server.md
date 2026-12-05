@@ -632,6 +632,11 @@ whose input carries no agent text.
 - Fixed during the phase, with Taylor's approval: the permission prompt
   showed agent-supplied Bash commands and paths raw (see
   [Current code](#current-code-and-evidence)).
+- Accepted, not fixed (Taylor, 2026-12-05): a bare `{}` shell word
+  normalizes to an empty command and is dropped, so `ls; {}` is decided on
+  `ls` alone. This behavior predates Phase 3. `{}` runs something only if a
+  program or function of that name already exists, and any argument,
+  redirect, env prefix, path or same-command definition makes Guard check it.
 - Deferred to Phase 4 (now its step 12, Phase 3 carry-overs): the session root and Guard paths as runtime inputs;
   `~` expansion still uses the process `homedir()` (`shell/pathPolicy.ts`,
   `canonicalPath.ts`, `directoryGlobs.ts`, `sandbox.lib/translate.ts`);
@@ -708,7 +713,7 @@ protocol.
 11. **Conflicting settings:** `onUnavailable: "warn"`, env-granted postures, and
     direct profile reload produce explicit diagnostics instead of silently
     changing meaning.
-12. **Phase 3 carry-overs:** these were deferred from the portable core and are
+12. **Phase 3 carry-overs:** these items were deferred from the portable core and are
     part of this phase's gate, not optional cleanup.
     - Make the session root (D18) and Guard's own paths `RuntimeInputs` fields
       that the daemon supplies. `runtimeInputsKey` must then derive its fields
@@ -721,10 +726,16 @@ protocol.
     - Explain receives its policy from the daemon and never reads the profile
       file from disk. `resolveCompositionChain` throws on a missing
       definition or a cycle instead of returning `[name]`.
-    - Split `sandbox.lib/`. Policy-to-spec translation and the coverage
-      report move into the core. Execution, including the Pi SDK
-      `BashOperations` and the sandbox-runtime backend, moves behind
-      `guard-exec` (step 6).
+    - Split `sandbox.lib/` together with step 6. Policy-to-spec translation
+      and the coverage report move into the core. Execution, including the Pi
+      SDK `BashOperations` and the sandbox-runtime backend, moves behind
+      `guard-exec`. Phase 3 does not do this split, because today's
+      `SandboxSpec` is shaped for sandbox-runtime, with fields such as
+      `enableWeakerNetworkIsolation`. Moving it first would freeze that shape
+      as core API before `guard-exec` defines the spec it consumes. The
+      translation also takes positional arguments and defaults to
+      `process.cwd()`, so it must take one object argument and an explicit
+      working directory.
     - Pi passes `owner: "guard"` for every tool today. It must adopt the P5
       owner rule from step 7.
     - `effectiveProfileDiff` reports changes to profiles that `extends` the
@@ -735,9 +746,6 @@ protocol.
     - Make the Pi mapping (`piToolOperations.ts`) throw when `read`, `edit`
       or `write` has no `path`, or `bash` has no `command`, instead of falling
       back.
-    - Decide the bare `{}` shell word. It normalizes to an empty command, so
-      `ls; {}` is decided on `ls` alone. This behavior predates Phase 3 and
-      awaits Taylor's call.
 
 **Gate:** the Pi acceptance suite passes against the real daemon. Real IPC and
 process tests cover malformed requests, cross-client isolation, spoofed
