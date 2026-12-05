@@ -1,3 +1,4 @@
+import { piRuntimeInputs } from "./piRuntimeInputs";
 import { describe, expect, it } from "vitest";
 import { defaultProtectedPathRules } from "./protectedPaths";
 import {
@@ -18,7 +19,7 @@ describe("runtime requirements", () => {
       }),
     ).toEqual(definition.sandboxWritePaths);
     expect(
-      defaultProtectedPathRules
+      defaultProtectedPathRules({ runtime: piRuntimeInputs })
         .filter((rule) =>
           definition.protectedPathPatterns.some(
             (pattern) => pattern === rule.pattern,

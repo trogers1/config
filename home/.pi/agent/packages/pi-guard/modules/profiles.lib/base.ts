@@ -1,14 +1,17 @@
+import type { RuntimeInputs } from "../runtimeInputs";
 import type { ProfilePolicy, Rule } from "../policyHelpers";
 import { ruleSetDefinition, type RuleSetName } from "../ruleSets.lib/index";
 
 /** Bash rules composed from the named rule sets, in composition order. */
 export function bashRules({
   names,
+  runtime,
 }: {
   readonly names: readonly RuleSetName[];
+  readonly runtime: RuntimeInputs;
 }): Rule[] {
   return names.flatMap(
-    (name) => ruleSetDefinition({ name }).policy.tools?.bash ?? [],
+    (name) => ruleSetDefinition({ runtime, name }).policy.tools?.bash ?? [],
   );
 }
 
@@ -61,61 +64,79 @@ export const gitMetadataSandboxWritePaths = ["/**/.git", "/**/.git/**"];
  * entirely from rule sets: read-mostly shell/git/package-manager rules,
  * dependency-mutation guards, destructive shell guards, and path guards.
  */
-export const baseProfile: ProfilePolicy = {
-  description:
-    "Default general-purpose main session with guarded shell and no network.",
-  color: "blue",
-  emoji: "🛠️",
-  // Local IPC is required by common build and test tools (for example tsx),
-  // while external network access remains denied.
-  sandbox: {
-    network: "deny",
-    allowLocalBinding: true,
-    kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
-  },
-  // No promptFile means: keep Pi's normal system prompt unchanged.
-  // Tool policies resolve by specificity first; composition order only breaks ties.
-  // For bash, patterns match normalized command segments.
-  // For path-based tools, patterns match paths relative to pi's startup directory.
-  // Outside paths appear as ../..., so use ../** to gate external access.
-  tools: {
-    bash: bashRules({ names: baseRuleSetNames }),
-  },
-  readPaths: [
-    ...(ruleSetDefinition({ name: "ruleset:path-guards" }).policy.readPaths ??
-      []),
-  ],
-  writePaths: [
-    ...(ruleSetDefinition({ name: "ruleset:path-guards" }).policy.writePaths ??
-      []),
-  ],
-  protectedPathRules: [
-    ...(ruleSetDefinition({ name: "ruleset:path-guards" }).policy
-      .protectedPathRules ?? []),
-  ],
-};
+export function baseProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ProfilePolicy {
+  return {
+    description:
+      "Default general-purpose main session with guarded shell and no network.",
+    color: "blue",
+    emoji: "🛠️",
+    // Local IPC is required by common build and test tools (for example tsx),
+    // while external network access remains denied.
+    sandbox: {
+      network: "deny",
+      allowLocalBinding: true,
+      kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
+    },
+    // No promptFile means: keep Pi's normal system prompt unchanged.
+    // Tool policies resolve by specificity first; composition order only breaks ties.
+    // For bash, patterns match normalized command segments.
+    // For path-based tools, patterns match paths relative to pi's startup directory.
+    // Outside paths appear as ../..., so use ../** to gate external access.
+    tools: {
+      bash: bashRules({ names: baseRuleSetNames, runtime }),
+    },
+    readPaths: [
+      ...(ruleSetDefinition({ runtime, name: "ruleset:path-guards" }).policy
+        .readPaths ?? []),
+    ],
+    writePaths: [
+      ...(ruleSetDefinition({ runtime, name: "ruleset:path-guards" }).policy
+        .writePaths ?? []),
+    ],
+    protectedPathRules: [
+      ...(ruleSetDefinition({ runtime, name: "ruleset:path-guards" }).policy
+        .protectedPathRules ?? []),
+    ],
+  };
+}
 
 /**
  * `builtin:default`: the standard posture, asking before agent writes to
  * workspace harness config (P2). Derived built-ins extend `baseProfile`
  * instead and keep their own write decisions for these files.
  */
-export const defaultProfile: ProfilePolicy = {
-  ...baseProfile,
-  writePaths: [
-    ...baseProfile.writePaths,
-    ...(ruleSetDefinition({ name: "ruleset:harness-config-ask" }).policy
-      .writePaths ?? []),
-  ],
-};
+export function defaultProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ProfilePolicy {
+  return {
+    ...baseProfile({ runtime }),
+    writePaths: [
+      ...baseProfile({ runtime }).writePaths,
+      ...(ruleSetDefinition({ runtime, name: "ruleset:harness-config-ask" })
+        .policy.writePaths ?? []),
+    ],
+  };
+}
 
 /** Standard posture with an explicit opt-in to unrestricted networking. */
-export const defaultWithNetProfile: ProfilePolicy = {
-  ...defaultProfile,
-  description: "Default profile with unrestricted sandbox network access.",
-  sandbox: {
-    ...baseProfile.sandbox,
-    network: "allow",
-    kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
-  },
-};
+export function defaultWithNetProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ProfilePolicy {
+  return {
+    ...defaultProfile({ runtime }),
+    description: "Default profile with unrestricted sandbox network access.",
+    sandbox: {
+      ...baseProfile({ runtime }).sandbox,
+      network: "allow",
+      kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
+    },
+  };
+}

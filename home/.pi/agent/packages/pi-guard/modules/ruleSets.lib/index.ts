@@ -7,6 +7,7 @@ import {
   cacheNamespaceDenialHint,
   type SandboxDenialHint,
 } from "../sandboxDenialHints";
+import { runtimeInputsKey, type RuntimeInputs } from "../runtimeInputs";
 import {
   codemodeToolRules,
   subagentOffToolRules,
@@ -29,6 +30,7 @@ import {
   defaultReadPaths,
   defaultWritePaths,
   docsWritePathRules,
+  installedResourceReadRules,
   readOnlyPathRules,
   readOnlyWritePathRules,
   testFilePatterns,
@@ -51,142 +53,206 @@ export type RuleSetDefinition = {
   readonly sandboxDenialHints?: readonly SandboxDenialHint[];
 };
 
-/** Registry-derived names prevent a declaration from drifting from the catalog. */
-export const ruleSetRegistry = {
-  "ruleset:shell": {
-    policy: { tools: { bash: defaultShellRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:git": {
-    policy: { tools: { bash: defaultGitRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:packageManagers": {
-    policy: { tools: { bash: packageManagerRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:deps-mutations-guard": {
-    policy: { tools: { bash: dependencyMutationGuardRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:deps-mutations-allow": {
-    policy: { tools: { bash: dependencyMutationAllowRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:shell-guards": {
-    policy: { tools: { bash: defaultGuardRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:path-guards": {
-    policy: {
-      readPaths: defaultReadPaths(),
-      writePaths: defaultWritePaths(),
-      protectedPathRules: defaultProtectedPathRules,
-    },
-    runtimeRequirements: [],
-  },
-  "ruleset:harness-config-ask": {
-    policy: { writePaths: workspaceHarnessConfigAskRules() },
-    runtimeRequirements: [],
-  },
-  "ruleset:read-only-shell": {
-    policy: { tools: { bash: readOnlyShellRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:read-only-path": {
-    policy: {
-      readPaths: readOnlyPathRules,
-      writePaths: readOnlyWritePathRules,
-      protectedPathRules: defaultProtectedPathRules,
-    },
-    runtimeRequirements: [],
-  },
-  "ruleset:git-commit": {
-    policy: {
-      tools: { bash: gitCommitRules },
-      writePaths: [{ pattern: "/dev/null", decision: "allow" }],
-    },
-    runtimeRequirements: [],
-  },
-  "ruleset:git-refs": {
-    policy: { tools: { bash: gitRefsRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:go-runtime-commands": {
-    policy: { tools: { bash: goTestRules } },
-    runtimeRequirements: ["go-toolchain-cache"],
-  },
-  "ruleset:typescript-node-test": {
-    policy: { tools: { bash: typeScriptNodeTestRules } },
-    runtimeRequirements: [],
-  },
-  "ruleset:rust-test": {
-    policy: { tools: { bash: rustTestRules } },
-    runtimeRequirements: ["rust-toolchain-cache"],
-  },
-  "ruleset:rust-dep-management": {
-    policy: { tools: { bash: rustDependencyManagementRules } },
-    runtimeRequirements: ["rust-toolchain-cache", "rust-toolchain-management"],
-  },
-  [xcodeCacheNamespace.owner]: {
-    policy: { tools: { bash: xcodeDevelopmentRules } },
-    runtimeRequirements: ["xcode-development"],
-    sandboxDenialHints: [
-      cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
-    ],
-  },
-  "ruleset:vitest": {
-    policy: { tools: { bash: vitestRules } },
-    runtimeRequirements: ["vitest-vite-temp"],
-  },
-  "ruleset:docs-write": {
-    policy: { writePaths: docsWritePathRules },
-    runtimeRequirements: [],
-  },
-  "ruleset:test-write-protection": {
-    policy: { writePaths: testWriteProtectionRules },
-    runtimeRequirements: [],
-  },
-  "ruleset:codemode": {
-    policy: { tools: codemodeToolRules },
-    runtimeRequirements: [],
-  },
-  "ruleset:subagents": {
-    policy: { tools: subagentToolRules },
-    runtimeRequirements: [],
-  },
-  "ruleset:subagents-off": {
-    policy: { tools: subagentOffToolRules },
-    runtimeRequirements: [],
-  },
-} as const satisfies Record<string, RuleSetDefinition>;
+/**
+ * Every shipped rule set, by name. The registry below must define exactly
+ * these (checked by its `satisfies`), so names never drift from the catalog.
+ */
+const ruleSetNameList = [
+  "ruleset:shell",
+  "ruleset:git",
+  "ruleset:packageManagers",
+  "ruleset:deps-mutations-guard",
+  "ruleset:deps-mutations-allow",
+  "ruleset:shell-guards",
+  "ruleset:path-guards",
+  "ruleset:harness-config-ask",
+  "ruleset:read-only-shell",
+  "ruleset:read-only-path",
+  "ruleset:git-commit",
+  "ruleset:git-refs",
+  "ruleset:go-runtime-commands",
+  "ruleset:typescript-node-test",
+  "ruleset:rust-test",
+  "ruleset:rust-dep-management",
+  "ruleset:xcode-development",
+  "ruleset:vitest",
+  "ruleset:docs-write",
+  "ruleset:test-write-protection",
+  "ruleset:codemode",
+  "ruleset:subagents",
+  "ruleset:subagents-off",
+] as const;
+export type RuleSetName = (typeof ruleSetNameList)[number];
 
-export type RuleSetName = keyof typeof ruleSetRegistry;
+function createRuleSetRegistry({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  // Shared by every rule set that uses them, as one value each.
+  const installedResources = installedResourceReadRules({ runtime });
+  const protectedPathRules = defaultProtectedPathRules({ runtime });
+  return {
+    "ruleset:shell": {
+      policy: { tools: { bash: defaultShellRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:git": {
+      policy: { tools: { bash: defaultGitRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:packageManagers": {
+      policy: { tools: { bash: packageManagerRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:deps-mutations-guard": {
+      policy: { tools: { bash: dependencyMutationGuardRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:deps-mutations-allow": {
+      policy: { tools: { bash: dependencyMutationAllowRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:shell-guards": {
+      policy: { tools: { bash: defaultGuardRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:path-guards": {
+      policy: {
+        readPaths: defaultReadPaths({ installedResources }),
+        writePaths: defaultWritePaths(),
+        protectedPathRules,
+      },
+      runtimeRequirements: [],
+    },
+    "ruleset:harness-config-ask": {
+      policy: { writePaths: workspaceHarnessConfigAskRules() },
+      runtimeRequirements: [],
+    },
+    "ruleset:read-only-shell": {
+      policy: { tools: { bash: readOnlyShellRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:read-only-path": {
+      policy: {
+        readPaths: readOnlyPathRules({ installedResources }),
+        writePaths: readOnlyWritePathRules,
+        protectedPathRules,
+      },
+      runtimeRequirements: [],
+    },
+    "ruleset:git-commit": {
+      policy: {
+        tools: { bash: gitCommitRules },
+        writePaths: [{ pattern: "/dev/null", decision: "allow" }],
+      },
+      runtimeRequirements: [],
+    },
+    "ruleset:git-refs": {
+      policy: { tools: { bash: gitRefsRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:go-runtime-commands": {
+      policy: { tools: { bash: goTestRules } },
+      runtimeRequirements: ["go-toolchain-cache"],
+    },
+    "ruleset:typescript-node-test": {
+      policy: { tools: { bash: typeScriptNodeTestRules } },
+      runtimeRequirements: [],
+    },
+    "ruleset:rust-test": {
+      policy: { tools: { bash: rustTestRules } },
+      runtimeRequirements: ["rust-toolchain-cache"],
+    },
+    "ruleset:rust-dep-management": {
+      policy: { tools: { bash: rustDependencyManagementRules } },
+      runtimeRequirements: [
+        "rust-toolchain-cache",
+        "rust-toolchain-management",
+      ],
+    },
+    [xcodeCacheNamespace.owner]: {
+      policy: { tools: { bash: xcodeDevelopmentRules } },
+      runtimeRequirements: ["xcode-development"],
+      sandboxDenialHints: [
+        cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
+      ],
+    },
+    "ruleset:vitest": {
+      policy: { tools: { bash: vitestRules } },
+      runtimeRequirements: ["vitest-vite-temp"],
+    },
+    "ruleset:docs-write": {
+      policy: { writePaths: docsWritePathRules },
+      runtimeRequirements: [],
+    },
+    "ruleset:test-write-protection": {
+      policy: { writePaths: testWriteProtectionRules },
+      runtimeRequirements: [],
+    },
+    "ruleset:codemode": {
+      policy: { tools: codemodeToolRules },
+      runtimeRequirements: [],
+    },
+    "ruleset:subagents": {
+      policy: { tools: subagentToolRules },
+      runtimeRequirements: [],
+    },
+    "ruleset:subagents-off": {
+      policy: { tools: subagentOffToolRules },
+      runtimeRequirements: [],
+    },
+  } as const satisfies Record<RuleSetName, RuleSetDefinition>;
+}
+
+export type RuleSetRegistry = ReturnType<typeof createRuleSetRegistry>;
+
+const registries = new Map<string, RuleSetRegistry>();
+
+/**
+ * The shipped rule sets for a runtime, built once per runtime: their
+ * installed-resource rules read the filesystem when built.
+ */
+export function ruleSetRegistry({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): RuleSetRegistry {
+  const key = runtimeInputsKey({ runtime });
+  const existing = registries.get(key);
+  if (existing) return existing;
+  const created = createRuleSetRegistry({ runtime });
+  registries.set(key, created);
+  return created;
+}
+
 export function ruleSetNames(): RuleSetName[] {
-  return Object.keys(ruleSetRegistry).filter((name): name is RuleSetName =>
-    Object.hasOwn(ruleSetRegistry, name),
-  );
+  return [...ruleSetNameList];
 }
 
 export function ruleSetDefinition({
   name,
+  runtime,
 }: {
   readonly name: RuleSetName;
+  readonly runtime: RuntimeInputs;
 }): RuleSetDefinition {
-  return ruleSetRegistry[name];
+  return ruleSetRegistry({ runtime })[name];
 }
 
 /** Hints for a resolved profile's selected rule sets. Unknown names fail loudly. */
 export function sandboxDenialHintsFor({
   ruleSets,
+  runtime,
 }: {
   readonly ruleSets: readonly string[];
+  readonly runtime: RuntimeInputs;
 }): SandboxDenialHint[] {
   return ruleSets.flatMap((selected) => {
     const name = ruleSetNames().find((candidate) => candidate === selected);
     if (!name)
       throw new Error(`Unknown rule set in resolved profile: '${selected}'`);
-    return ruleSetDefinition({ name }).sandboxDenialHints ?? [];
+    return ruleSetDefinition({ name, runtime }).sandboxDenialHints ?? [];
   });
 }
 

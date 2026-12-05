@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PERMISSION_BLOCK_PREFIX } from "../extensions/guard";
+import { noPathProtectionNotice } from "../modules/core.lib";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import { createExtensionHarness } from "./support/extensionHarness";
 import { otherExtensionTools } from "./support/otherExtensionTools";
@@ -42,10 +43,10 @@ const webfetchRequest = {
   },
 };
 
-// D15: unconfigured custom/MCP tools (and, later, unmapped native tools)
-// resolve through implicit ASK, which may resolve through posture and
-// transforms; matches today. Path annotations (Phase 3 step 4) add a
-// "no path protection" line to an unannotated tool's ASK.
+// D15: unconfigured custom/MCP tools and unmapped native tools resolve
+// through implicit ASK, which may resolve through posture and transforms.
+// Since Phase 3 step 4 an unannotated tool's ASK also states that it has no
+// path protection (pathAnnotations.test.ts).
 describe("unconfigured custom tools", () => {
   it("asks with the request visible, one argument per line", async () => {
     useProfile({ extends: ["builtin:default"] });
@@ -63,6 +64,9 @@ describe("unconfigured custom tools", () => {
     const text = rendered.join("\n");
     expect(text).toContain("Custom tool permission request");
     expect(text).toContain("webfetch has no matching custom tool policy.");
+    expect(text.replace(/\s+/g, " ")).toContain(
+      noPathProtectionNotice({ toolName: "webfetch" }),
+    );
     // A long task truncates its own line only; url and cwd stay visible.
     for (const value of [
       "https://example.com/docs",

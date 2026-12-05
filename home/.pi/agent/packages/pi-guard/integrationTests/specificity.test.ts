@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBash, decideCustomTool } from "../extensions/guard";
+import { decideBashCommand, decideCustomTool } from "../modules/core.lib";
 import { decideBashPathReferences } from "../modules/shell/pathPolicy";
 import {
   definePolicyConfig,
@@ -55,7 +55,9 @@ describe("specificity-first rule resolution", () => {
       { pattern: "git branch --list", decision: "allow" },
       { pattern: "git branch *", decision: "deny" },
     ]);
-    expect(decideBash("git branch --list", policy)).toBe("allow");
+    expect(
+      decideBashCommand({ command: "git branch --list", policy: policy }),
+    ).toBe("allow");
   });
 
   it("npm exec * deny beats npm * ask even when ask is declared last", () => {
@@ -63,7 +65,9 @@ describe("specificity-first rule resolution", () => {
       { pattern: "npm exec *", decision: "deny" },
       { pattern: "npm *", decision: "ask" },
     ]);
-    expect(decideBash("npm exec cowsay", policy)).toBe("deny");
+    expect(
+      decideBashCommand({ command: "npm exec cowsay", policy: policy }),
+    ).toBe("deny");
   });
 
   it("find -delete guard beats find * allow even when allow is declared last", () => {
@@ -71,7 +75,9 @@ describe("specificity-first rule resolution", () => {
       { pattern: "find * -delete*", decision: "deny" },
       { pattern: "find *", decision: "allow" },
     ]);
-    expect(decideBash("find . -delete", policy)).toBe("deny");
+    expect(
+      decideBashCommand({ command: "find . -delete", policy: policy }),
+    ).toBe("deny");
   });
 
   it('echo "---" allow beats echo * deny even when deny is declared last', () => {
@@ -79,7 +85,9 @@ describe("specificity-first rule resolution", () => {
       { pattern: 'echo "---"', decision: "allow" },
       { pattern: "echo *", decision: "deny" },
     ]);
-    expect(decideBash('echo "---"', policy)).toBe("allow");
+    expect(decideBashCommand({ command: 'echo "---"', policy: policy })).toBe(
+      "allow",
+    );
   });
 
   it("* is a true fallback that only decides when nothing else matches", () => {
@@ -87,8 +95,12 @@ describe("specificity-first rule resolution", () => {
       { pattern: "specific", decision: "allow" },
       { pattern: "*", decision: "deny" },
     ]);
-    expect(decideBash("specific", policy)).toBe("allow");
-    expect(decideBash("other", policy)).toBe("deny");
+    expect(decideBashCommand({ command: "specific", policy: policy })).toBe(
+      "allow",
+    );
+    expect(decideBashCommand({ command: "other", policy: policy })).toBe(
+      "deny",
+    );
   });
 
   it("same-pattern ties resolve by composition order", () => {
@@ -96,7 +108,9 @@ describe("specificity-first rule resolution", () => {
     const child = extendProfile(base, {
       tools: { bash: [{ pattern: "git commit *", decision: "allow" }] },
     });
-    expect(decideBash("git commit -m test", child)).toBe("allow");
+    expect(
+      decideBashCommand({ command: "git commit -m test", policy: child }),
+    ).toBe("allow");
   });
 
   it("metric ties resolve deterministically by composition order", () => {
@@ -104,7 +118,12 @@ describe("specificity-first rule resolution", () => {
       { pattern: "git * --output *", decision: "deny" },
       { pattern: "git checkout *", decision: "allow" },
     ]);
-    expect(decideBash("git checkout main --output file", policy)).toBe("allow");
+    expect(
+      decideBashCommand({
+        command: "git checkout main --output file",
+        policy: policy,
+      }),
+    ).toBe("allow");
   });
 
   it("readPaths allow a specific subpath under a broad deny even when the allow is declared first", () => {
@@ -152,13 +171,19 @@ describe("specificity-first rule resolution", () => {
       { pattern: "git * --short", decision: "deny" },
       { pattern: "git status *", decision: "allow" },
     ]);
-    expect(decideBash("git status --short", policy)).toBe("deny");
+    expect(
+      decideBashCommand({ command: "git status --short", policy: policy }),
+    ).toBe("deny");
   });
 
   it("command ? matches exactly one non-space character", () => {
     const policy = bashProfile([{ pattern: "echo ?", decision: "allow" }]);
-    expect(decideBash("echo x", policy)).toBe("allow");
-    expect(decideBash("echo xy", policy)).toBe("ask");
+    expect(decideBashCommand({ command: "echo x", policy: policy })).toBe(
+      "allow",
+    );
+    expect(decideBashCommand({ command: "echo xy", policy: policy })).toBe(
+      "ask",
+    );
   });
 
   it("literal brackets count toward command specificity", () => {
@@ -166,7 +191,9 @@ describe("specificity-first rule resolution", () => {
       { pattern: "echo [x]*", decision: "allow" },
       { pattern: "echo *ab", decision: "deny" },
     ]);
-    expect(decideBash("echo [x]ab", policy)).toBe("allow");
+    expect(decideBashCommand({ command: "echo [x]ab", policy: policy })).toBe(
+      "allow",
+    );
   });
 
   it("path ? matches exactly one non-separator character", () => {
@@ -219,10 +246,14 @@ describe("specificity-first rule resolution", () => {
       { decision: "deny", match: { action: "deploy" } },
     ];
 
-    expect(decideCustomTool({ action: "deploy" }, rules)).toMatchObject({
+    expect(
+      decideCustomTool({ input: { action: "deploy" }, rules: rules }),
+    ).toMatchObject({
       decision: "deny",
     });
-    expect(decideCustomTool({ action: "inspect" }, rules)).toMatchObject({
+    expect(
+      decideCustomTool({ input: { action: "inspect" }, rules: rules }),
+    ).toMatchObject({
       decision: "ask",
     });
   });
@@ -237,7 +268,10 @@ describe("specificity-first rule resolution", () => {
     ];
 
     expect(
-      decideCustomTool({ action: "deploy", environment: "prod" }, rules),
+      decideCustomTool({
+        input: { action: "deploy", environment: "prod" },
+        rules: rules,
+      }),
     ).toMatchObject({ decision: "allow" });
   });
 
@@ -247,7 +281,9 @@ describe("specificity-first rule resolution", () => {
       { decision: "deny", match: { action: "depl?y" } },
     ];
 
-    expect(decideCustomTool({ action: "deploy" }, rules)).toMatchObject({
+    expect(
+      decideCustomTool({ input: { action: "deploy" }, rules: rules }),
+    ).toMatchObject({
       decision: "allow",
     });
   });
@@ -263,7 +299,10 @@ describe("specificity-first rule resolution", () => {
     });
 
     expect(
-      decideCustomTool({ action: "deploy" }, child.tools.deploy ?? []),
+      decideCustomTool({
+        input: { action: "deploy" },
+        rules: child.tools.deploy ?? [],
+      }),
     ).toMatchObject({
       decision: "allow",
     });

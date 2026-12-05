@@ -2,8 +2,8 @@
 
 ## Status and intent
 
-Approved plan. Phases 0–2 are complete; Phase 3 (portable core) is next, and no
-daemon exists yet. Decisions D1–D23 in the
+Approved plan. Phases 0–3 are complete; Phase 4 (cooperative daemon) is next,
+and no daemon exists yet. Decisions D1–D23 in the
 [register](#decision-register) were made on 2026-11-06 and P1–P8 on
 2026-11-09, and the [phases](#phases)
 are written against those decisions. This document records requirements and
@@ -93,9 +93,17 @@ Paths below are relative to the implementation package unless stated otherwise.
   `profileAuthoringFlow.ts`, the other `profile*Editor.ts` files,
   `permissionUi.ts`, `promptSections.ts`, and `startupProfile.ts` still import Pi
   SDK/TUI code.
-- Request and rule text is displayed through `modules/terminalText.ts`, which
-  escapes control, bidi, and invisible characters in both the permission prompt
-  and the editor. Any trusted UI must keep equivalent display sanitization.
+- Request and rule text is displayed through the core export
+  `terminalSafeText` (`modules/core.lib/terminalText.ts`), which escapes
+  control, bidi, and invisible characters. The rule editor escapes every value
+  it shows. Until 2026-12-03 the permission prompt escaped only custom-tool
+  arguments: Bash commands and paths reached it raw, so an agent-supplied
+  right-to-left override, ESC/CSI sequence or C1 control acted on the
+  terminal. Every agent-supplied value in the Bash, path and custom-tool ASK
+  text is now escaped where it is formatted (Guard's own colored decision
+  labels stay styled), with a harness regression test
+  (`integrationTests/permissionModalText.test.ts`). Any trusted UI must keep
+  equivalent display sanitization.
 - Unconfigured custom tools (including MCP tools, `webfetch`, and Pi's
   `powershell`) no longer pass unchecked: they resolve through the profile's
   implicit ASK. Every shipped profile includes `ruleset:codemode` (outer call
@@ -584,6 +592,50 @@ entry points throughout.
 **Gate:** the original Pi behavioral and real-sandbox suites plus the new core
 contract tests pass; static, dependency, and schema checks pass; no parallel
 evaluator remains.
+
+**Gate status (2026-12-03): met** on branch `guard-phase3-core-87fc70` (from
+`main` `1f13296`, not merged). `npm test` (all static, dependency, knip,
+schema and prettier checks, then 78 files and 3761 tests) passes in pi-guard;
+pi-guard-subagents passes unchanged (98 tests, 2 skipped; its real-tmux child
+test needs a rerun under heavy load). Pi's gates and `/permissions explain`
+decide only through `modules/core.lib`; dependency-cruiser enforces that and
+keeps the Pi SDK, the Pi catalog and adapters out of the core. The
+differential suite (`coreDifferential.test.ts`) checks Pi's wiring against
+the core API and explain parity; preservation of main's decisions rests on
+the unchanged behavioral suites. Every new contract test was
+mutation-checked; the only survivors are mutants of code both entries share
+(caught by the behavioral suites) and two defense-in-depth prompt escapes
+whose input carries no agent text.
+
+- What each step delivered: operation schemas and Pi's mapping with a
+  `ToolOwner` input for P5 (Pi passes `guard`); the decision and explanation
+  API, with explain deciding the same `Operation` the gate builds;
+  `RuntimeInputs` (`home`, `agentDir`) behind a memoized catalog factory;
+  D15 path annotations; the D22 version field and migration registry (a
+  file without `version` is current); the authoring seam with a
+  type-exhaustive effective diff that includes runtime requirements;
+  `terminalSafeText` as a core export; and the boundary rules. Audit
+  backlog item 15 (the core API seam) is step 2.
+- D15 as built: annotation keys are property paths, as in `match`; a path
+  deny denies the call; a path ASK suppresses `Save rule(s) to profile…`;
+  `PI_SUBAGENT_PERMISSIBLE_GLOBS` bounds `writePath` values as it bounds
+  `edit` and `write`; an annotated argument the call omits is not
+  path-checked and the prompt names it (whether it should decide as the cwd
+  is open); a non-string value, including `null`, denies.
+- Fixed during the phase, with Taylor's approval: the permission prompt
+  showed agent-supplied Bash commands and paths raw (see
+  [Current code](#current-code-and-evidence)).
+- Deferred to Phase 4: the session root and Guard paths as runtime inputs;
+  `~` expansion still uses the process `homedir()` (`shell/pathPolicy.ts`,
+  `canonicalPath.ts`, `directoryGlobs.ts`, `sandbox.lib/translate.ts`);
+  explain still reads the profile file from disk when it is not given one;
+  `sandbox.lib/` still imports the Pi SDK and moves to `guard-exec`; the
+  catalog-to-runtime link is an identity WeakMap rather than an explicit
+  loader input; and `effectiveProfileDiff` covers only the edited profile,
+  not profiles that `extends` it (D23).
+- Review: two independent reviewers (correctness; reuse and types) over the
+  frozen change, cross-checked; every finding both agreed on is fixed.
+  Follow-ups they left for Taylor are listed in the hand-over report.
 
 ### Phase 4 — cooperative daemon, trusted UI, and Pi adapter (milestone A)
 

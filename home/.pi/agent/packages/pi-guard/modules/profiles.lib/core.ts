@@ -1,3 +1,4 @@
+import type { RuntimeInputs } from "../runtimeInputs";
 import {
   applyPolicyTransforms,
   extendProfile,
@@ -23,33 +24,54 @@ export const readOnlyCompositionChain = [
 ] as const;
 
 /** The default working posture with every `ask` escalated to `deny`. */
-export const workerProfile = applyPolicyTransforms(
-  extendProfile(baseProfile, {
-    description: "Worker profile: turns approval prompts into denials.",
-    color: "magenta",
-    emoji: "⚙️",
-  }),
-  ["transform:deny-asks"],
-);
+export function workerProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  return applyPolicyTransforms(
+    extendProfile(baseProfile({ runtime }), {
+      description: "Worker profile: turns approval prompts into denials.",
+      color: "magenta",
+      emoji: "⚙️",
+    }),
+    ["transform:deny-asks"],
+  );
+}
 
 /**
  * Read-only posture. Composed entirely from the shipped read-only shell and
  * path rule sets; writes stay limited to tmp/handoff/progress.
  */
-const readOnlyShellPosture = ruleSetRegistry["ruleset:read-only-shell"];
-const readOnlyPathPosture = ruleSetRegistry["ruleset:read-only-path"];
+function readOnlyShellPosture({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  return ruleSetRegistry({ runtime })["ruleset:read-only-shell"];
+}
+function readOnlyPathPosture({ runtime }: { readonly runtime: RuntimeInputs }) {
+  return ruleSetRegistry({ runtime })["ruleset:read-only-path"];
+}
 
-export const readOnlyProfile: ProfilePolicy = {
-  description:
-    "Read-only inspection profile; writes limited to temporary and handoff files.",
-  color: "green",
-  emoji: "🔎",
-  sandbox: {
-    network: "deny",
-    kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
-  },
-  tools: readOnlyShellPosture.policy.tools,
-  readPaths: readOnlyPathPosture.policy.readPaths,
-  writePaths: readOnlyPathPosture.policy.writePaths,
-  protectedPathRules: readOnlyPathPosture.policy.protectedPathRules,
-};
+export function readOnlyProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ProfilePolicy {
+  return {
+    description:
+      "Read-only inspection profile; writes limited to temporary and handoff files.",
+    color: "green",
+    emoji: "🔎",
+    sandbox: {
+      network: "deny",
+      kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
+    },
+    tools: readOnlyShellPosture({ runtime }).policy.tools,
+    readPaths: readOnlyPathPosture({ runtime }).policy.readPaths,
+    writePaths: readOnlyPathPosture({ runtime }).policy.writePaths,
+    protectedPathRules: readOnlyPathPosture({ runtime }).policy
+      .protectedPathRules,
+  };
+}

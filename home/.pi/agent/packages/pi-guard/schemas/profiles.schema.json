@@ -4,6 +4,7 @@
   "required": ["profiles"],
   "properties": {
     "$schema": { "type": "string" },
+    "version": { "type": "number", "const": 2 },
     "defaultProfile": { "type": "string" },
     "rulesets": {
       "type": "object",
@@ -156,6 +157,25 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "toolPathArguments": {
+              "type": "object",
+              "patternProperties": {
+                "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^(?!__proto__$).+$": {
+                      "anyOf": [
+                        { "type": "string", "const": "readPath" },
+                        { "type": "string", "const": "writePath" }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "minProperties": 1
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false,
@@ -340,6 +360,25 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "toolPathArguments": {
+              "type": "object",
+              "patternProperties": {
+                "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^(?!__proto__$).+$": {
+                      "anyOf": [
+                        { "type": "string", "const": "readPath" },
+                        { "type": "string", "const": "writePath" }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "minProperties": 1
+                }
+              },
+              "additionalProperties": false
             },
             "sandbox": {
               "anyOf": [

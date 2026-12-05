@@ -1,0 +1,186 @@
+/** Denial reasons, policy steering, and the Bash command-rule stage. */
+import {
+  extractShellCommands,
+  isDateDisplayCommand,
+  isXcodeDevelopmentCommand,
+  matchesCommandPattern,
+  normalizeCommandForDecision,
+} from "../shell/parse";
+import { type Decision, type ProfilePolicy, type Rule } from "../policyHelpers";
+import {
+  commandPatternSpecificity,
+  rankMatchingRules,
+  type RankedItem,
+} from "../ruleSpecificity";
+
+export type PolicyDecision = {
+  decision: Decision;
+  rule?: Rule;
+};
+
+export const ansi = {
+  black: (value: string) => `\x1b[30m${value}\x1b[0m`,
+  red: (value: string) => `\x1b[31m${value}\x1b[0m`,
+  green: (value: string) => `\x1b[32m${value}\x1b[0m`,
+  yellow: (value: string) => `\x1b[33m${value}\x1b[0m`,
+  blue: (value: string) => `\x1b[34m${value}\x1b[0m`,
+  magenta: (value: string) => `\x1b[35m${value}\x1b[0m`,
+  cyan: (value: string) => `\x1b[36m${value}\x1b[0m`,
+  white: (value: string) => `\x1b[37m${value}\x1b[0m`,
+  bold: (value: string) => `\x1b[1m${value}\x1b[0m`,
+  dim: (value: string) => `\x1b[2m${value}\x1b[0m`,
+} as const;
+
+const defaultPolicy: ProfilePolicy = {
+  tools: {
+    bash: [{ pattern: "*", decision: "ask" }],
+  },
+  readPaths: [{ pattern: "*", decision: "allow" }],
+  writePaths: [{ pattern: "*", decision: "allow" }],
+};
+
+/** Reasons Guard gives the agent for a policy denial. */
+export const denialReasons = {
+  pathPolicy: ({
+    toolName,
+    displayedPath,
+  }: {
+    readonly toolName: string;
+    readonly displayedPath: string;
+  }) => `${toolName} denied by policy for path: ${displayedPath}`,
+  explicitCommandRule: "Command denied by explicit rule.",
+  customToolPolicy: ({ toolName }: { readonly toolName: string }) =>
+    `${toolName} denied by custom tool policy.`,
+  annotatedPathPolicy: ({
+    toolName,
+    argument,
+    displayedPath,
+  }: {
+    readonly toolName: string;
+    readonly argument: string;
+    readonly displayedPath: string;
+  }) =>
+    `${toolName} denied by policy for path argument '${argument}': ${displayedPath}`,
+  /** A write outside a subagent's declared scope. */
+  outsideSubagentScope: ({
+    toolName,
+    displayedPath,
+  }: {
+    readonly toolName: string;
+    readonly displayedPath: string;
+  }) =>
+    `${toolName} denied: path is outside PI_SUBAGENT_PERMISSIBLE_GLOBS: ${displayedPath}`,
+} as const;
+
+/** Introduces the path a request reaches through links, in ASK prompts. */
+export const reachedPathHeading = "Through links, it reaches:";
+
+/** The Bash command-rule stage alone: the most specific matching rule. */
+export function decideBashCommand({
+  command,
+  policy = defaultPolicy,
+}: {
+  readonly command: string;
+  readonly policy?: ProfilePolicy;
+}): Decision {
+  return evaluateBash({ segment: command, activePolicy: policy }).decision;
+}
+
+/** One shell segment, raw: rules match its normalized form. */
+export function evaluateBash({
+  segment,
+  activePolicy,
+}: {
+  readonly segment: string;
+  readonly activePolicy: ProfilePolicy;
+}): PolicyDecision {
+  const winner = rankCommandRules({
+    segment,
+    rules: activePolicy.tools.bash ?? [],
+  })[0];
+  return {
+    decision: winner?.item.decision ?? "ask",
+    rule: winner?.item,
+  };
+}
+
+const argumentPolicies = {
+  "date-display": isDateDisplayCommand,
+  "xcode-development": isXcodeDevelopmentCommand,
+} satisfies Record<
+  NonNullable<Rule["argumentPolicy"]>,
+  (args: { command: string }) => boolean
+>;
+
+/**
+ * Rules matching one raw shell segment, most specific first. Patterns match
+ * the normalized command; an argument policy checks the raw segment.
+ */
+export function rankCommandRules({
+  segment,
+  rules,
+}: {
+  readonly segment: string;
+  readonly rules: readonly Rule[];
+}): RankedItem<Rule>[] {
+  const command = normalizeCommandForDecision(segment);
+  return rankMatchingRules(
+    rules,
+    (rule) =>
+      matchesCommandPattern(rule.pattern, command) &&
+      (rule.argumentPolicy === undefined ||
+        argumentPolicies[rule.argumentPolicy]({ command: segment })),
+    (rule) => commandPatternSpecificity(rule.pattern),
+  );
+}
+
+export function formatParsedCommands(
+  command: string,
+  activePolicy = defaultPolicy,
+): string {
+  const segments = extractShellCommands(command).filter((segment) =>
+    Boolean(normalizeCommandForDecision(segment)),
+  );
+  if (segments.length === 0) return ansi.dim("(no parsed command segments)");
+
+  return segments
+    .map((segment, index) => {
+      const decision = decideBashCommand({
+        command: segment,
+        policy: activePolicy,
+      });
+      const label = formatDecision(decision);
+      return `${String(index + 1).padStart(2, " ")}. [${label}] ${normalizeCommandForDecision(segment)}`;
+    })
+    .join("\n");
+}
+
+export function formatDecision(decision: Decision): string {
+  if (decision === "allow") return ansi.blue("allow");
+  if (decision === "ask") return ansi.yellow("ask");
+  return ansi.red("deny");
+}
+
+/** Append every involved rule's distinct guidance to a denial reason. */
+export function appendPolicySteering({
+  reason,
+  rules,
+}: {
+  readonly reason: string;
+  readonly rules: ReadonlyArray<Pick<Rule, "guidance"> | undefined>;
+}): string {
+  const guidance = uniqueNonEmpty(rules.map((rule) => rule?.guidance));
+  if (guidance.length === 0) return reason;
+  // Guidance is multiline, so separate each rule's block with a blank line.
+  return `${reason}\n\nPolicy guidance:\n${guidance.join("\n\n")}`;
+}
+
+function uniqueNonEmpty(values: Array<string | undefined>): string[] {
+  return [
+    ...new Set(
+      values
+        .map((value) => value?.trim())
+        .filter((value): value is string => Boolean(value)),
+    ),
+  ];
+}

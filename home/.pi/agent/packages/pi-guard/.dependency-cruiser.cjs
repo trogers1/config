@@ -49,6 +49,38 @@ module.exports = {
       to: { path: "^extensions/" },
     },
     {
+      name: "core-no-harness-sdk",
+      severity: "error",
+      comment:
+        "The portable core (modules/core.lib and everything it reaches) must not import a harness SDK or TUI, so the daemon and every adapter can run it (Phase 3 step 8).",
+      from: { path: "^modules/core\\.lib/" },
+      to: {
+        path: "node_modules/@earendil-works/",
+        reachable: true,
+      },
+    },
+    {
+      name: "core-no-adapters-or-transport",
+      severity: "error",
+      comment:
+        "The core must not reach adapter, UI, execution, or transport code: Pi's extension and its mapping, runtime discovery, prompt delivery, TUI editors, the sandbox executor, and any future daemon or adapter directory.",
+      from: { path: "^modules/core\\.lib/" },
+      to: {
+        path: "^(extensions/|daemon/|adapters/|modules/(piToolOperations|piRuntimeInputs|policy|permissionUi|promptSections|startupProfile|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
+        reachable: true,
+      },
+    },
+    {
+      name: "gates-decide-through-core",
+      severity: "error",
+      comment:
+        "Pi's extension decides only through the core entry (modules/core.lib/index.ts): it must not import the evaluators the core wraps, so no parallel evaluator can return.",
+      from: { path: "^extensions/" },
+      to: {
+        path: "^modules/(shell/|ruleSpecificity|canonicalPath|profileConfigVersion|runtimeInputs|ruleEditorDomain)",
+      },
+    },
+    {
       name: "lib-public-entrypoint-only",
       severity: "error",
       comment:
@@ -79,6 +111,14 @@ module.exports = {
         "Files inside ruleSets.lib import siblings directly, never through ruleSets.lib/index.ts, so the index stays a true public boundary and knip can flag unused exports (docs/.lib_definition.md). index.test.ts is exempt so the public entrypoint itself remains testable.",
       from: { path: "^modules/ruleSets\\.lib/", pathNot: "index\\.test\\.ts$" },
       to: { path: "^modules/ruleSets\\.lib/index\\.ts$" },
+    },
+    {
+      name: "core-lib-no-index-self-import",
+      severity: "error",
+      comment:
+        "Files inside core.lib import siblings directly, never through core.lib/index.ts, so the index stays the core's true public boundary (docs/.lib_definition.md).",
+      from: { path: "^modules/core\\.lib/" },
+      to: { path: "^modules/core\\.lib/index\\.ts$" },
     },
     {
       name: "profiles-lib-no-cross-deep-imports",

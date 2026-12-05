@@ -1,0 +1,693 @@
+/** `/permissions explain`: the gate's decisions, explained. */
+import {
+  decideBashPathReferences,
+  protectedPathGuidance,
+  rankedPathRuleSpecificity,
+  resolveToolPath,
+} from "../shell/pathPolicy";
+import { type Posture } from "../posture";
+import {
+  isCompositionFragmentName,
+  type Decision,
+  type PathRule,
+  type ProfilePolicy,
+  type ProtectedPathRule,
+  type ImplicitAskDecision,
+  type Rule,
+  decisionStrictness,
+} from "../policyHelpers";
+import { type RankedItem, type Specificity } from "../ruleSpecificity";
+import { loadRawProfileConfig, type RawProfileConfig } from "../profileConfig";
+import { builtinCompositionChain } from "../profiles.lib";
+import type { ReadPathMatch } from "../ruleEditorDomain";
+import { effectivePathAnalysisSegments, decideBash } from "./bashDecision";
+import {
+  decidePath,
+  decidePathScope,
+  decideProtectedPath,
+} from "./pathDecision";
+import {
+  customToolRules,
+  decideCustomToolCall,
+  absentAnnotatedArgumentNotice,
+  noPathProtectionNotice,
+  rankCustomToolRules,
+} from "./customToolDecision";
+import { rankCommandRules } from "./messages";
+import { operationPathContext, type Operation } from "./operations";
+import { hasReadPathContext } from "../policyHelpers";
+
+/**
+ * What an explanation decides: the operation an adapter mapped the request
+ * to, decided exactly as the gate decides it, and the tool name and input as
+ * the user typed them, for display.
+ */
+type ExplainedRequest = {
+  readonly operation: Operation;
+  readonly tool: string;
+  readonly input: string;
+};
+
+export function explainSubagentScope({
+  profile,
+  operation,
+  tool,
+  input,
+  startupCwd,
+  cwd,
+  policy,
+  subagentPermissibleRules,
+}: ExplainedRequest & {
+  readonly profile: string;
+  readonly startupCwd: string;
+  readonly cwd: string;
+  readonly policy: ProfilePolicy;
+  readonly subagentPermissibleRules: Rule[] | undefined;
+}): PermissionExplanation | undefined {
+  if (!subagentPermissibleRules) return undefined;
+
+  let matchedRule: Rule | undefined;
+  if (operation.kind === "shell") {
+    const scopedPolicy = {
+      ...policy,
+      readPaths: subagentPermissibleRules,
+      writePaths: subagentPermissibleRules,
+    };
+    const decision = decideBashPathReferences(
+      effectivePathAnalysisSegments(operation.command),
+      startupCwd,
+      cwd,
+      scopedPolicy,
+      policy.protectedPathRules ?? [],
+    );
+    if (!decision || decision.decision === "allow") return undefined;
+    matchedRule = decision.rule;
+  } else if (
+    operation.kind === "path" &&
+    !hasReadPathContext({ context: operation.context })
+  ) {
+    const absolutePath = resolveToolPath({
+      requestedPath: operation.path,
+      cwd,
+    });
+    const decision = decidePathScope({
+      policy,
+      context: operation.context,
+      path: absolutePath,
+      startupCwd,
+      scopeRules: subagentPermissibleRules,
+    });
+    if (decision.decision === "allow") return undefined;
+    matchedRule = decision.rule;
+  } else {
+    return undefined;
+  }
+
+  const winner = matchedRule
+    ? {
+        pattern: matchedRule.pattern,
+        decision: matchedRule.decision,
+        score: rankedPathRuleSpecificity({ rule: matchedRule }),
+        index: subagentPermissibleRules.indexOf(matchedRule),
+      }
+    : undefined;
+  return {
+    tool,
+    input,
+    profile,
+    compositionChain: [],
+    decision: "deny",
+    winner,
+    matches: winner ? [winner] : [],
+    protectedOverride: undefined,
+    notes: [
+      "PI_SUBAGENT_PERMISSIBLE_GLOBS narrows this subagent to its declared paths and denies this request.",
+    ],
+    fallback: "deny",
+  };
+}
+
+type RuleExplanation = {
+  pathMatch?: ReadPathMatch | undefined | "glob";
+  pattern: string;
+  decision: Decision;
+  score: Specificity;
+  index: number;
+  tiebreak?: "literal-segments" | "literal-characters" | "composition-order";
+};
+
+type DisplayableRule = {
+  decision: Decision;
+  pattern?: string;
+  match?: Record<string, string>;
+  pathMatch?: ReadPathMatch | undefined;
+};
+
+export type PermissionExplanation = {
+  tool: string;
+  input: string;
+  profile: string;
+  compositionChain: string[];
+  decision: Decision;
+  winner?: RuleExplanation;
+  matches: RuleExplanation[];
+  pathWinner?: RuleExplanation;
+  pathMatches?: RuleExplanation[];
+  protectedOverride?: {
+    decision: "allow" | "deny";
+    pattern: string;
+    guidance?: string;
+  };
+  protectedMatches?: RuleExplanation[];
+  notes: string[];
+  fallback: Decision;
+};
+
+/**
+ * Explain a decision exactly as the permission gate makes it: composition
+ * decides allow, deny, or ASK, and a session posture resolves a remaining ASK.
+ */
+export function explainPermission({
+  posture,
+  ...request
+}: Parameters<typeof explainComposedDecision>[0] & {
+  readonly posture?: Posture;
+}): PermissionExplanation {
+  const explanation = explainComposedDecision(request);
+  if (explanation.decision !== "ask" || posture === undefined)
+    return explanation;
+  return {
+    ...explanation,
+    decision: posture,
+    notes: [
+      ...explanation.notes,
+      `This session's ${posture} posture resolves the remaining ASK to ${posture}.`,
+    ],
+  };
+}
+
+export function explainComposedDecision({
+  policy,
+  profileName,
+  operation,
+  tool,
+  input,
+  cwd = process.cwd(),
+  startupCwd = cwd,
+  rawConfig,
+  implicitAskDecision = "ask",
+  scopeRules,
+}: ExplainedRequest & {
+  readonly policy: ProfilePolicy;
+  readonly profileName: string;
+  readonly cwd?: string;
+  readonly startupCwd?: string;
+  readonly rawConfig?: RawProfileConfig;
+  /** The profile's resolved implicit-ASK decision ("ask" without transforms). */
+  readonly implicitAskDecision?: ImplicitAskDecision;
+  /** The subagent write scope, which annotated write paths must stay in. */
+  readonly scopeRules?: readonly Rule[];
+}): PermissionExplanation {
+  const compositionChain = resolveCompositionChain(profileName, rawConfig);
+
+  if (operation.kind === "shell") {
+    return explainBashPermission({
+      policy,
+      profileName,
+      input: operation.command,
+      cwd,
+      startupCwd,
+      compositionChain,
+      implicitAskDecision,
+    });
+  }
+
+  if (operation.kind === "path" || operation.kind === "search") {
+    const context = operationPathContext({ operation });
+    const fallback: Decision = "allow";
+    const absolutePath = resolveToolPath({
+      requestedPath: operation.path,
+      cwd,
+    });
+    // The gate's own evaluation, so the explanation follows links and
+    // reports an unresolvable path exactly as enforcement decides them:
+    // the protected stage alone, then every rule on both paths.
+    const protectedStage = decideProtectedPath({
+      policy,
+      context,
+      path: absolutePath,
+      startupCwd,
+    });
+    const decided = decidePath({
+      policy,
+      context,
+      path: absolutePath,
+      startupCwd,
+    });
+    const ranked = decided.trace?.pathMatches;
+    if (ranked === undefined)
+      throw new Error(`Path evaluation returned no trace for ${absolutePath}`);
+    const winner = ranked[0];
+    const protectedRanked = protectedStage.trace?.protectedMatches;
+    if (protectedRanked === undefined)
+      throw new Error(`Path evaluation returned no trace for ${absolutePath}`);
+    const protectedWinner = protectedRanked[0];
+    const protectedOverride =
+      protectedStage.decision === "deny"
+        ? protectedPathLayerDecision(protectedStage).protectedOverride
+        : protectedWinner
+          ? protectedOverrideExplanation({ rule: protectedWinner.item })
+          : undefined;
+
+    return {
+      tool,
+      input,
+      profile: profileName,
+      compositionChain,
+      decision: decided.decision,
+      winner: winner ? ruleExplanation(winner) : undefined,
+      matches: ranked.map(ruleExplanation),
+      protectedOverride,
+      protectedMatches: protectedRanked.map(ruleExplanation),
+      notes: [],
+      fallback,
+    };
+  }
+
+  // The custom-tool gate's own decision: annotated path arguments first,
+  // then rules, with an unmatched call resolved as the implicit ASK.
+  if (operation.kind !== "customTool")
+    throw new Error(
+      `/permissions explain cannot decide a ${operation.kind} operation`,
+    );
+  const ranked = rankCustomToolRules(
+    input,
+    customToolRules({ policy, toolName: operation.toolName }),
+  );
+  const winner = ranked[0];
+  const decided = decideCustomToolCall({
+    toolName: operation.toolName,
+    input: operation.input,
+    policy,
+    implicitAskDecision,
+    cwd,
+    startupCwd,
+    scopeRules,
+  });
+  const pathProtected =
+    policy.toolPathArguments !== undefined &&
+    Object.hasOwn(policy.toolPathArguments, tool);
+  return {
+    tool,
+    input,
+    profile: profileName,
+    compositionChain,
+    decision: decided.kind,
+    winner: winner ? ruleExplanation(winner) : undefined,
+    matches: ranked.map(ruleExplanation),
+    protectedOverride: undefined,
+    notes: [
+      ...(winner
+        ? []
+        : [
+            `No custom tool policy matched '${tool}'; the implicit ASK resolves as ${implicitAskDecision}.`,
+          ]),
+      ...(decided.kind === "deny" ? [decided.reason] : []),
+      ...(decided.kind === "ask"
+        ? decided.askPaths.map(
+            ({ argument, path, decision }) =>
+              `Path argument '${argument}' asks: ${path} (matched ${decision.matchPath})`,
+          )
+        : []),
+      ...(decided.kind === "ask"
+        ? decided.absentArguments.map((absent) =>
+            absentAnnotatedArgumentNotice(absent),
+          )
+        : []),
+      ...(pathProtected ? [] : [noPathProtectionNotice({ toolName: tool })]),
+    ],
+    fallback: implicitAskDecision,
+  };
+}
+
+type BashSegmentExplanation = {
+  segment: string;
+  command: string;
+  decision: Decision;
+  winner?: RankedItem<Rule>;
+  matches: RankedItem<Rule>[];
+};
+
+type BashPathLayerDecision = {
+  decision: Decision;
+  decidedBy: "protected-path" | "path-rule";
+  protectedOverride?: PermissionExplanation["protectedOverride"];
+  pathRule?: { decision: Decision; pattern: string; guidance?: string };
+};
+
+function explainBashPermission({
+  policy,
+  profileName,
+  input,
+  cwd,
+  startupCwd,
+  compositionChain,
+  implicitAskDecision,
+}: {
+  readonly policy: ProfilePolicy;
+  readonly profileName: string;
+  readonly input: string;
+  readonly cwd: string;
+  readonly startupCwd: string;
+  readonly compositionChain: string[];
+  readonly implicitAskDecision: ImplicitAskDecision;
+}): PermissionExplanation {
+  // The same resolution, in the same order, as gateBash.
+  const { resolution, evaluation } = decideBash({
+    command: input,
+    startupCwd,
+    cwd,
+    activePolicy: policy,
+    implicitAskDecision,
+  });
+  if (evaluation === undefined)
+    return {
+      tool: "bash",
+      input,
+      profile: profileName,
+      compositionChain,
+      decision: "deny",
+      winner: undefined,
+      matches: [],
+      protectedOverride: undefined,
+      notes: [resolution.reason],
+      fallback: "ask",
+    };
+  const commands = evaluation.commands.length > 0 ? evaluation.commands : [""];
+  const segments = evaluation.commands.length > 0 ? evaluation.segments : [""];
+  const rules = policy.tools.bash ?? [];
+  const fallback: Decision = "ask";
+  const { protectedPathDecision, pathDecision, pathTrace } = evaluation;
+  const pathLayer = protectedPathDecision
+    ? protectedPathLayerDecision(protectedPathDecision)
+    : pathDecision && pathDecision.decision !== "allow"
+      ? {
+          decision: pathDecision.decision,
+          decidedBy: "path-rule" as const,
+          pathRule: {
+            decision: pathDecision.decision,
+            pattern: pathDecision.rule?.pattern ?? pathDecision.matchPath,
+            guidance: pathDecision.rule?.guidance,
+          },
+        }
+      : undefined;
+
+  const segmentExplanations: BashSegmentExplanation[] = commands.map(
+    (command, index) => {
+      const segment = segments[index];
+      if (segment === undefined)
+        throw new Error(`Bash evaluation has no raw segment for '${command}'`);
+      const ranked = rankCommandRules({ segment, rules });
+      const winner = ranked[0];
+      return {
+        segment: command,
+        command,
+        decision: evaluation.commandDecisions[index]?.decision ?? fallback,
+        winner,
+        matches: ranked,
+      };
+    },
+  );
+
+  const mostRestrictiveCommand = segmentExplanations.reduce(
+    (most, current) =>
+      decisionStrictness[current.decision] > decisionStrictness[most.decision]
+        ? current
+        : most,
+    segmentExplanations[0],
+  );
+
+  const finalDecision: Decision = resolution.kind;
+  const decidedBy =
+    resolution.kind === "allow" ? "command-rule" : resolution.decidedBy;
+
+  const bashPathExplanation = pathTrace
+    ? {
+        protectedMatches: pathTrace.protectedMatches.map(ruleExplanation),
+        pathWinner: pathTrace.pathMatches[0]
+          ? ruleExplanation(pathTrace.pathMatches[0])
+          : undefined,
+        pathMatches: pathTrace.pathMatches.map(ruleExplanation),
+        protectedOverride: pathTrace.protectedMatches[0]
+          ? protectedOverrideExplanation({
+              rule: pathTrace.protectedMatches[0].item,
+            })
+          : undefined,
+      }
+    : {
+        protectedMatches: undefined,
+        pathWinner: undefined,
+        pathMatches: undefined,
+        protectedOverride: undefined,
+      };
+
+  const notes: string[] = [];
+  if (segmentExplanations.length > 1) {
+    notes.push(
+      `Compound command with ${segmentExplanations.length} segments; showing the most restrictive decision.`,
+    );
+  }
+  // Notes follow the shared resolution, so they cannot contradict it.
+  if (resolution.kind === "deny") notes.push(resolution.reason);
+  if (decidedBy === "path-rule" && pathLayer?.pathRule) {
+    notes.push(
+      `Bash path-reference rule: [${pathLayer.pathRule.decision}] ${pathLayer.pathRule.pattern}`,
+    );
+  }
+
+  if (resolution.kind === "ask" && resolution.decidedBy === "parse-error")
+    notes.push(
+      "Shell parse/classification errors require approval before policy evaluation of ordinary rules; non-interactive execution blocks.",
+    );
+
+  return {
+    tool: "bash",
+    input,
+    profile: profileName,
+    compositionChain,
+    decision: finalDecision,
+    winner:
+      decidedBy === "command-rule" && mostRestrictiveCommand.winner
+        ? ruleExplanation(mostRestrictiveCommand.winner)
+        : undefined,
+    matches: mostRestrictiveCommand.matches.map(ruleExplanation),
+    protectedOverride:
+      pathLayer?.protectedOverride ?? bashPathExplanation.protectedOverride,
+    protectedMatches: bashPathExplanation.protectedMatches,
+    pathWinner: bashPathExplanation.pathWinner,
+    pathMatches: bashPathExplanation.pathMatches,
+    notes,
+    fallback,
+  };
+}
+
+function resolveCompositionChain(
+  profileName: string,
+  rawConfig?: RawProfileConfig,
+): string[] {
+  const definitions = rawConfig?.profiles ?? loadRawProfileConfig({})?.profiles;
+  const resolving = new Set<string>();
+
+  const resolve = (name: string): string[] => {
+    const builtinChain = builtinCompositionChain({ name });
+    if (builtinChain) return [...builtinChain];
+    if (isCompositionFragmentName({ name })) {
+      return [name];
+    }
+
+    const definition = definitions?.[name];
+    if (!definition || resolving.has(name)) return [name];
+
+    resolving.add(name);
+    const chain = [
+      ...(definition.extends ?? []).flatMap(resolve),
+      ...(definition.transforms ?? []),
+      `custom profile: ${name}`,
+    ];
+    resolving.delete(name);
+    return chain;
+  };
+
+  return resolve(profileName);
+}
+
+function ruleExplanation<T extends DisplayableRule>(
+  ranked: RankedItem<T>,
+): RuleExplanation {
+  return {
+    pattern:
+      ranked.item.pattern ??
+      (ranked.item.match ? JSON.stringify(ranked.item.match) : "(catch-all)"),
+    pathMatch: ranked.item.pathMatch ?? "glob",
+    decision: ranked.item.decision,
+    score: ranked.score,
+    index: ranked.index,
+    tiebreak: ranked.tiebreak,
+  };
+}
+
+/** Explain a protected winner with the guidance a deny would return. */
+function protectedOverrideExplanation({
+  rule,
+}: {
+  readonly rule: ProtectedPathRule;
+}): NonNullable<PermissionExplanation["protectedOverride"]> {
+  return {
+    decision: rule.decision,
+    pattern: rule.pattern,
+    guidance:
+      rule.decision === "deny"
+        ? protectedPathGuidance({ authoredGuidance: rule.guidance })
+        : rule.guidance,
+  };
+}
+
+function protectedPathLayerDecision(decision: {
+  rule?: PathRule;
+  matchPath: string;
+}): BashPathLayerDecision {
+  return {
+    decision: "deny",
+    decidedBy: "protected-path",
+    protectedOverride: {
+      decision: "deny",
+      pattern: decision.rule?.pattern ?? decision.matchPath,
+      guidance: decision.rule?.guidance,
+    },
+  };
+}
+
+/** The lines every explanation opens with. */
+function explanationHeader({
+  profile,
+  compositionChain,
+  tool,
+  input,
+  decision,
+}: Pick<
+  PermissionExplanation,
+  "profile" | "compositionChain" | "tool" | "input" | "decision"
+>): string[] {
+  return [
+    `Profile: ${profile}`,
+    ...(compositionChain.length > 0
+      ? [`Composition: ${compositionChain.join(" → ")}`]
+      : []),
+    `Tool: ${tool}`,
+    `Input: ${input}`,
+    `Decision: ${decision}`,
+  ];
+}
+
+/** An explanation for a search the gate denies before evaluating it. */
+export function formatSearchExclusionDenial({
+  profile,
+  tool,
+  input,
+  reason,
+}: {
+  readonly profile: string;
+  readonly tool: string;
+  readonly input: string;
+  readonly reason: string;
+}): string {
+  return [
+    ...explanationHeader({
+      profile,
+      compositionChain: [],
+      tool,
+      input,
+      decision: "deny",
+    }),
+    "",
+    reason,
+  ].join("\n");
+}
+
+export function formatExplanation(explanation: PermissionExplanation): string {
+  const lines = explanationHeader(explanation);
+
+  if (explanation.protectedOverride) {
+    const label =
+      explanation.protectedOverride.decision === "deny"
+        ? "Protected-layer override"
+        : "Protected-layer winner";
+    lines.push(
+      `${label}: ${explanation.protectedOverride.decision} (${explanation.protectedOverride.pattern})`,
+    );
+    if (explanation.protectedOverride.guidance) {
+      // Guidance is multiline; keep every line inside the override block.
+      lines.push(
+        "  guidance:",
+        ...explanation.protectedOverride.guidance
+          .split("\n")
+          .map((line) => (line ? `    ${line}` : "")),
+      );
+    }
+  }
+
+  if (explanation.protectedMatches?.length) {
+    lines.push("Protected matches:");
+    for (const match of explanation.protectedMatches) {
+      lines.push(
+        `  [${match.decision}] ${match.pattern} (segments=${match.score.literalSegments}, chars=${match.score.literalCharacters}, index=${match.index})`,
+      );
+    }
+  }
+
+  if (explanation.winner) {
+    const winner = explanation.winner;
+    const tiebreak = winner.tiebreak ? ` (tiebreak: ${winner.tiebreak})` : "";
+    lines.push(
+      `Winner: [${winner.decision}] ${winner.pattern} (pathMatch=${winner.pathMatch ?? "glob"}, segments=${winner.score.literalSegments}, chars=${winner.score.literalCharacters}, index=${winner.index})${tiebreak}`,
+    );
+  }
+
+  if (explanation.pathWinner) {
+    const winner = explanation.pathWinner;
+    lines.push(
+      `Path-layer winner: [${winner.decision}] ${winner.pattern} (pathMatch=${winner.pathMatch ?? "glob"}, segments=${winner.score.literalSegments}, chars=${winner.score.literalCharacters}, index=${winner.index})`,
+    );
+  }
+
+  if (explanation.pathMatches?.length) {
+    lines.push("Path matches:");
+    for (const match of explanation.pathMatches) {
+      lines.push(
+        `  [${match.decision}] ${match.pattern} (segments=${match.score.literalSegments}, chars=${match.score.literalCharacters}, index=${match.index})`,
+      );
+    }
+  }
+
+  if (explanation.matches.length > 0) {
+    lines.push("Matches:");
+    for (const match of explanation.matches) {
+      lines.push(
+        `  [${match.decision}] ${match.pattern} (segments=${match.score.literalSegments}, chars=${match.score.literalCharacters}, index=${match.index})`,
+      );
+    }
+  } else {
+    lines.push(
+      `Matches: (none — falling back to default ${explanation.fallback})`,
+    );
+  }
+
+  if (explanation.notes.length > 0) {
+    lines.push("Notes:");
+    for (const note of explanation.notes) {
+      lines.push(`  - ${note}`);
+    }
+  }
+
+  return lines.join("\n");
+}

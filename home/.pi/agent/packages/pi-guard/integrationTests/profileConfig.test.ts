@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBash } from "../extensions/guard";
+import { decideBashCommand } from "../modules/core.lib";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
 import {
   formatPolicyRuleConflictSummary,
@@ -273,17 +273,19 @@ describe("profile configuration", () => {
     expect(quietBash.tools.bash).toEqual(
       genericPolicyConfig.profiles["builtin:default"].policy.tools.bash,
     );
-    expect(decideBash("git status --short", quietBash)).toBe(
-      decideBash(
-        "git status --short",
-        genericPolicyConfig.profiles["builtin:default"].policy,
-      ),
+    expect(
+      decideBashCommand({ command: "git status --short", policy: quietBash }),
+    ).toBe(
+      decideBashCommand({
+        command: "git status --short",
+        policy: genericPolicyConfig.profiles["builtin:default"].policy,
+      }),
     );
-    expect(decideBash("npm test", quietBash)).toBe(
-      decideBash(
-        "npm test",
-        genericPolicyConfig.profiles["builtin:default"].policy,
-      ),
+    expect(decideBashCommand({ command: "npm test", policy: quietBash })).toBe(
+      decideBashCommand({
+        command: "npm test",
+        policy: genericPolicyConfig.profiles["builtin:default"].policy,
+      }),
     );
   });
 

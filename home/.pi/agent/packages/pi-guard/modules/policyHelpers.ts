@@ -318,6 +318,36 @@ export const toolsSchema = Type.Unsafe<ToolPolicies>({
   additionalProperties: false,
 });
 
+/** How a path-annotated tool argument is governed (D15). */
+export const pathArgumentRoleSchema = Type.Union([
+  Type.Literal("readPath"),
+  Type.Literal("writePath"),
+]);
+export type PathArgumentRole = Static<typeof pathArgumentRoleSchema>;
+type ToolPathArguments = Record<string, Record<string, PathArgumentRole>>;
+
+/**
+ * Per-tool path annotations (D15): argument key to role. A custom, MCP, or
+ * unmapped native tool's annotated arguments get path and protected-path
+ * rules as Pi's path tools do; an unannotated tool gets no path protection.
+ * Tools with their own policy shape are already mapped, so they are not
+ * keys here.
+ */
+export const toolPathArgumentsSchema = Type.Unsafe<ToolPathArguments>({
+  type: "object",
+  patternProperties: {
+    [customToolNamePattern]: {
+      type: "object",
+      patternProperties: {
+        [`^(?!${prototypeDeclarationName}$).+$`]: pathArgumentRoleSchema,
+      },
+      additionalProperties: false,
+      minProperties: 1,
+    },
+  },
+  additionalProperties: false,
+});
+
 const pathRuleSchema = <ContextSchema extends TSchema>(
   contextSchema: ContextSchema,
 ) =>
@@ -379,6 +409,7 @@ const profileProperties = {
   readPaths: Type.Array(readPathRuleSchema, { minItems: 1 }),
   writePaths: Type.Array(writePathRuleSchema, { minItems: 1 }),
   protectedPathRules: Type.Optional(Type.Array(protectedPathRuleSchema)),
+  toolPathArguments: Type.Optional(toolPathArgumentsSchema),
   sandbox: Type.Optional(
     Type.Union([sandboxConfigSchema, Type.Literal(false)]),
   ),
@@ -422,6 +453,7 @@ const customRuleSetPolicySchema = Type.Object(
     readPaths: Type.Optional(profileProperties.readPaths),
     writePaths: Type.Optional(profileProperties.writePaths),
     protectedPathRules: Type.Optional(profileProperties.protectedPathRules),
+    toolPathArguments: Type.Optional(toolPathArgumentsSchema),
   },
   { additionalProperties: false, minProperties: 1 },
 );
@@ -550,10 +582,18 @@ export type ProfilePolicyFragment = Omit<Partial<ProfilePolicy>, "sandbox"> & {
   sandbox?: SandboxConfigOverride | false;
 };
 
+/**
+ * The profile-file schema version this Guard reads (D22). A file without a
+ * version is at this version; older ones need a migration
+ * (`profileConfigVersion.ts`) and newer ones fail closed.
+ */
+export const currentProfileConfigVersion = 2;
+
 /** JSON Schema source of truth for ~/.pi/agent/pi-guard/profiles.jsonc. */
 export const profileConfigFileSchema = Type.Object(
   {
     $schema: Type.Optional(Type.String()),
+    version: Type.Optional(Type.Literal(currentProfileConfigVersion)),
     defaultProfile: Type.Optional(Type.String()),
     rulesets: Type.Optional(
       Type.Unsafe<Record<string, CustomRuleSetPolicy>>({
@@ -1066,10 +1106,43 @@ export function extendProfile(
     ...otherOverride,
     sandbox: composeSandboxDeclarations(base.sandbox, sandboxOverride),
     tools: mergedTools,
+    ...mergedToolPathArguments({
+      base: base.toolPathArguments,
+      override: override.toolPathArguments,
+    }),
     readPaths: [...(base.readPaths ?? []), ...(override.readPaths ?? [])],
     writePaths: [...(base.writePaths ?? []), ...(override.writePaths ?? [])],
     protectedPathRules: mergedProtectedPathRules,
   };
+}
+
+/**
+ * Annotations compose per argument: an extending profile adds arguments and
+ * may change an inherited argument's role.
+ */
+function mergedToolPathArguments({
+  base,
+  override,
+}: {
+  readonly base: ProfilePolicyFragment["toolPathArguments"];
+  readonly override: ProfilePolicyFragment["toolPathArguments"];
+}): Pick<ProfilePolicyFragment, "toolPathArguments"> {
+  if (base === undefined && override === undefined) return {};
+  const merged: ToolPathArguments = {};
+  for (const source of [base ?? {}, override ?? {}])
+    for (const [toolName, roles] of Object.entries(source)) {
+      const inherited = Object.hasOwn(merged, toolName)
+        ? merged[toolName]
+        : undefined;
+      // Define rather than assign: own keys only, as for custom tools.
+      Object.defineProperty(merged, toolName, {
+        configurable: true,
+        enumerable: true,
+        value: { ...inherited, ...roles },
+        writable: true,
+      });
+    }
+  return { toolPathArguments: merged };
 }
 
 function mapProfileRules(

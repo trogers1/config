@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import guard, { denialReasons } from "../extensions/guard";
+import guard from "../extensions/guard";
+import { denialReasons } from "../modules/core.lib";
 import {
   displayPath,
   protectedPathDefaultExplanation,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { explainPermission, formatExplanation } from "../extensions/guard";
+import { formatExplanation, noPathProtectionNotice } from "../modules/core.lib";
+import { explainPiPermission } from "../modules/piToolOperations";
 import { createExtensionHarness } from "./support/extensionHarness";
 import { builtinCompositionChains, policyConfig } from "../modules/policy";
 import type { RawProfileConfig } from "../modules/profileConfig";
@@ -65,7 +66,7 @@ describe("permissions explain", () => {
         decision: "allow",
         contexts: ["read"],
       } satisfies ReadPathRule;
-      const explanation = explainPermission({
+      const explanation = explainPiPermission({
         policy: {
           tools: {},
           readPaths: [rule],
@@ -95,7 +96,7 @@ describe("permissions explain", () => {
       { pattern: "*", decision: "ask" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -120,7 +121,7 @@ describe("permissions explain", () => {
       { pattern: "git commit *", decision: "allow" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -140,7 +141,7 @@ describe("permissions explain", () => {
       { pattern: "git * --short", decision: "deny" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -156,7 +157,7 @@ describe("permissions explain", () => {
   it("falls back to ask when no bash rules match", () => {
     const policy = bashProfile([]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -176,7 +177,7 @@ describe("permissions explain", () => {
       { pattern: "rm -rf *", decision: "deny" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -196,7 +197,7 @@ describe("permissions explain", () => {
       { pattern: "rm -rf *", decision: "deny" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -218,7 +219,7 @@ describe("permissions explain", () => {
       ],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -233,7 +234,7 @@ describe("permissions explain", () => {
   });
 
   it("reports the parse-error approval gate before evaluating Bash policy", () => {
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy: bashProfile([{ pattern: "git status *", decision: "allow" }]),
       profileName: "builtin:default",
       tool: "bash",
@@ -255,7 +256,7 @@ describe("permissions explain", () => {
       protectedPathRules: [{ pattern: "**/.env*", decision: "deny" }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -280,7 +281,7 @@ describe("permissions explain", () => {
       protectedPathRules: [{ pattern: "**/.env*", decision: "deny" }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -299,7 +300,7 @@ describe("permissions explain", () => {
       protectedPathRules: [protectedEnvRule],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -319,7 +320,7 @@ describe("permissions explain", () => {
       writePaths: [{ pattern: "src/**", decision: "deny", contexts: ["bash"] }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -348,7 +349,7 @@ describe("permissions explain", () => {
       ],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -372,7 +373,7 @@ describe("permissions explain", () => {
       ],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -397,7 +398,7 @@ describe("permissions explain", () => {
       [{ pattern: "*", decision: "allow" }],
     );
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -422,7 +423,7 @@ describe("permissions explain", () => {
       [{ pattern: "*", decision: "allow" }],
     );
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "grep",
@@ -439,7 +440,7 @@ describe("permissions explain", () => {
       [{ pattern: "*", decision: "allow" }],
     );
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -460,7 +461,7 @@ describe("permissions explain", () => {
       protectedPathRules: [protectedEnvRule],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -492,7 +493,7 @@ describe("permissions explain", () => {
       ],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -523,7 +524,7 @@ describe("permissions explain", () => {
       [{ pattern: "*", decision: "deny" }],
     );
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -552,7 +553,7 @@ describe("permissions explain", () => {
       writePaths: [{ pattern: "*", decision: "allow" }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "deploy",
@@ -578,7 +579,7 @@ describe("permissions explain", () => {
       writePaths: [{ pattern: "*", decision: "allow" }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "deploy",
@@ -597,7 +598,7 @@ describe("permissions explain", () => {
       writePaths: [{ pattern: "*", decision: "allow" }],
     };
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "unconfigured-tool",
@@ -606,11 +607,13 @@ describe("permissions explain", () => {
     });
 
     expect(explanation.decision).toBe("ask");
+    // D15 (Phase 3 step 4): an unannotated tool also has no path protection.
     expect(explanation.notes).toEqual([
       "No custom tool policy matched 'unconfigured-tool'; the implicit ASK resolves as ask.",
+      noPathProtectionNotice({ toolName: "unconfigured-tool" }),
     ]);
     expect(
-      explainPermission({
+      explainPiPermission({
         policy,
         profileName: "builtin:worker",
         tool: "unconfigured-tool",
@@ -624,7 +627,7 @@ describe("permissions explain", () => {
   it("formats the explanation with required fields", () => {
     const policy = bashProfile([{ pattern: "git status", decision: "allow" }]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -642,7 +645,7 @@ describe("permissions explain", () => {
   });
 
   it("shows composition chain for built-in profiles", () => {
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy: policyConfig.profiles["builtin:default"].policy,
       profileName: "builtin:default",
       tool: "bash",
@@ -668,7 +671,7 @@ describe("permissions explain", () => {
       },
     } satisfies RawProfileConfig;
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy: policyConfig.profiles["builtin:default"].policy,
       profileName: "my-profile",
       tool: "bash",
@@ -693,7 +696,7 @@ describe("permissions explain", () => {
       [{ pattern: "*", decision: "allow" }],
     );
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "read",
@@ -711,7 +714,7 @@ describe("permissions explain", () => {
       { pattern: "*", decision: "ask" },
     ]);
 
-    const explanation = explainPermission({
+    const explanation = explainPiPermission({
       policy,
       profileName: "builtin:default",
       tool: "bash",

@@ -1,3 +1,4 @@
+import type { RuntimeInputs } from "../runtimeInputs";
 import { extendProfile } from "../policyHelpers";
 import { ruleSetRegistry } from "../ruleSets.lib/index";
 import {
@@ -20,30 +21,43 @@ export const gitFullCompositionChain = [
 ] as const;
 
 /** Local git mutation tier: stage, commit, and rewrite local history. */
-export const committerProfile = extendProfile(baseProfile, {
-  ...ruleSetRegistry["ruleset:git-commit"].policy,
-  description:
-    "Git committer profile: stage, commit, and rewrite local history.",
-  color: "red",
-  sandbox: {
-    network: "deny",
-    allowLocalBinding: true,
-    extraWritePaths: gitMetadataSandboxWritePaths,
-    kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
-  },
-  emoji: "⚠️",
-});
+export function committerProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  return extendProfile(baseProfile({ runtime }), {
+    ...ruleSetRegistry({ runtime })["ruleset:git-commit"].policy,
+    description:
+      "Git committer profile: stage, commit, and rewrite local history.",
+    color: "red",
+    sandbox: {
+      network: "deny",
+      allowLocalBinding: true,
+      extraWritePaths: gitMetadataSandboxWritePaths,
+      kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
+    },
+    emoji: "⚠️",
+  });
+}
 
 /** Full git control: the committer tier plus ref and remote mutation. */
-export const gitFullProfile = extendProfile(committerProfile, {
-  ...ruleSetRegistry["ruleset:git-refs"].policy,
-  description: "Full Git profile: commit, push, branches, tags, and switching.",
-  color: "red",
-  sandbox: {
-    network: "allow",
-    allowLocalBinding: true,
-    extraWritePaths: gitMetadataSandboxWritePaths,
-    kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
-  },
-  emoji: "🔥",
-});
+export function gitFullProfile({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  return extendProfile(committerProfile({ runtime }), {
+    ...ruleSetRegistry({ runtime })["ruleset:git-refs"].policy,
+    description:
+      "Full Git profile: commit, push, branches, tags, and switching.",
+    color: "red",
+    sandbox: {
+      network: "allow",
+      allowLocalBinding: true,
+      extraWritePaths: gitMetadataSandboxWritePaths,
+      kernelUnenforcedProtectedPaths: gitMetadataKernelWaiver,
+    },
+    emoji: "🔥",
+  });
+}

@@ -38,12 +38,13 @@ import {
   type ResolvedProfile,
   type ProfileTransformName,
 } from "./policyHelpers";
-import {
-  ruleSetDefinition,
-  ruleSetNames,
-  type RuleSetName,
-} from "./ruleSets.lib/index";
+import { ruleSetNames, type RuleSetName } from "./ruleSets.lib/index";
 import type { RuntimeRequirementName } from "./runtimeRequirements";
+import { shippedRuleSetDefinition } from "./profiles.lib";
+import {
+  assertCurrentProfileConfigVersion,
+  ProfileConfigVersionError,
+} from "./profileConfigVersion";
 import {
   validateDirectoryGlobs,
   type DirectoryGlobDeclaration,
@@ -554,7 +555,7 @@ export function loadProfileConfig({
 }
 
 /** Validate and resolve a profile document already held in memory. */
-function loadProfileConfigSource({
+export function loadProfileConfigSource({
   fallback,
   configPath,
   source,
@@ -579,6 +580,16 @@ function loadProfileConfigSource({
           .map((error) => printParseErrorCode(error.error))
           .join(", ")}`,
       );
+    }
+
+    // An older or newer schema version fails closed with its own diagnostic
+    // before shape validation, which would only report the version key (D22).
+    try {
+      assertCurrentProfileConfigVersion({ unverifiedConfig: parsed });
+    } catch (error) {
+      if (error instanceof ProfileConfigVersionError)
+        throwProfileConfigError(configPath, error.message, "/version");
+      throw error;
     }
 
     if (
@@ -768,7 +779,10 @@ function loadProfileConfigSource({
       }
       const shippedName = isShippedRuleSetName({ value: target });
       if (shippedName) {
-        const definition = ruleSetDefinition({ name: shippedName });
+        const definition = shippedRuleSetDefinition({
+          catalog: fallback,
+          name: shippedName,
+        });
         return {
           policy: definition.policy,
           implicitAskDecision: "ask",
@@ -1465,6 +1479,9 @@ type AuthoringDeclarationEdit = {
   readonly readPaths?: RuleSectionEdit<ReadPathDeclarations>;
   readonly writePaths?: RuleSectionEdit<WritePathDeclarations>;
   readonly protectedPathRules?: RuleSectionEdit<ProtectedPathDeclarations>;
+  readonly toolPathArguments?: RuleSectionEdit<
+    NonNullable<ProfileConfigProfile["toolPathArguments"]>
+  >;
 };
 type AuthoringDeclarationCandidateOptions = {
   readonly fallback: PolicyConfig;
@@ -1650,6 +1667,27 @@ function prepareAuthoringDeclarationCandidate({
         serialized,
       );
     }
+  }
+  if (options.edit.toolPathArguments !== undefined) {
+    const next =
+      options.edit.toolPathArguments.mode === "set"
+        ? options.edit.toolPathArguments.value
+        : undefined;
+    const current: unknown = parse({
+      source: updated,
+      errors: [],
+      options: { allowTrailingComma: true },
+    });
+    const profiles = isRecord(current) ? current.profiles : undefined;
+    const definition = isRecord(profiles)
+      ? ownRecordValue({ record: profiles, key: options.profile })
+      : undefined;
+    const existing = isRecord(definition)
+      ? ownRecordValue({ record: definition, key: "toolPathArguments" })
+      : undefined;
+    // Rewrite only a changed declaration, keeping comments on an unchanged one.
+    if (JSON.stringify(existing) !== JSON.stringify(next))
+      apply("toolPathArguments", next);
   }
   const existingRuleArray = (
     location: readonly string[],
@@ -2035,6 +2073,9 @@ function authoringDeclarationEdit({
     writePaths: ruleSectionFromDefinition({ value: definition.writePaths }),
     protectedPathRules: ruleSectionFromDefinition({
       value: definition.protectedPathRules,
+    }),
+    toolPathArguments: ruleSectionFromDefinition({
+      value: definition.toolPathArguments,
     }),
   };
 }

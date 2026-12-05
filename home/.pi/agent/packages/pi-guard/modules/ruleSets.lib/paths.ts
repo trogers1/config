@@ -1,12 +1,11 @@
 import fs from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   ProfilePolicy,
   ReadPathRule,
   WritePathRule,
 } from "../policyHelpers";
+import type { RuntimeInputs } from "../runtimeInputs";
 
 function resourcePathRules({
   resourcePath,
@@ -55,14 +54,20 @@ function installedResourceRules({ root }: { root: string }): ReadPathRule[] {
   return rules;
 }
 
-const installedResourceReadRules = [
-  // Pi instructions, configuration, packages and sessions are trusted read
-  // resources for main sessions and children. Protected paths still win.
-  path.join(homedir(), ".pi"),
-  path.join(homedir(), ".agents", "skills"),
-  path.join(homedir(), ".agents", "snippets"),
-  path.join(getAgentDir(), "skills"),
-].flatMap((root) => installedResourceRules({ root }));
+export function installedResourceReadRules({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ReadPathRule[] {
+  return [
+    // Pi instructions, configuration, packages and sessions are trusted read
+    // resources for main sessions and children. Protected paths still win.
+    path.join(runtime.home, ".pi"),
+    path.join(runtime.home, ".agents", "skills"),
+    path.join(runtime.home, ".agents", "snippets"),
+    path.join(runtime.agentDir, "skills"),
+  ].flatMap((root) => installedResourceRules({ root }));
+}
 
 const piReferencePathRules: ReadonlyArray<Omit<ReadPathRule, "contexts">> = [
   {
@@ -139,30 +144,37 @@ export const docsWritePathRules: WritePathRule[] = [
   { pattern: "/private/tmp/**", decision: "allow" },
 ];
 
-export const readOnlyPathRules: ProfilePolicy["readPaths"] = [
-  { pattern: "*", decision: "allow" },
-  {
-    pattern: "..",
-    decision: "deny",
-    guidance:
-      "The read-only profile can only read inside the startup directory and /tmp.",
-  },
-  {
-    pattern: "../**",
-    decision: "deny",
-    guidance:
-      "The read-only profile can only read inside the startup directory and /tmp.",
-  },
-  { pattern: "/tmp", decision: "allow" },
-  { pattern: "/tmp/**", decision: "allow" },
-  { pattern: "/private/tmp", decision: "allow" },
-  { pattern: "/private/tmp/**", decision: "allow" },
-  ...installedResourceReadRules,
-  ...piReferencePathRules.map((rule) => ({
-    ...rule,
-    contexts: ["read" as const],
-  })),
-];
+export function readOnlyPathRules({
+  installedResources,
+}: {
+  /** `installedResourceReadRules` for the catalog's runtime. */
+  readonly installedResources: readonly ReadPathRule[];
+}): ProfilePolicy["readPaths"] {
+  return [
+    { pattern: "*", decision: "allow" },
+    {
+      pattern: "..",
+      decision: "deny",
+      guidance:
+        "The read-only profile can only read inside the startup directory and /tmp.",
+    },
+    {
+      pattern: "../**",
+      decision: "deny",
+      guidance:
+        "The read-only profile can only read inside the startup directory and /tmp.",
+    },
+    { pattern: "/tmp", decision: "allow" },
+    { pattern: "/tmp/**", decision: "allow" },
+    { pattern: "/private/tmp", decision: "allow" },
+    { pattern: "/private/tmp/**", decision: "allow" },
+    ...installedResources,
+    ...piReferencePathRules.map((rule) => ({
+      ...rule,
+      contexts: ["read" as const],
+    })),
+  ];
+}
 
 export const readOnlyWritePathRules: ProfilePolicy["writePaths"] = [
   {
@@ -183,9 +195,12 @@ export const readOnlyWritePathRules: ProfilePolicy["writePaths"] = [
   })),
 ];
 
-export function defaultReadPaths(
-  extra: ReadPathRule[] = [],
-): ProfilePolicy["readPaths"] {
+export function defaultReadPaths({
+  installedResources,
+}: {
+  /** `installedResourceReadRules` for the catalog's runtime. */
+  readonly installedResources: readonly ReadPathRule[];
+}): ProfilePolicy["readPaths"] {
   return [
     { pattern: "*", decision: "allow" },
     {
@@ -199,12 +214,11 @@ export function defaultReadPaths(
       contexts: ["read", "grep", "ls", "find"],
     },
     { pattern: "/tmp/**", decision: "allow" },
-    ...installedResourceReadRules,
+    ...installedResources,
     ...piReferencePathRules.map((rule) => ({
       ...rule,
       contexts: ["read" as const],
     })),
-    ...extra,
   ];
 }
 

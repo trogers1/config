@@ -1,0 +1,422 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { explainPiPermission } from "../modules/piToolOperations";
+import {
+  absentAnnotatedArgumentNotice,
+  denialReasons,
+  noPathProtectionNotice,
+} from "../modules/core.lib";
+import { policyConfig } from "../modules/policy";
+import { loadProfileConfig } from "../modules/profileConfig";
+import { askPermissionChoices } from "../modules/profileUpdate";
+import type { ProfileConfigFile } from "../modules/policyHelpers";
+import {
+  createExtensionHarness,
+  lastCallArgument,
+} from "./support/extensionHarness";
+import { otherExtensionTools } from "./support/otherExtensionTools";
+import {
+  allowOnceChoice,
+  denyChoice,
+  installProfileUpdateFixture,
+  writeConfig,
+} from "./support/profileUpdateTestSupport";
+
+installProfileUpdateFixture({});
+
+// Phase 3 step 4, D15 (new behavior): policy can annotate a tool's
+// arguments as read or write paths, and path and protected-path rules then
+// apply to them exactly as to Pi's path tools. A tool with no annotation
+// gets no path protection, and its ASK says so.
+const workspace = process.cwd();
+const [, , saveChoice] = askPermissionChoices;
+
+function useProfile({
+  profile,
+}: {
+  readonly profile: ProfileConfigFile["profiles"][string];
+}): string {
+  const configPath = writeConfig({
+    config: { defaultProfile: "current", profiles: { current: profile } },
+  });
+  process.env.PI_GUARD_PROFILE_CONFIG = configPath;
+  return configPath;
+}
+
+const annotatedDeployer = {
+  description: "Deploys from a manifest it reads and a log it writes",
+  extends: ["builtin:default"],
+  tools: { deploy: [{ decision: "allow" }] },
+  toolPathArguments: { deploy: { manifest: "readPath", log: "writePath" } },
+} satisfies ProfileConfigFile["profiles"][string];
+
+async function startHarness({
+  interactive,
+}: {
+  readonly interactive: boolean;
+}) {
+  const harness = createExtensionHarness({
+    contextCwd: workspace,
+    extensionTools: otherExtensionTools,
+    ...(interactive ? { interactiveUi: true } : { hasUI: false }),
+  });
+  await harness.start();
+  return harness;
+}
+
+describe("annotated custom-tool arguments get path rules (D15)", () => {
+  it("allows annotated paths the profile allows", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: false });
+    expect(
+      await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { manifest: "package.json", log: "deploy.log" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { argument: "manifest", value: ".env" },
+    { argument: "log", value: ".git/config" },
+    { argument: "manifest", value: ["package.json", ".env.local"] },
+  ])(
+    "denies a protected $argument path, as the read and write tools do",
+    async ({ argument, value }) => {
+      useProfile({ profile: annotatedDeployer });
+      const harness = await startHarness({ interactive: false });
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { [argument]: value },
+      });
+      expect(result?.block).toBe(true);
+      const denied = Array.isArray(value) ? value[1] : value;
+      expect(result?.reason).toContain(
+        denialReasons.annotatedPathPolicy({
+          toolName: "deploy",
+          argument,
+          displayedPath: denied,
+        }),
+      );
+    },
+  );
+
+  it("follows a link to a protected path, as the path tools do", async () => {
+    const directory = fs.mkdtempSync(path.join(workspace, ".tmp-d15-"));
+    try {
+      const link = path.join(directory, "notes.txt");
+      fs.symlinkSync(path.join(workspace, ".env"), link);
+      useProfile({ profile: annotatedDeployer });
+      const harness = await startHarness({ interactive: false });
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { manifest: link },
+      });
+      expect(result?.block).toBe(true);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("denies an annotated argument that is not a path", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { manifest: { path: "package.json" } },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("is annotated as readPath");
+  });
+
+  it("asks for an annotated path its rules ask about, without offering Save", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: true });
+    const outside = path.resolve(workspace, "..", "outside.yaml");
+    const pending = harness.callTool({
+      toolName: "deploy",
+      input: { manifest: "../outside.yaml" },
+    });
+    const picker = await harness.ui.waitForPermissionChoice();
+    const rendered = picker.render().join("\n");
+    picker.choose(allowOnceChoice);
+    expect(await pending).toBeUndefined();
+    expect(rendered).toContain(
+      `Path argument 'manifest' (readPath): ${outside}`,
+    );
+    expect(rendered).not.toContain("No path protection");
+    // A saved custom-tool rule cannot satisfy a path rule's ASK.
+    expect(rendered).not.toContain(saveChoice);
+  });
+
+  it("applies write rules to a writePath argument: harness config asks", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: true });
+    const pending = harness.callTool({
+      toolName: "deploy",
+      input: { log: ".mcp.json" },
+    });
+    const picker = await harness.ui.waitForPermissionChoice();
+    const rendered = picker.render().join("\n");
+    picker.choose(denyChoice);
+    expect((await pending)?.block).toBe(true);
+    expect(rendered).toContain("Path argument 'log' (writePath)");
+  });
+
+  it("composes annotations through extends, a child changing a role", () => {
+    const configPath = writeConfig({
+      config: {
+        defaultProfile: "current",
+        profiles: {
+          parent: annotatedDeployer,
+          current: {
+            description: "Writes the manifest",
+            extends: ["parent"],
+            toolPathArguments: { deploy: { manifest: "writePath" } },
+          },
+        },
+      },
+    });
+    const loaded = loadProfileConfig({ configPath, fallback: policyConfig });
+    expect(loaded.profiles.current?.policy.toolPathArguments).toEqual({
+      deploy: { manifest: "writePath", log: "writePath" },
+    });
+  });
+
+  it("reports the same decision through /permissions explain", () => {
+    const configPath = useProfile({ profile: annotatedDeployer });
+    const loaded = loadProfileConfig({ configPath, fallback: policyConfig });
+    const resolved = loaded.profiles.current;
+    if (resolved === undefined) throw new Error("profile did not load");
+    const explained = explainPiPermission({
+      policy: resolved.policy,
+      profileName: "current",
+      tool: "deploy",
+      input: JSON.stringify({ manifest: ".env" }),
+      cwd: workspace,
+      startupCwd: workspace,
+      implicitAskDecision: resolved.runtime.implicitAskDecision,
+    });
+    expect(explained.decision).toBe("deny");
+    expect(explained.notes.join("\n")).toContain("path argument 'manifest'");
+  });
+});
+
+describe("tools without path annotations", () => {
+  it.each(["webfetch", "powershell"])(
+    "%s's ASK states that it has no path protection",
+    async (toolName) => {
+      useProfile({ profile: annotatedDeployer });
+      const harness = createExtensionHarness({
+        contextCwd: workspace,
+        extensionTools: [...otherExtensionTools, { name: "powershell" }],
+        interactiveUi: true,
+      });
+      await harness.start();
+      const pending = harness.callTool({
+        toolName,
+        input: { path: ".env" },
+      });
+      const picker = await harness.ui.waitForPermissionChoice();
+      const rendered = picker.render().join("\n");
+      picker.choose(denyChoice);
+      await pending;
+      // Unannotated, a path-like argument is only data: no path rule ran.
+      expect(rendered.replace(/\s+/g, " ")).toContain(
+        noPathProtectionNotice({ toolName }),
+      );
+    },
+  );
+
+  it("leaves Pi's native path tools protected and without the notice", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: true });
+    const pending = harness.callTool({
+      toolName: "read",
+      input: { path: "../outside.yaml" },
+    });
+    const picker = await harness.ui.waitForPermissionChoice();
+    const rendered = picker.render().join("\n");
+    picker.choose(denyChoice);
+    await pending;
+    expect(rendered).not.toContain("No path protection");
+  });
+});
+
+describe("annotation schema", () => {
+  it.each([
+    { toolPathArguments: { read: { path: "readPath" } } },
+    { toolPathArguments: { deploy: { manifest: "execPath" } } },
+    { toolPathArguments: { deploy: {} } },
+    {
+      toolPathArguments: Object.fromEntries([
+        ["deploy", JSON.parse('{"__proto__": "readPath"}')],
+      ]),
+    },
+  ])("refuses an invalid annotation: %j", (annotation) => {
+    const configPath = writeConfig({
+      config: {
+        defaultProfile: "current",
+        profiles: {
+          current: {
+            description: "Invalid annotation",
+            extends: ["builtin:default"],
+            ...annotation,
+          },
+        },
+      },
+    });
+    expect(() =>
+      loadProfileConfig({ configPath, fallback: policyConfig }),
+    ).toThrow();
+  });
+});
+
+// A subagent's write scope bounds annotated write paths exactly as it bounds
+// Pi's write tools; reads stay unscoped, as for Pi's read tools.
+describe("the subagent write scope covers annotated write paths (D15)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function scopedHarness() {
+    useProfile({ profile: annotatedDeployer });
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "src/**");
+    return await startHarness({ interactive: false });
+  }
+
+  it.each([
+    { toolName: "deploy", input: { log: "../elsewhere/deploy.log" } },
+    {
+      toolName: "write",
+      input: { path: "../elsewhere/deploy.log", content: "" },
+    },
+  ])(
+    "denies a $toolName write outside the scope",
+    async ({ toolName, input }) => {
+      const harness = await scopedHarness();
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName,
+        input,
+      });
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        denialReasons.outsideSubagentScope({
+          toolName,
+          displayedPath: path.resolve(workspace, "../elsewhere/deploy.log"),
+        }),
+      );
+    },
+  );
+
+  it("reports the scope deny through /permissions explain", async () => {
+    const harness = await scopedHarness();
+    await harness.runCommand({
+      name: "permissions",
+      args: `explain deploy ${JSON.stringify({ log: "../elsewhere/deploy.log" })}`,
+    });
+    const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+    expect(report).toContain("Decision: deny");
+    expect(report).toContain("PI_SUBAGENT_PERMISSIBLE_GLOBS");
+  });
+
+  it("allows an annotated write inside the scope and an unscoped read", async () => {
+    const harness = await scopedHarness();
+    expect(
+      await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { log: "src/deploy.log", manifest: "package.json" },
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("annotation keys, absent arguments and ASK transforms (D15)", () => {
+  it("resolves a dotted key as a property path, as custom-tool match does", async () => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        toolPathArguments: { deploy: { "options.manifest": "readPath" } },
+      },
+    });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { options: { manifest: ".env" } },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.annotatedPathPolicy({
+        toolName: "deploy",
+        argument: "options.manifest",
+        displayedPath: ".env",
+      }),
+    );
+  });
+
+  it("names an absent annotated argument in the ASK", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: true });
+    const pending = harness.callTool({
+      toolName: "deploy",
+      input: { manifest: "../outside.yaml" },
+    });
+    const picker = await harness.ui.waitForPermissionChoice();
+    const rendered = picker.render().join("\n");
+    picker.choose(denyChoice);
+    await pending;
+    expect(rendered.replace(/\s+/g, " ")).toContain(
+      absentAnnotatedArgumentNotice({ argument: "log", role: "writePath" }),
+    );
+  });
+
+  it.each([
+    { transform: "transform:allow-asks", blocked: false },
+    { transform: "transform:deny-asks", blocked: true },
+  ] as const)(
+    "resolves an annotated path ASK under $transform like any ASK",
+    async ({ transform, blocked }) => {
+      useProfile({
+        profile: { ...annotatedDeployer, transforms: [transform] },
+      });
+      const harness = await startHarness({ interactive: false });
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { manifest: "../outside.yaml" },
+      });
+      expect(result?.block === true).toBe(blocked);
+    },
+  );
+
+  it("protects Pi's unmapped native powershell once annotated", async () => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        tools: {
+          ...annotatedDeployer.tools,
+          powershell: [{ decision: "allow" }],
+        },
+        toolPathArguments: { powershell: { path: "readPath" } },
+      },
+    });
+    const harness = createExtensionHarness({
+      contextCwd: workspace,
+      extensionTools: [...otherExtensionTools, { name: "powershell" }],
+      hasUI: false,
+    });
+    await harness.start();
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "powershell",
+      input: { command: "Get-Content", path: ".env" },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.annotatedPathPolicy({
+        toolName: "powershell",
+        argument: "path",
+        displayedPath: ".env",
+      }),
+    );
+  });
+});

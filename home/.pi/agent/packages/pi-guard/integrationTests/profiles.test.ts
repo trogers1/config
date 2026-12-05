@@ -1,3 +1,4 @@
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -37,7 +38,7 @@ function defaultProtectedExclusions(): readonly string[] {
     cwd: undefined,
     searchCwd: undefined,
     startupCwd: process.cwd(),
-    protectedPathRules: defaultProtectedPathRules,
+    protectedPathRules: defaultProtectedPathRules({ runtime: piRuntimeInputs }),
   }).map((glob) => `!${glob}`);
 }
 

@@ -1,3 +1,4 @@
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -216,7 +217,9 @@ describe("protected-path rules", () => {
     (requestedPath) => {
       expect(
         pathPolicy.evaluateProtectedPath(requestedPath, {
-          protectedPathRules: defaultProtectedPathRules,
+          protectedPathRules: defaultProtectedPathRules({
+            runtime: piRuntimeInputs,
+          }),
         }).decision,
       ).toBe("deny");
     },
@@ -232,7 +235,9 @@ describe("protected-path rules", () => {
     (requestedPath) => {
       expect(
         pathPolicy.evaluateProtectedPath(requestedPath, {
-          protectedPathRules: defaultProtectedPathRules,
+          protectedPathRules: defaultProtectedPathRules({
+            runtime: piRuntimeInputs,
+          }),
         }).decision,
       ).toBe("allow");
     },

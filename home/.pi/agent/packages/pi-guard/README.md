@@ -886,6 +886,28 @@ ties. A custom tool with no matching rule, including one with no rules at
 all, is an implicit `ask`: the profile's transforms resolve it to allow, deny,
 or a prompt, and the prompt shows the request one argument per line.
 
+A custom tool's arguments are only data unless the profile annotates them.
+`toolPathArguments` maps a tool name to the argument keys that hold paths,
+each as `readPath` or `writePath`:
+
+```jsonc
+"toolPathArguments": { "deploy": { "manifest": "readPath", "log": "writePath" } }
+```
+
+Annotated values (a string, or an array of strings) are resolved like a path
+tool's `path` and decided by `readPaths` (context `read`) or `writePaths`
+(context `write`) and the protected-path rules, links included; any path deny
+denies the call, and a path ASK adds the path to the prompt, where `Save
+rule(s) to profile…` is not offered because a custom-tool rule cannot satisfy
+it. A value that is not a path string denies the call. Argument keys are
+property paths, dotted as in custom-tool `match` (`"options.path"` names
+`options.path`). A subagent's `PI_SUBAGENT_PERMISSIBLE_GLOBS` bounds
+`writePath` values as it bounds `edit` and `write`. An annotated argument the
+call omits is not path-checked, and a prompt names it. Annotations compose
+through `extends` per argument, and the reserved tools cannot be annotated.
+The prompt for a tool without annotations states that it has no path
+protection.
+
 Inline ASK, `/profile-add`, and `/profile-edit` share one rule editor for
 Bash, path, and custom-tool rules. It adds and removes rules and ANDed clauses
 (`Ctrl+N`, `Ctrl+A`, `Ctrl+D`, `Ctrl+Shift+D`), moves between rules with

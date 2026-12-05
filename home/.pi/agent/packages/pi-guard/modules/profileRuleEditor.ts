@@ -44,7 +44,7 @@ import {
   type RuleEditorOptions,
   type RuleEditorState,
 } from "./ruleEditorDomain";
-import { terminalSafeText } from "./terminalText";
+import { terminalSafeText } from "./core.lib";
 import type { ProfileConfigProfile } from "./policyHelpers";
 
 export type RuleSectionEdit<T> =

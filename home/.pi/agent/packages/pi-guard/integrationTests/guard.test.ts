@@ -4,15 +4,17 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  decideBash,
-  decideCustomTool,
-  denialReasons,
   explicitBashPermissionTitle,
   extractShellCommands,
   matchesGlobPattern,
   parseErrorBashPermissionTitle,
   splitShellCommands,
 } from "../extensions/guard";
+import {
+  decideBashCommand,
+  decideCustomTool,
+  denialReasons,
+} from "../modules/core.lib";
 import { policyConfig } from "../modules/policy";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import {
@@ -142,9 +144,21 @@ const parserPolicy = {
 
 describe("shell policy parser", () => {
   it("uses the final matching rule", () => {
-    expect(decideBash("git status --short", parserPolicy)).toBe("allow");
-    expect(decideBash("git checkout main", parserPolicy)).toBe("deny");
-    expect(decideBash("python scripts/build.py", parserPolicy)).toBe("ask");
+    expect(
+      decideBashCommand({
+        command: "git status --short",
+        policy: parserPolicy,
+      }),
+    ).toBe("allow");
+    expect(
+      decideBashCommand({ command: "git checkout main", policy: parserPolicy }),
+    ).toBe("deny");
+    expect(
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: parserPolicy,
+      }),
+    ).toBe("ask");
   });
 
   it("does not split quoted separators", () => {
@@ -623,7 +637,9 @@ describe("shell policy parser", () => {
       const command = "git status --short; 'unterminated";
 
       expect(resolved.runtime.implicitAskDecision).toBe("allow");
-      expect(decideBash(command, resolved.policy)).toBe("ask");
+      expect(
+        decideBashCommand({ command: command, policy: resolved.policy }),
+      ).toBe("ask");
       process.env.PI_GUARD_PROFILE_CONFIG = configPath;
       harness = createExtensionHarness({ interactiveUi: true });
       await harness.start();
@@ -674,7 +690,12 @@ describe("shell policy parser", () => {
       }).profiles["local-ask"];
 
       expect(resolved.runtime.implicitAskDecision).toBe("deny");
-      expect(decideBash("git status --short", resolved.policy)).toBe("ask");
+      expect(
+        decideBashCommand({
+          command: "git status --short",
+          policy: resolved.policy,
+        }),
+      ).toBe("ask");
       const decide = await startBashGate({ configPath, ui: "confirm" });
       expect(await decide("git status --short")).toMatchObject({
         decision: "ask",
@@ -849,24 +870,29 @@ describe("custom tool policy", () => {
 
   it("uses property matches and lets later matching rules win", () => {
     expect(
-      decideCustomTool(
-        { environment: "production", metadata: { team: "platform-api" } },
-        rules,
-      ),
+      decideCustomTool({
+        input: {
+          environment: "production",
+          metadata: { team: "platform-api" },
+        },
+        rules: rules,
+      }),
     ).toMatchObject({
       decision: "deny",
       rule: { guidance: "Production deployments require approval." },
     });
-    expect(decideCustomTool({ environment: "staging" }, rules).decision).toBe(
-      "allow",
-    );
+    expect(
+      decideCustomTool({ input: { environment: "staging" }, rules: rules })
+        .decision,
+    ).toBe("allow");
   });
 
   it("falls back to ask when no custom tool rule matches", () => {
     expect(
-      decideCustomTool({ action: "inspect" }, [
-        { decision: "deny", match: { action: "delete" } },
-      ]).decision,
+      decideCustomTool({
+        input: { action: "inspect" },
+        rules: [{ decision: "deny", match: { action: "delete" } }],
+      }).decision,
     ).toBe("ask");
   });
 
@@ -881,14 +907,17 @@ describe("custom tool policy", () => {
     // Only one of the two matchers agrees, so the deny rule must not apply
     // and the configured tool falls back to the ask default.
     expect(
-      decideCustomTool(
-        { environment: "production", metadata: { team: "core" } },
-        strictRules,
-      ).decision,
+      decideCustomTool({
+        input: { environment: "production", metadata: { team: "core" } },
+        rules: strictRules,
+      }).decision,
     ).toBe("ask");
     // A missing property cannot satisfy its matcher either.
     expect(
-      decideCustomTool({ environment: "production" }, strictRules).decision,
+      decideCustomTool({
+        input: { environment: "production" },
+        rules: strictRules,
+      }).decision,
     ).toBe("ask");
   });
 
@@ -897,12 +926,12 @@ describe("custom tool policy", () => {
       { decision: "allow" },
       { decision: "deny", match: { retries: "3" } },
     ];
-    expect(decideCustomTool({ retries: 3 }, numericRules).decision).toBe(
-      "deny",
-    );
-    expect(decideCustomTool({ retries: 4 }, numericRules).decision).toBe(
-      "allow",
-    );
+    expect(
+      decideCustomTool({ input: { retries: 3 }, rules: numericRules }).decision,
+    ).toBe("deny");
+    expect(
+      decideCustomTool({ input: { retries: 4 }, rules: numericRules }).decision,
+    ).toBe("allow");
 
     const structuredRules: CustomToolRule[] = [
       {
@@ -911,16 +940,16 @@ describe("custom tool policy", () => {
       },
     ];
     expect(
-      decideCustomTool(
-        { flag: true, metadata: { labels: ["hot"] } },
-        structuredRules,
-      ).decision,
+      decideCustomTool({
+        input: { flag: true, metadata: { labels: ["hot"] } },
+        rules: structuredRules,
+      }).decision,
     ).toBe("deny");
     expect(
-      decideCustomTool(
-        { flag: false, metadata: { labels: ["hot"] } },
-        structuredRules,
-      ).decision,
+      decideCustomTool({
+        input: { flag: false, metadata: { labels: ["hot"] } },
+        rules: structuredRules,
+      }).decision,
     ).toBe("ask");
   });
 });
@@ -1752,7 +1781,10 @@ describe("default profile bash policy", () => {
     "allows safe package manager commands without prompting: %s",
     (command) => {
       expect(
-        decideBash(command, policyConfig.profiles["builtin:default"].policy),
+        decideBashCommand({
+          command: command,
+          policy: policyConfig.profiles["builtin:default"].policy,
+        }),
       ).toBe("allow");
     },
   );
@@ -1801,7 +1833,10 @@ describe("default profile bash policy", () => {
     "composer require vendor/package",
   ])("denies mutating package manager commands: %s", (command) => {
     expect(
-      decideBash(command, policyConfig.profiles["builtin:default"].policy),
+      decideBashCommand({
+        command: command,
+        policy: policyConfig.profiles["builtin:default"].policy,
+      }),
     ).toBe("deny");
   });
 
@@ -1818,7 +1853,10 @@ describe("default profile bash policy", () => {
     "composer outdated",
   ])("asks for uncommon package manager commands: %s", (command) => {
     expect(
-      decideBash(command, policyConfig.profiles["builtin:default"].policy),
+      decideBashCommand({
+        command: command,
+        policy: policyConfig.profiles["builtin:default"].policy,
+      }),
     ).toBe("ask");
   });
 
@@ -1842,7 +1880,10 @@ describe("default profile bash policy", () => {
     "git tag --merged main",
   ])("allows %s", (command) => {
     expect(
-      decideBash(command, policyConfig.profiles["builtin:default"].policy),
+      decideBashCommand({
+        command: command,
+        policy: policyConfig.profiles["builtin:default"].policy,
+      }),
     ).toBe("allow");
   });
 
@@ -1853,7 +1894,10 @@ describe("default profile bash policy", () => {
     "git tag --delete v1.0.0",
   ])("denies %s", (command) => {
     expect(
-      decideBash(command, policyConfig.profiles["builtin:default"].policy),
+      decideBashCommand({
+        command: command,
+        policy: policyConfig.profiles["builtin:default"].policy,
+      }),
     ).toBe("deny");
   });
 });

@@ -1,8 +1,9 @@
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBash } from "../extensions/guard";
+import { decideBashCommand } from "../modules/core.lib";
 import {
   builtinCompositionChains,
   policyConfig as genericPolicyConfig,
@@ -92,7 +93,10 @@ describe("rule-set namespace", () => {
       "rm generated-file",
       "touch generated-file",
     ]) {
-      expect(decideBash(command, policy), command).toBe("allow");
+      expect(
+        decideBashCommand({ command: command, policy: policy }),
+        command,
+      ).toBe("allow");
     }
   });
 
@@ -110,8 +114,12 @@ describe("rule-set namespace", () => {
     });
 
     const resolved = config.profiles.comparison.policy;
-    const shell = ruleSetRegistry["ruleset:read-only-shell"];
-    const pathPosture = ruleSetRegistry["ruleset:read-only-path"];
+    const shell = ruleSetRegistry({ runtime: piRuntimeInputs })[
+      "ruleset:read-only-shell"
+    ];
+    const pathPosture = ruleSetRegistry({ runtime: piRuntimeInputs })[
+      "ruleset:read-only-path"
+    ];
 
     expect(resolved.tools.bash).toEqual(shell.policy.tools?.bash ?? []);
     expect(resolved.readPaths).toEqual(pathPosture.policy.readPaths ?? []);
@@ -126,14 +134,21 @@ describe("rule-set namespace", () => {
       "rm generated-file",
       "touch generated-file",
     ]) {
-      expect(decideBash(command, resolved), command).toBe("deny");
+      expect(
+        decideBashCommand({ command: command, policy: resolved }),
+        command,
+      ).toBe("deny");
     }
   });
 
   it("builtin:read-only reuses the shipped read-only rule-set arrays", () => {
     const builtin = genericPolicyConfig.profiles["builtin:read-only"].policy;
-    const shell = ruleSetRegistry["ruleset:read-only-shell"];
-    const pathPosture = ruleSetRegistry["ruleset:read-only-path"];
+    const shell = ruleSetRegistry({ runtime: piRuntimeInputs })[
+      "ruleset:read-only-shell"
+    ];
+    const pathPosture = ruleSetRegistry({ runtime: piRuntimeInputs })[
+      "ruleset:read-only-path"
+    ];
 
     expect(builtin.tools.bash).toBe(shell.policy.tools?.bash);
     expect(builtin.readPaths).toBe(pathPosture.policy.readPaths);
@@ -197,9 +212,12 @@ describe("rule-set namespace", () => {
       }),
     });
 
-    expect(decideBash("terraform apply", config.profiles.guarded.policy)).toBe(
-      "deny",
-    );
+    expect(
+      decideBashCommand({
+        command: "terraform apply",
+        policy: config.profiles.guarded.policy,
+      }),
+    ).toBe("deny");
     expect(config.profiles["infra-mutation-deny"]).toBeUndefined();
   });
 
@@ -518,16 +536,23 @@ describe("rule-set namespace", () => {
       }),
     });
 
-    expect(decideBash("find . -delete", config.profiles.mixed.policy)).toBe(
-      "deny",
-    );
+    expect(
+      decideBashCommand({
+        command: "find . -delete",
+        policy: config.profiles.mixed.policy,
+      }),
+    ).toBe("deny");
   });
 
   it("deps-mutations rule sets are decision twins generated from one table", () => {
     const deny =
-      ruleSetRegistry["ruleset:deps-mutations-guard"].policy.tools?.bash ?? [];
+      ruleSetRegistry({ runtime: piRuntimeInputs })[
+        "ruleset:deps-mutations-guard"
+      ].policy.tools?.bash ?? [];
     const allow =
-      ruleSetRegistry["ruleset:deps-mutations-allow"].policy.tools?.bash ?? [];
+      ruleSetRegistry({ runtime: piRuntimeInputs })[
+        "ruleset:deps-mutations-allow"
+      ].policy.tools?.bash ?? [];
 
     expect(deny.length).toBeGreaterThan(0);
     expect(allow.map((rule) => rule.pattern)).toEqual(
@@ -556,11 +581,17 @@ describe("rule-set namespace", () => {
     });
 
     expect(
-      decideBash("npm install lodash", config.profiles["deps-work"].policy),
+      decideBashCommand({
+        command: "npm install lodash",
+        policy: config.profiles["deps-work"].policy,
+      }),
     ).toBe("allow");
-    expect(decideBash("npm publish", config.profiles["deps-work"].policy)).toBe(
-      "deny",
-    );
+    expect(
+      decideBashCommand({
+        command: "npm publish",
+        policy: config.profiles["deps-work"].policy,
+      }),
+    ).toBe("deny");
   });
 
   it("deps-mutations-guard restores the standard guarded posture", () => {
@@ -582,7 +613,10 @@ describe("rule-set namespace", () => {
     });
 
     expect(
-      decideBash("npm install lodash", config.profiles.guarded.policy),
+      decideBashCommand({
+        command: "npm install lodash",
+        policy: config.profiles.guarded.policy,
+      }),
     ).toBe("deny");
   });
 
@@ -602,15 +636,23 @@ describe("rule-set namespace", () => {
     });
 
     expect(
-      decideBash("git commit -m test", config.profiles.committer.policy),
+      decideBashCommand({
+        command: "git commit -m test",
+        policy: config.profiles.committer.policy,
+      }),
     ).toBe("allow");
     expect(
-      decideBash("git push origin main", config.profiles.committer.policy),
+      decideBashCommand({
+        command: "git push origin main",
+        policy: config.profiles.committer.policy,
+      }),
     ).toBe("ask");
   });
 
   it("the TypeScript rule-set registry is the same registry JSONC resolves against", () => {
-    expect(ruleSetNames()).toEqual(Object.keys(ruleSetRegistry));
+    expect(ruleSetNames()).toEqual(
+      Object.keys(ruleSetRegistry({ runtime: piRuntimeInputs })),
+    );
   });
 
   // One test per rule set: each JSONC resolution is CPU-heavy, and a single
@@ -632,7 +674,7 @@ describe("rule-set namespace", () => {
         }),
       });
       const resolved = config.profiles.comparison.policy;
-      const registered = ruleSetDefinition({ name });
+      const registered = ruleSetDefinition({ runtime: piRuntimeInputs, name });
 
       expect(resolved.tools.bash ?? []).toEqual(
         registered.policy.tools?.bash ?? [],

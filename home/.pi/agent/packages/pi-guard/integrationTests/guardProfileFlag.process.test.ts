@@ -8,7 +8,8 @@ import {
   parseOrThrow,
   profileConfigFileSchema,
 } from "../modules/policyHelpers";
-import { denialReasons, PERMISSION_BLOCK_PREFIX } from "../extensions/guard";
+import { PERMISSION_BLOCK_PREFIX } from "../extensions/guard";
+import { denialReasons } from "../modules/core.lib";
 import {
   startupProfileErrors,
   startupProfileFlag,

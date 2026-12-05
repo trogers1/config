@@ -1,3 +1,4 @@
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -63,8 +64,10 @@ function createFixture() {
               extends: ["ruleset:codemode"],
               sandbox: false,
               writePaths: [{ pattern: "**", decision: "deny" }],
-              readPaths: ruleSetDefinition({ name: "ruleset:path-guards" })
-                .policy.readPaths,
+              readPaths: ruleSetDefinition({
+                runtime: piRuntimeInputs,
+                name: "ruleset:path-guards",
+              }).policy.readPaths,
             },
           },
         },

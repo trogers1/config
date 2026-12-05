@@ -5,6 +5,7 @@ import {
   profileTransformNames,
   runtimeRequirementProvenanceFor,
   type BuiltinProfileName,
+  type PolicyConfig,
   type ProfilePolicy,
   type ProfileTransformName,
 } from "../policyHelpers";
@@ -14,6 +15,7 @@ import {
   type RuleSetName,
 } from "../ruleSets.lib/index";
 import type { RuntimeRequirementName } from "../runtimeRequirements";
+import { runtimeInputsKey, type RuntimeInputs } from "../runtimeInputs";
 import {
   defaultCompositionChain,
   defaultProfile,
@@ -94,14 +96,16 @@ function isProfileTransformName(name: string): name is ProfileTransformName {
 
 function resolveCompositionRuntime({
   chain,
+  runtime,
 }: {
   readonly chain: readonly string[];
+  readonly runtime: RuntimeInputs;
 }) {
   const selectors = selectorsInComposition({ chain });
   const requirements = [
     ...new Set(
       selectors.flatMap(
-        (name) => ruleSetDefinition({ name }).runtimeRequirements,
+        (name) => ruleSetDefinition({ runtime, name }).runtimeRequirements,
       ),
     ),
   ];
@@ -111,9 +115,10 @@ function resolveCompositionRuntime({
       Partial<Record<RuntimeRequirementName, readonly string[]>>
     >((result, requirement) => {
       result[requirement] = selectors.filter((selector) =>
-        ruleSetDefinition({ name: selector }).runtimeRequirements.includes(
-          requirement,
-        ),
+        ruleSetDefinition({
+          runtime,
+          name: selector,
+        }).runtimeRequirements.includes(requirement),
       );
       return result;
     }, {}),
@@ -132,12 +137,14 @@ function resolveCompositionRuntime({
 function assertRuntimeWorkflowIsComposed({
   policy,
   chain,
+  runtime,
 }: {
   readonly policy: ProfilePolicy;
   readonly chain: readonly string[];
+  readonly runtime: RuntimeInputs;
 }): void {
   for (const name of selectorsInComposition({ chain })) {
-    const definition = ruleSetDefinition({ name });
+    const definition = ruleSetDefinition({ runtime, name });
     if (definition.runtimeRequirements.length > 0) {
       for (const rule of definition.policy.tools?.bash ?? []) {
         if (
@@ -168,13 +175,15 @@ const sharedBuiltinRuleSetNames = [
 
 function withSharedBuiltinTools({
   policy,
+  runtime,
 }: {
   readonly policy: ProfilePolicy;
+  readonly runtime: RuntimeInputs;
 }): ProfilePolicy {
   const sharedTools = sharedBuiltinRuleSetNames.reduce<ProfilePolicy["tools"]>(
     (tools, name) => ({
       ...tools,
-      ...ruleSetDefinition({ name }).policy.tools,
+      ...ruleSetDefinition({ runtime, name }).policy.tools,
     }),
     {},
   );
@@ -198,77 +207,28 @@ function sharedBuiltinChain({
 function resolvedBuiltin({
   policy,
   chain,
+  runtime,
 }: {
   readonly policy: ProfilePolicy;
   readonly chain: readonly string[];
+  readonly runtime: RuntimeInputs;
 }) {
   const composedChain = sharedBuiltinChain({ chain });
-  const composedPolicy = withSharedBuiltinTools({ policy });
+  const composedPolicy = withSharedBuiltinTools({ policy, runtime });
   assertRuntimeWorkflowIsComposed({
     policy: composedPolicy,
     chain: composedChain,
+    runtime,
   });
-  const runtime = resolveCompositionRuntime({ chain: composedChain });
-  return finalizeResolvedProfile({ policy: composedPolicy, runtime });
+  const composition = resolveCompositionRuntime({
+    chain: composedChain,
+    runtime,
+  });
+  return finalizeResolvedProfile({
+    policy: composedPolicy,
+    runtime: composition,
+  });
 }
-
-const configuredPolicy = definePolicyConfig({
-  defaultProfile: "builtin:default",
-  profiles: {
-    "builtin:default": resolvedBuiltin({
-      policy: defaultProfile,
-      chain: builtinCompositionChains["builtin:default"],
-    }),
-    "builtin:default-with-net": resolvedBuiltin({
-      policy: defaultWithNetProfile,
-      chain: builtinCompositionChains["builtin:default-with-net"],
-    }),
-    "builtin:worker": resolvedBuiltin({
-      policy: workerProfile,
-      chain: builtinCompositionChains["builtin:worker"],
-    }),
-    "builtin:read-only": resolvedBuiltin({
-      policy: readOnlyProfile,
-      chain: builtinCompositionChains["builtin:read-only"],
-    }),
-    "builtin:tests-hidden": resolvedBuiltin({
-      policy: testsHiddenProfile,
-      chain: builtinCompositionChains["builtin:tests-hidden"],
-    }),
-    "builtin:tests-only": resolvedBuiltin({
-      policy: testsOnlyProfile,
-      chain: builtinCompositionChains["builtin:tests-only"],
-    }),
-    "builtin:committer": resolvedBuiltin({
-      policy: committerProfile,
-      chain: builtinCompositionChains["builtin:committer"],
-    }),
-    "builtin:reviewer": resolvedBuiltin({
-      policy: reviewerProfile,
-      chain: builtinCompositionChains["builtin:reviewer"],
-    }),
-    "builtin:scribe-only": resolvedBuiltin({
-      policy: scribeOnlyProfile,
-      chain: builtinCompositionChains["builtin:scribe-only"],
-    }),
-    "builtin:deps-mutator": resolvedBuiltin({
-      policy: depsMutatorProfile,
-      chain: builtinCompositionChains["builtin:deps-mutator"],
-    }),
-    "builtin:no-shell": resolvedBuiltin({
-      policy: noShellProfile,
-      chain: builtinCompositionChains["builtin:no-shell"],
-    }),
-    "builtin:implementation-only": resolvedBuiltin({
-      policy: implementationOnlyProfile,
-      chain: builtinCompositionChains["builtin:implementation-only"],
-    }),
-    "builtin:git-full": resolvedBuiltin({
-      policy: gitFullProfile,
-      chain: builtinCompositionChains["builtin:git-full"],
-    }),
-  },
-});
 
 function deepFreeze({ value }: { readonly value: unknown }): void {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) {
@@ -278,9 +238,127 @@ function deepFreeze({ value }: { readonly value: unknown }): void {
   Object.freeze(value);
 }
 
-deepFreeze({ value: configuredPolicy });
-/** Portable profiles shipped by the package. Local profiles live in user config. */
-export const policyConfig = configuredPolicy;
+function createBuiltinPolicyConfig({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}) {
+  const configured = definePolicyConfig({
+    defaultProfile: "builtin:default",
+    profiles: {
+      "builtin:default": resolvedBuiltin({
+        policy: defaultProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:default"],
+      }),
+      "builtin:default-with-net": resolvedBuiltin({
+        policy: defaultWithNetProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:default-with-net"],
+      }),
+      "builtin:worker": resolvedBuiltin({
+        policy: workerProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:worker"],
+      }),
+      "builtin:read-only": resolvedBuiltin({
+        policy: readOnlyProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:read-only"],
+      }),
+      "builtin:tests-hidden": resolvedBuiltin({
+        policy: testsHiddenProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:tests-hidden"],
+      }),
+      "builtin:tests-only": resolvedBuiltin({
+        policy: testsOnlyProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:tests-only"],
+      }),
+      "builtin:committer": resolvedBuiltin({
+        policy: committerProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:committer"],
+      }),
+      "builtin:reviewer": resolvedBuiltin({
+        policy: reviewerProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:reviewer"],
+      }),
+      "builtin:scribe-only": resolvedBuiltin({
+        policy: scribeOnlyProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:scribe-only"],
+      }),
+      "builtin:deps-mutator": resolvedBuiltin({
+        policy: depsMutatorProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:deps-mutator"],
+      }),
+      "builtin:no-shell": resolvedBuiltin({
+        policy: noShellProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:no-shell"],
+      }),
+      "builtin:implementation-only": resolvedBuiltin({
+        policy: implementationOnlyProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:implementation-only"],
+      }),
+      "builtin:git-full": resolvedBuiltin({
+        policy: gitFullProfile({ runtime }),
+        runtime,
+        chain: builtinCompositionChains["builtin:git-full"],
+      }),
+    },
+  });
+
+  deepFreeze({ value: configured });
+  return configured;
+}
+
+type BuiltinPolicyConfig = ReturnType<typeof createBuiltinPolicyConfig>;
+const builtinConfigs = new Map<string, BuiltinPolicyConfig>();
+/** Which runtime each built catalog was built for. */
+const catalogRuntimes = new WeakMap<PolicyConfig, RuntimeInputs>();
+
+/**
+ * Portable profiles shipped by the package, built once per runtime (so a
+ * catalog keeps its identity). Local profiles live in user config.
+ */
+export function builtinPolicyConfig({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): BuiltinPolicyConfig {
+  const key = runtimeInputsKey({ runtime });
+  const existing = builtinConfigs.get(key);
+  if (existing) return existing;
+  const created = createBuiltinPolicyConfig({ runtime });
+  builtinConfigs.set(key, created);
+  catalogRuntimes.set(created, runtime);
+  return created;
+}
+
+/**
+ * A shipped rule set, built for the same runtime as `catalog`: a profile
+ * file resolved over a built-in catalog composes rule sets from it.
+ */
+export function shippedRuleSetDefinition({
+  catalog,
+  name,
+}: {
+  readonly catalog: PolicyConfig;
+  readonly name: RuleSetName;
+}): ReturnType<typeof ruleSetDefinition> {
+  const runtime = catalogRuntimes.get(catalog);
+  if (runtime === undefined)
+    throw new Error(
+      `Rule set '${name}' needs a built-in catalog from builtinPolicyConfig to know its runtime`,
+    );
+  return ruleSetDefinition({ runtime, name });
+}
 
 /** Resolve a shipped explanation chain without asserting an unchecked key. */
 export function builtinCompositionChain({

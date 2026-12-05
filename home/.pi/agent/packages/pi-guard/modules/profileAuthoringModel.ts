@@ -196,6 +196,31 @@ export function createProfileEditDraft({
   });
 }
 
+/**
+ * Replace a draft's profile definition, validated as the draft schema
+ * requires: an authoring UI edits plain data and never commits an invalid
+ * draft.
+ */
+export function editProfileDraft<Draft extends ProfileAuthoringDraft>({
+  draft,
+  definition,
+}: {
+  readonly draft: Draft;
+  readonly definition: unknown;
+}): Draft {
+  const edited = parseOrThrow({
+    unverifiedData: { ...draft, definition: structuredClone(definition) },
+    schema:
+      draft.mode === "create"
+        ? profileAuthoringCreateDraftSchema
+        : profileAuthoringEditDraftSchema,
+    message: `Invalid edit to profile draft '${draft.name}'`,
+  });
+  if (edited.mode !== draft.mode)
+    throw new Error(`Profile draft '${draft.name}' changed mode`);
+  return { ...draft, definition: edited.definition };
+}
+
 export function decodePromptAuthoring({
   promptFile,
 }: {

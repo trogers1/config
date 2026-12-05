@@ -7,7 +7,7 @@ import {
   finalizeResolvedProfile,
 } from "../modules/policyHelpers";
 import { policyConfig } from "../modules/policy";
-import { decideBash } from "../extensions/guard";
+import { decideBashCommand } from "../modules/core.lib";
 import { runtimeRequirementDefinition } from "../modules/runtimeRequirements";
 import {
   clearSandboxCaches,
@@ -179,14 +179,17 @@ describe("runtime requirement sandbox resolution", () => {
       "rustup target remove wasm32-unknown-unknown",
     ]) {
       expect(
-        decideBash(
-          command,
-          policyConfig.profiles["builtin:deps-mutator"].policy,
-        ),
+        decideBashCommand({
+          command: command,
+          policy: policyConfig.profiles["builtin:deps-mutator"].policy,
+        }),
         command,
       ).toBe("allow");
       expect(
-        decideBash(command, policyConfig.profiles["builtin:default"].policy),
+        decideBashCommand({
+          command: command,
+          policy: policyConfig.profiles["builtin:default"].policy,
+        }),
         command,
       ).not.toBe("allow");
     }
@@ -201,10 +204,10 @@ describe("runtime requirement sandbox resolution", () => {
       "rustup toolchain install stable",
     ]) {
       expect(
-        decideBash(
-          command,
-          policyConfig.profiles["builtin:deps-mutator"].policy,
-        ),
+        decideBashCommand({
+          command: command,
+          policy: policyConfig.profiles["builtin:deps-mutator"].policy,
+        }),
         command,
       ).not.toBe("allow");
     }

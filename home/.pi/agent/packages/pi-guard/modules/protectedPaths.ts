@@ -1,11 +1,10 @@
-import { homedir } from "node:os";
 import path from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { canonicalPath } from "./canonicalPath";
 import { protectedPathDefaultExplanation } from "./shell/pathPolicy";
 import { dependencyCacheProtectedRules } from "./dependencyCaches";
 import type { ProtectedPathRule } from "./policyHelpers";
 import { runtimeRequirementDefinition } from "./runtimeRequirements";
+import type { RuntimeInputs } from "./runtimeInputs";
 
 const goRuntimeProtectedPaths = runtimeRequirementDefinition({
   name: "go-toolchain-cache",
@@ -14,195 +13,205 @@ const goRuntimeProtectedPaths = runtimeRequirementDefinition({
 const credentialGuidance =
   "Pi credentials are protected even when other Pi configuration is readable.";
 
-const credentialPaths = [
-  path.join(homedir(), ".pi", "agent", "auth.json"),
-  path.resolve(getAgentDir(), "auth.json"),
-];
-const credentialProtectedRules = [
-  ...new Set(
-    credentialPaths.flatMap((filePath) => [
-      filePath,
-      // auth.json may be created after policy startup.
-      canonicalPath({ filePath }),
-    ]),
-  ),
-].map((pattern) => ({
-  pattern,
-  decision: "deny" as const,
-  guidance: credentialGuidance,
-}));
-
-/** Default secret and repository-metadata paths configured by standard profiles. */
-export const defaultProtectedPathRules: ProtectedPathRule[] = [
-  ...credentialProtectedRules,
-  {
-    pattern: "**/.pi/agent/auth.json",
-    decision: "deny",
-    guidance: credentialGuidance,
-  },
-  {
-    pattern: "**/.env*",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.env*/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.git",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.git/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.aws/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.azure/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.config/gcloud/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.config/gh/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.config/glab-cli/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.oci/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.docker/config.json",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  ...dependencyCacheProtectedRules,
-  ...goRuntimeProtectedPaths.map((pattern) => ({
+/**
+ * Default secret and repository-metadata paths configured by standard
+ * profiles, for the runtime the catalog is built for (Pi's credentials live
+ * in its agent directory). P2 and P4 defaults that depend on the home
+ * directory extend this function, not its callers.
+ */
+export function defaultProtectedPathRules({
+  runtime,
+}: {
+  readonly runtime: RuntimeInputs;
+}): ProtectedPathRule[] {
+  const credentialPaths = [
+    path.join(runtime.home, ".pi", "agent", "auth.json"),
+    path.resolve(runtime.agentDir, "auth.json"),
+  ];
+  const credentialProtectedRules = [
+    ...new Set(
+      credentialPaths.flatMap((filePath) => [
+        filePath,
+        // auth.json may be created after policy startup.
+        canonicalPath({ filePath }),
+      ]),
+    ),
+  ].map((pattern) => ({
     pattern,
     decision: "deny" as const,
-    guidance:
-      "Go toolchain cache paths are protected from direct disclosure and mutation by the active profile.",
-  })),
-  {
-    pattern: "**/.npmrc",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.pypirc",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.netrc",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.git-credentials",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.ssh/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.gnupg/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.kube/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.vault-token",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.password-store/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.config/sops/age/keys.txt",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.age/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.tfvars",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.tfstate",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.tfstate.*",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/.pulumi/**",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.key",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.p12",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.pfx",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.jks",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  {
-    pattern: "**/*.keystore",
-    decision: "deny",
-    guidance: protectedPathDefaultExplanation,
-  },
-  { pattern: "**/.env.template", decision: "allow" },
-  { pattern: "**/.env.example", decision: "allow" },
-  { pattern: "**/.env.sample", decision: "allow" },
-];
+    guidance: credentialGuidance,
+  }));
+  return [
+    ...credentialProtectedRules,
+    {
+      pattern: "**/.pi/agent/auth.json",
+      decision: "deny",
+      guidance: credentialGuidance,
+    },
+    {
+      pattern: "**/.env*",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.env*/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.git",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.git/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.aws/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.azure/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.config/gcloud/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.config/gh/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.config/glab-cli/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.oci/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.docker/config.json",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    ...dependencyCacheProtectedRules,
+    ...goRuntimeProtectedPaths.map((pattern) => ({
+      pattern,
+      decision: "deny" as const,
+      guidance:
+        "Go toolchain cache paths are protected from direct disclosure and mutation by the active profile.",
+    })),
+    {
+      pattern: "**/.npmrc",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.pypirc",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.netrc",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.git-credentials",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.ssh/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.gnupg/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.kube/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.vault-token",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.password-store/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.config/sops/age/keys.txt",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.age/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.tfvars",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.tfstate",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.tfstate.*",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/.pulumi/**",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.key",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.p12",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.pfx",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.jks",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    {
+      pattern: "**/*.keystore",
+      decision: "deny",
+      guidance: protectedPathDefaultExplanation,
+    },
+    { pattern: "**/.env.template", decision: "allow" },
+    { pattern: "**/.env.example", decision: "allow" },
+    { pattern: "**/.env.sample", decision: "allow" },
+  ];
+}

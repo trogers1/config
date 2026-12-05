@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBash } from "../extensions/guard";
+import { decideBashCommand } from "../modules/core.lib";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
 import type {
   ProfilePolicy,
@@ -60,7 +60,12 @@ describe("profile composition", () => {
       }),
     });
 
-    expect(decideBash("demo", config.profiles.composed.policy)).toBe("deny");
+    expect(
+      decideBashCommand({
+        command: "demo",
+        policy: config.profiles.composed.policy,
+      }),
+    ).toBe("deny");
   });
 
   it("fold-is-concatenation: extending read-only then default re-opens bash to ask", () => {
@@ -78,7 +83,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash("python scripts/build.py", config.profiles.reopened.policy),
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles.reopened.policy,
+      }),
     ).toBe("ask");
   });
 
@@ -135,10 +143,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash(
-        "python scripts/build.py",
-        config.profiles["worker-like"].policy,
-      ),
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles["worker-like"].policy,
+      }),
     ).toBe("deny");
   });
 
@@ -158,10 +166,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash(
-        "python scripts/build.py",
-        config.profiles["auto-approve"].policy,
-      ),
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles["auto-approve"].policy,
+      }),
     ).toBe("allow");
   });
 
@@ -181,7 +189,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash("git status --short", config.profiles.paranoid.policy),
+      decideBashCommand({
+        command: "git status --short",
+        policy: config.profiles.paranoid.policy,
+      }),
     ).toBe("ask");
   });
 
@@ -200,12 +211,23 @@ describe("profile composition", () => {
       }),
     });
 
-    expect(decideBash("ls", config.profiles.paranoid.policy)).toBe("deny");
     expect(
-      decideBash("git status --short", config.profiles.paranoid.policy),
+      decideBashCommand({
+        command: "ls",
+        policy: config.profiles.paranoid.policy,
+      }),
     ).toBe("deny");
     expect(
-      decideBash("python scripts/build.py", config.profiles.paranoid.policy),
+      decideBashCommand({
+        command: "git status --short",
+        policy: config.profiles.paranoid.policy,
+      }),
+    ).toBe("deny");
+    expect(
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles.paranoid.policy,
+      }),
     ).toBe("deny");
   });
 
@@ -261,7 +283,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash("python scripts/build.py", config.profiles.unchanged.policy),
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles.unchanged.policy,
+      }),
     ).toBe("ask");
   });
 
@@ -294,10 +319,14 @@ describe("profile composition", () => {
     const policy = resolved.policy;
     // The inherited default policy and synthesized ASK posture are transformed.
     expect(resolved.runtime.implicitAskDecision).toBe("deny");
-    expect(decideBash("python scripts/build.py", policy)).toBe("deny");
+    expect(
+      decideBashCommand({ command: "python scripts/build.py", policy: policy }),
+    ).toBe("deny");
 
     // Rules declared by this profile are deliberate final overrides.
-    expect(decideBash("custom build", policy)).toBe("ask");
+    expect(decideBashCommand({ command: "custom build", policy: policy })).toBe(
+      "ask",
+    );
     expect(
       policy.readPaths.find((rule) => rule.pattern === "docs/**")?.decision,
     ).toBe("ask");
@@ -324,7 +353,10 @@ describe("profile composition", () => {
     });
 
     expect(
-      decideBash("python scripts/build.py", config.profiles.ordered.policy),
+      decideBashCommand({
+        command: "python scripts/build.py",
+        policy: config.profiles.ordered.policy,
+      }),
     ).toBe("allow");
     expect(config.profiles.ordered.runtime.implicitAskDecision).toBe("allow");
   });

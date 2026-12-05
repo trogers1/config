@@ -8,17 +8,15 @@ import {
   createGrepTool,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { explainPiPermission } from "../modules/piToolOperations";
 import {
   parseOrThrow,
   profileConfigFileSchema,
   type Decision,
   type ProfilePolicy,
 } from "../modules/policyHelpers";
-import {
-  explainPermission,
-  reachedPathHeading,
-  permissionRequestHeadings,
-} from "../extensions/guard";
+import { permissionRequestHeadings } from "../extensions/guard";
+import { reachedPathHeading } from "../modules/core.lib";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { unclearOptionsEndReason } from "../modules/shell/searchPolicy";
 import { loadRawProfileConfig } from "../modules/profileConfig";
@@ -78,14 +76,14 @@ let workspace: string;
 /** The error Guard's path resolution raises for `file`; throws if none. */
 /** `/permissions` explain of `policy`, once the policy has taken effect. */
 function explainLoaded(
-  argument: Parameters<typeof explainPermission>[0],
-): ReturnType<typeof explainPermission> {
+  argument: Parameters<typeof explainPiPermission>[0],
+): ReturnType<typeof explainPiPermission> {
   loadPathPolicies({
     scopeRules: [],
     policies: [argument.policy],
     startupCwd: process.cwd(),
   });
-  return explainPermission(argument);
+  return explainPiPermission(argument);
 }
 
 function resolutionErrorOf({

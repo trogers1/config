@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { explainPermission } from "../extensions/guard";
+import { explainPiPermission } from "../modules/piToolOperations";
 import { policyConfig } from "../modules/policy";
 import type { ProfileConfigFile, Rule } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
@@ -97,7 +97,7 @@ function explain({
 }) {
   const profile = loaded.profiles[profileName];
   if (!profile) throw new Error(`Missing synthetic profile: ${profileName}`);
-  return explainPermission({
+  return explainPiPermission({
     policy: profile.policy,
     profileName,
     tool: "bash",

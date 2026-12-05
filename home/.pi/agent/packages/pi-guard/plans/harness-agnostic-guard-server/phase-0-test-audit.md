@@ -562,7 +562,9 @@ each authorized by Taylor on 2026-11-11: G1 (finding 1), in
 `modules/canonicalPath.ts` and `evaluatePathByPattern`, with its pnpm read
 exemption; and P2, `ruleset:harness-config-ask` in the built-in default
 profiles. Item 15 (core API
-seam) belongs to Phase 3 and is not part of this phase.
+seam) belongs to Phase 3 and is not part of this phase; Phase 3 step 2
+delivered it on 2026-12-03 (`modules/core.lib`), with the tests re-pointed to
+the core entry.
 
 **Tags.** A test whose expected outcome will change on purpose has a name
 prefix and a comment naming the change: `RPL:` (intentional security
