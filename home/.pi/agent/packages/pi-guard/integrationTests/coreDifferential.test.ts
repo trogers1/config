@@ -61,6 +61,10 @@ const config = {
       extends: ["deployer"],
       transforms: ["transform:allow-asks"],
     },
+    "xcode-developer": {
+      description: "Differential fixture with an argument-policy rule set",
+      extends: ["builtin:default", "ruleset:xcode-development"],
+    },
   },
 } satisfies ProfileConfigFile;
 
@@ -72,6 +76,7 @@ const profiles = [
   "deployer",
   "strict-deployer",
   "lenient-deployer",
+  "xcode-developer",
 ] as const;
 
 const workspace = process.cwd();
@@ -88,6 +93,13 @@ const calls: ReadonlyArray<{
   { toolName: "bash", input: { command: "node -e 'x' ; ls" } },
   // A dynamic path: resolved by the profile's implicit-ASK decision.
   { toolName: "bash", input: { command: 'cat "$FILE"' } },
+  // Argument policies check the raw segment while patterns match its
+  // normalized command; these differ between the two.
+  { toolName: "bash", input: { command: "date +%Y" } },
+  { toolName: "bash", input: { command: "env date" } },
+  { toolName: "bash", input: { command: "echo 0101 | xargs date" } },
+  { toolName: "bash", input: { command: "xcodebuild test -scheme App" } },
+  { toolName: "bash", input: { command: "xcodebuild -exportArchive" } },
   { toolName: "read", input: { path: "package.json" } },
   { toolName: "read", input: { path: ".env" } },
   { toolName: "read", input: { path: "../outside.txt" } },
@@ -232,17 +244,30 @@ describe.each(profiles)(
         gate,
         core: gate,
       });
-      expect(
-        explainPiPermission({
-          policy: resolved.policy,
-          profileName: profile,
-          tool: call.toolName,
-          input: explainedInput({ operation }),
-          cwd: workspace,
-          startupCwd: workspace,
-          implicitAskDecision: resolved.runtime.implicitAskDecision,
-        }).decision,
-      ).toBe(gate);
+      const explained = explainPiPermission({
+        policy: resolved.policy,
+        profileName: profile,
+        tool: call.toolName,
+        input: explainedInput({ operation }),
+        cwd: workspace,
+        startupCwd: workspace,
+        implicitAskDecision: resolved.runtime.implicitAskDecision,
+      });
+      expect(explained.decision).toBe(gate);
+      // Explain ranks command rules for display on its own; for one
+      // segment, its top match must be the rule the gate matched.
+      if (operation.kind !== "shell") return;
+      const { evaluation } = decideBash({
+        command: operation.command,
+        startupCwd: workspace,
+        cwd: workspace,
+        activePolicy: resolved.policy,
+        implicitAskDecision: resolved.runtime.implicitAskDecision,
+      });
+      if (evaluation?.commands.length !== 1) return;
+      expect(explained.matches[0]?.pattern).toBe(
+        evaluation.commandDecisions[0]?.rule?.pattern,
+      );
     });
   },
 );
