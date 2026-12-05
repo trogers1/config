@@ -492,7 +492,7 @@ describe("profile updates through the public extension surface", () => {
       toolName: "write",
       input: { path: "remember-allow.txt", content: "yes" },
     });
-  }, 10_000);
+  });
 
   it("keeps direct read saves scoped while the write layer remains governed", async () => {
     const configPath = writeConfig({

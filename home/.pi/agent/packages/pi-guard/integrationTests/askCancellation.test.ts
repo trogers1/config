@@ -22,7 +22,7 @@ import { createExtensionHarness } from "./support/extensionHarness";
 const command = "echo cancel-probe";
 const profileName = "asks";
 const [, , saveRulesChoice] = askPermissionChoices;
-/** Long enough for Guard's dismissal, short enough to fail before Vitest's 5 s. */
+/** Long enough for Guard's dismissal, short enough to fail before the suite's test timeout. */
 const settleWithinMs = 2_000;
 
 let directory: string;

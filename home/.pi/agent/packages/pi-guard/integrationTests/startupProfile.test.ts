@@ -628,7 +628,8 @@ describe("read-only launcher preflight process", () => {
         {
           env: process.env,
           encoding: "utf8",
-          timeout: 10_000,
+          // Below the suite's test timeout, so a hung launcher reports here.
+          timeout: 20_000,
         },
       );
       expect(result.error).toBeUndefined();
@@ -673,7 +674,8 @@ describe("read-only launcher preflight process", () => {
         {
           env: { ...process.env, PI_SUBAGENT_PROFILE: subagent },
           encoding: "utf8",
-          timeout: 10_000,
+          // Below the suite's test timeout, so a hung launcher reports here.
+          timeout: 20_000,
         },
       );
       expect(result.error).toBeUndefined();

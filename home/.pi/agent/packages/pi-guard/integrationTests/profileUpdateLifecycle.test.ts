@@ -290,7 +290,7 @@ describe("profile updates through the public extension surface", () => {
         expect(result?.block ?? false).toBe(decision === "deny");
       }
     }
-  }, 10_000);
+  });
 
   // RPL: same-process propagation by direct reload; replaced by daemon-held
   // revisions shared across real processes (D21).

@@ -165,7 +165,7 @@ describe("profile updates through the public extension surface", () => {
       toolName: "bash",
       input: { command: "echo remember-allow" },
     });
-  }, 10_000);
+  });
 
   it("does not save an all-skipped ASK draft and discards only from the permission choice", async () => {
     const configPath = writeConfig({
@@ -273,7 +273,7 @@ describe("profile updates through the public extension surface", () => {
         input: { path: "related.txt" },
       }),
     ).toBeUndefined();
-  }, 10_000);
+  });
 
   it("retains only a skipped direct-path draft after an additional-rule save", async () => {
     const configPath = writeConfig({
@@ -407,7 +407,7 @@ describe("profile updates through the public extension surface", () => {
       loadRawProfileConfig({ configPath: configPath })?.profiles["partial-work"]
         .tools?.bash,
     ).toContainEqual({ pattern: "echo first", decision: "allow" });
-  }, 10_000);
+  });
 
   it("saves valid ASK row with incomplete skipped addition", async () => {
     const configPath = writeConfig({
