@@ -127,7 +127,13 @@ describe("annotated custom-tool arguments get path rules (D15)", () => {
       input: { manifest: { path: "package.json" } },
     });
     expect(result?.block).toBe(true);
-    expect(result?.reason).toContain("is annotated as readPath");
+    expect(result?.reason).toContain(
+      denialReasons.annotatedArgumentNotPath({
+        toolName: "deploy",
+        argument: "manifest",
+        role: "readPath",
+      }),
+    );
   });
 
   it("asks for an annotated path its rules ask about, without offering Save", async () => {
@@ -319,6 +325,19 @@ describe("the subagent write scope covers annotated write paths (D15)", () => {
     const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
     expect(report).toContain("Decision: deny");
     expect(report).toContain("PI_SUBAGENT_PERMISSIBLE_GLOBS");
+    expect(report).toContain(
+      absentAnnotatedArgumentNotice({ argument: "manifest", role: "readPath" }),
+    );
+  });
+
+  it("allows a null annotated write as omitted under the scope", async () => {
+    const harness = await scopedHarness();
+    expect(
+      await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { log: null, manifest: "package.json" },
+      }),
+    ).toBeUndefined();
   });
 
   it("allows an annotated write inside the scope and an unscoped read", async () => {
@@ -355,13 +374,120 @@ describe("annotation keys, absent arguments and ASK transforms (D15)", () => {
     );
   });
 
-  it("names an absent annotated argument in the ASK", async () => {
+  // A dotted key names a nested argument. A value the call passes where an
+  // object must be cannot hold it, so it is not a path; a missing or null
+  // step means the tool's own default.
+  it.each([
+    { form: "a string", options: "package.json" },
+    { form: "an array", options: ["package.json"] },
+  ])("denies $form where a dotted key needs an object", async ({ options }) => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        toolPathArguments: { deploy: { "options.manifest": "readPath" } },
+      },
+    });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { options },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.annotatedArgumentNotPath({
+        toolName: "deploy",
+        argument: "options.manifest",
+        role: "readPath",
+      }),
+    );
+  });
+
+  // A numeric segment indexes an array, as the rule editor writes array
+  // clauses, in rule matching and in annotations alike.
+  it("matches a rule key through an array index", async () => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        tools: {
+          deploy: [
+            { decision: "allow" },
+            { decision: "deny", match: { "targets.0": ".env*" } },
+          ],
+        },
+      },
+    });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { targets: [".env"] },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.customToolPolicy({ toolName: "deploy" }),
+    );
+  });
+
+  it("path-checks an annotation key through an array index", async () => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        toolPathArguments: { deploy: { "files.0": "readPath" } },
+      },
+    });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { files: [".env"] },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.annotatedPathPolicy({
+        toolName: "deploy",
+        argument: "files.0",
+        displayedPath: ".env",
+      }),
+    );
+  });
+
+  it.each([
+    { form: "a null parent", input: { options: null } },
+    { form: "a null value", input: { options: { manifest: null } } },
+  ])("treats a dotted key with $form as omitted", async ({ input }) => {
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        toolPathArguments: { deploy: { "options.manifest": "readPath" } },
+      },
+    });
+    const harness = await startHarness({ interactive: false });
+    expect(
+      await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input,
+      }),
+    ).toBeUndefined();
+    await harness.runCommand({
+      name: "permissions",
+      args: `explain deploy ${JSON.stringify(input)}`,
+    });
+    const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+    expect(report).toContain(
+      absentAnnotatedArgumentNotice({
+        argument: "options.manifest",
+        role: "readPath",
+      }),
+    );
+  });
+
+  // Best-effort: an omitted or null argument means the tool's own default,
+  // which the agent cannot choose, so no path rule runs and Guard says so.
+  it.each([
+    { form: "omitted", input: { manifest: "../outside.yaml" } },
+    { form: "null", input: { manifest: "../outside.yaml", log: null } },
+  ])("names a $form annotated argument in the ASK", async ({ input }) => {
     useProfile({ profile: annotatedDeployer });
     const harness = await startHarness({ interactive: true });
-    const pending = harness.callTool({
-      toolName: "deploy",
-      input: { manifest: "../outside.yaml" },
-    });
+    const pending = harness.callTool({ toolName: "deploy", input });
     const picker = await harness.ui.waitForPermissionChoice();
     const rendered = picker.render().join("\n");
     picker.choose(denyChoice);
@@ -370,6 +496,58 @@ describe("annotation keys, absent arguments and ASK transforms (D15)", () => {
       absentAnnotatedArgumentNotice({ argument: "log", role: "writePath" }),
     );
   });
+
+  it("allows a null annotated argument as omitted", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: false });
+    expect(
+      await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { manifest: "package.json", log: null },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("denies null inside an annotated array", async () => {
+    useProfile({ profile: annotatedDeployer });
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { manifest: ["package.json", null] },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(
+      denialReasons.annotatedArgumentNotPath({
+        toolName: "deploy",
+        argument: "manifest",
+        role: "readPath",
+      }),
+    );
+  });
+
+  // Explain names an absent argument whatever the decision.
+  it.each([
+    { decision: "allow", input: { manifest: "package.json" } },
+    { decision: "allow", input: { manifest: "package.json", log: null } },
+    { decision: "ask", input: { manifest: "../outside.yaml" } },
+    { decision: "deny", input: { manifest: ".env" } },
+    { decision: "deny", input: { manifest: { path: "package.json" } } },
+  ])(
+    "names an omitted annotated argument when explain decides $decision",
+    async ({ decision, input }) => {
+      useProfile({ profile: annotatedDeployer });
+      const harness = await startHarness({ interactive: false });
+      await harness.runCommand({
+        name: "permissions",
+        args: `explain deploy ${JSON.stringify(input)}`,
+      });
+      const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+      expect(report).toContain(`Decision: ${decision}`);
+      expect(report).toContain(
+        absentAnnotatedArgumentNotice({ argument: "log", role: "writePath" }),
+      );
+    },
+  );
 
   it.each([
     { transform: "transform:allow-asks", blocked: false },

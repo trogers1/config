@@ -6,7 +6,12 @@ import {
   matchesCommandPattern,
   normalizeCommandForDecision,
 } from "../shell/parse";
-import { type Decision, type ProfilePolicy, type Rule } from "../policyHelpers";
+import {
+  type Decision,
+  type PathArgumentRole,
+  type ProfilePolicy,
+  type Rule,
+} from "../policyHelpers";
 import {
   commandPatternSpecificity,
   rankMatchingRules,
@@ -61,6 +66,17 @@ export const denialReasons = {
     readonly displayedPath: string;
   }) =>
     `${toolName} denied by policy for path argument '${argument}': ${displayedPath}`,
+  /** An annotated argument the call passes as something other than paths. */
+  annotatedArgumentNotPath: ({
+    toolName,
+    argument,
+    role,
+  }: {
+    readonly toolName: string;
+    readonly argument: string;
+    readonly role: PathArgumentRole;
+  }) =>
+    `${toolName} denied: argument '${argument}' is annotated as ${role} but is not a path string or an array of path strings.`,
   /** A write outside a subagent's declared scope. */
   outsideSubagentScope: ({
     toolName,

@@ -131,29 +131,39 @@ export function decideCustomTool({
 function customToolRuleMatches(rule: CustomToolRule, input: unknown): boolean {
   if (!rule.match) return true;
   return Object.entries(rule.match).every(([propertyPath, pattern]) => {
-    const value = readInputPropertyPath(input, propertyPath);
+    const read = readInputPropertyPath(input, propertyPath);
     return (
-      value.found &&
-      matchesGlobPattern(pattern, matchableInputValue(value.value))
+      read.kind === "found" &&
+      matchesGlobPattern(pattern, matchableInputValue(read.value))
     );
   });
 }
 
+/**
+ * Reads a dotted property path from tool input; an array segment is an
+ * index, as the rule editor writes it. `missing` covers an object without
+ * the own property and an `undefined` or `null` before the last segment;
+ * `blocked` covers a primitive, or an array without that index, which the
+ * call supplied but which cannot hold the named property. A
+ * last-segment `undefined` or `null` is found: rule matching sees it as
+ * today, and path annotations treat it as omitted.
+ */
 function readInputPropertyPath(
   input: unknown,
   propertyPath: string,
-): { found: boolean; value?: unknown } {
+):
+  | { readonly kind: "found"; readonly value: unknown }
+  | { readonly kind: "missing" }
+  | { readonly kind: "blocked" } {
   let value = input;
   for (const part of propertyPath.split(".")) {
-    if (
-      typeof value !== "object" ||
-      value === null ||
-      !Object.hasOwn(value, part)
-    )
-      return { found: false };
+    if (value === undefined || value === null) return { kind: "missing" };
+    if (typeof value !== "object") return { kind: "blocked" };
+    if (!Object.hasOwn(value, part))
+      return Array.isArray(value) ? { kind: "blocked" } : { kind: "missing" };
     value = Reflect.get(value, part);
   }
-  return { found: true, value };
+  return { kind: "found", value };
 }
 
 function matchableInputValue(value: unknown): string {
@@ -181,8 +191,14 @@ export type CustomToolCallDecision =
       readonly kind: "deny";
       /** The complete block reason, including policy steering. */
       readonly reason: string;
+      /** Annotated arguments the call omits or passes as null: no path rule checked them. */
+      readonly absentArguments: readonly AnnotatedArgument[];
     }
-  | { readonly kind: "allow" }
+  | {
+      readonly kind: "allow";
+      /** Annotated arguments the call omits or passes as null: no path rule checked them. */
+      readonly absentArguments: readonly AnnotatedArgument[];
+    }
   | {
       readonly kind: "ask";
       /** The ASK rule that matched; absent for the implicit ASK. */
@@ -191,7 +207,7 @@ export type CustomToolCallDecision =
       readonly customAsks: boolean;
       /** Annotated arguments whose path rules ask. */
       readonly askPaths: readonly AnnotatedPathDecision[];
-      /** Annotated arguments the call omits, so no path rule checked them. */
+      /** Annotated arguments the call omits or passes as null: no path rule checked them. */
       readonly absentArguments: readonly AnnotatedArgument[];
       /** False when the tool has no path annotation (D15). */
       readonly pathProtected: boolean;
@@ -214,9 +230,12 @@ const pathArgumentContexts = {
 };
 
 /**
- * Every annotated argument's values, or a reason to deny when one is not a
- * path. Keys are property paths, dotted as in custom-tool `match`. Absent
- * arguments carry no path and are reported as absent.
+ * Every annotated argument's values, and the first one that is not a path
+ * (a non-string, or a string or array that cannot hold a dotted key's next
+ * segment). Keys are property paths, dotted as in custom-tool `match`. An
+ * omitted or `null` argument means the tool's own default, which the agent
+ * cannot choose: it carries no path and is reported as absent. Path
+ * annotations are best-effort; they check only the paths a call passes.
  */
 function annotatedPathValues({
   annotations,
@@ -224,31 +243,34 @@ function annotatedPathValues({
 }: {
   readonly annotations: Readonly<Record<string, PathArgumentRole>>;
   readonly input: unknown;
-}):
-  | {
-      readonly values: ReadonlyArray<AnnotatedArgument & { value: string }>;
-      readonly absent: readonly AnnotatedArgument[];
-    }
-  | { readonly reason: string } {
+}): {
+  readonly values: ReadonlyArray<AnnotatedArgument & { value: string }>;
+  readonly absent: readonly AnnotatedArgument[];
+  /** The first annotated argument that is not a path, if any. */
+  readonly notPath: AnnotatedArgument | undefined;
+} {
   const values: Array<AnnotatedArgument & { value: string }> = [];
   const absent: AnnotatedArgument[] = [];
+  let notPath: AnnotatedArgument | undefined;
   for (const [argument, role] of Object.entries(annotations)) {
     const read = readInputPropertyPath(input, argument);
-    const value = read.found ? read.value : undefined;
-    if (value === undefined) {
+    if (read.kind === "blocked") {
+      notPath ??= { argument, role };
+      continue;
+    }
+    const value = read.kind === "found" ? read.value : undefined;
+    if (value === undefined || value === null) {
       absent.push({ argument, role });
       continue;
     }
-    const items = Array.isArray(value) ? value : [value];
+    const items: readonly unknown[] = Array.isArray(value) ? value : [value];
     for (const item of items) {
-      if (typeof item !== "string")
-        return {
-          reason: `argument '${argument}' is annotated as ${role} but is not a path string or an array of path strings`,
-        };
-      values.push({ argument, role, value: item });
+      if (typeof item === "string")
+        values.push({ argument, role, value: item });
+      else notPath ??= { argument, role };
     }
   }
-  return { values, absent };
+  return { values, absent, notPath };
 }
 
 /**
@@ -286,11 +308,16 @@ export function decideCustomToolCall({
       : undefined;
   const annotated = annotations
     ? annotatedPathValues({ annotations, input })
-    : { values: [], absent: [] };
-  if ("reason" in annotated)
+    : { values: [], absent: [], notPath: undefined };
+  const absentArguments = annotated.absent;
+  if (annotated.notPath)
     return {
       kind: "deny",
-      reason: `${toolName} denied: ${annotated.reason}.`,
+      reason: denialReasons.annotatedArgumentNotPath({
+        toolName,
+        ...annotated.notPath,
+      }),
+      absentArguments,
     };
   const resolved = annotated.values.map(({ argument, role, value }) => ({
     argument,
@@ -317,6 +344,7 @@ export function decideCustomToolCall({
             }),
             rules: [scoped.rule],
           }),
+          absentArguments,
         };
     }
   const pathDecisions = resolved.map(
@@ -346,6 +374,7 @@ export function decideCustomToolCall({
         }),
         rules: [deniedPath.decision.rule],
       }),
+      absentArguments,
     };
 
   const { decision, rule } = decideCustomTool({
@@ -359,6 +388,7 @@ export function decideCustomToolCall({
         reason: denialReasons.customToolPolicy({ toolName }),
         rules: [rule],
       }),
+      absentArguments,
     };
   // A missing match falls back to ASK, but no durable rule can truthfully
   // represent that fallback. Resolve it through runtime metadata instead.
@@ -366,19 +396,21 @@ export function decideCustomToolCall({
     return {
       kind: "deny",
       reason: `${toolName} denied: no custom tool policy matched and this profile denies implicit permission requests.`,
+      absentArguments,
     };
   const customAllows =
     decision === "allow" || (!rule && implicitAskDecision === "allow");
   const askPaths = pathDecisions.filter(
     ({ decision: pathDecision }) => pathDecision.decision === "ask",
   );
-  if (customAllows && askPaths.length === 0) return { kind: "allow" };
+  if (customAllows && askPaths.length === 0)
+    return { kind: "allow", absentArguments };
   return {
     kind: "ask",
     rule: customAllows ? undefined : rule,
     customAsks: !customAllows,
     askPaths,
-    absentArguments: annotated.absent,
+    absentArguments,
     pathProtected: annotations !== undefined,
   };
 }
@@ -433,12 +465,12 @@ export function formatCustomToolAskMessage({
   );
 }
 
-/** Shown for each annotated argument a call omits: no path rule ran (D15). */
+/** Shown for each annotated argument a call omits or passes as null (D15). */
 export function absentAnnotatedArgumentNotice({
   argument,
   role,
 }: AnnotatedArgument): string {
-  return `Path argument '${argument}' (${role}) is absent: no path rule checked it.`;
+  return `Path argument '${argument}' (${role}) is omitted or null: no path rule checked it, so the tool's own default applies.`;
 }
 
 /** Shown in every ASK for a tool without path annotations (D15). */

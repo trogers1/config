@@ -319,11 +319,9 @@ export function explainComposedDecision({
               `Path argument '${argument}' asks: ${path} (matched ${decision.matchPath})`,
           )
         : []),
-      ...(decided.kind === "ask"
-        ? decided.absentArguments.map((absent) =>
-            absentAnnotatedArgumentNotice(absent),
-          )
-        : []),
+      ...decided.absentArguments.map((absent) =>
+        absentAnnotatedArgumentNotice(absent),
+      ),
       ...(pathProtected ? [] : [noPathProtectionNotice({ toolName: tool })]),
     ],
     fallback: implicitAskDecision,

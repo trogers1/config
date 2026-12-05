@@ -899,12 +899,19 @@ tool's `path` and decided by `readPaths` (context `read`) or `writePaths`
 (context `write`) and the protected-path rules, links included; any path deny
 denies the call, and a path ASK adds the path to the prompt, where `Save
 rule(s) to profile…` is not offered because a custom-tool rule cannot satisfy
-it. A value that is not a path string denies the call. Argument keys are
-property paths, dotted as in custom-tool `match` (`"options.path"` names
-`options.path`). A subagent's `PI_SUBAGENT_PERMISSIBLE_GLOBS` bounds
-`writePath` values as it bounds `edit` and `write`. An annotated argument the
-call omits is not path-checked, and a prompt names it. Annotations compose
-through `extends` per argument, and the reserved tools cannot be annotated.
+it. A value that is not a path string denies the call, except `null` at the
+annotated key itself (below). Argument keys are property paths, dotted as in
+custom-tool `match` (`"options.path"` names `options.path`, and `"files.0"`
+the first element of `files`); a string, or an array without that index,
+where a dotted key needs to go further is not a path. A subagent's
+`PI_SUBAGENT_PERMISSIBLE_GLOBS` bounds `writePath` values as it bounds `edit`
+and `write`. Annotations are best-effort: they check only the paths a call
+passes. An annotated argument the call omits or passes as `null` means the
+tool's own default, so no path rule checks it, and the prompt and
+`/permissions explain` name it. Where a tool's defaults matter, give the tool
+itself a custom-tool `ask` or `deny` rule; containing the tool's process under
+`guard run` is planned (Phase 5). Annotations compose through `extends` per
+argument, and the reserved tools cannot be annotated.
 The prompt for a tool without annotations states that it has no path
 protection.
 
