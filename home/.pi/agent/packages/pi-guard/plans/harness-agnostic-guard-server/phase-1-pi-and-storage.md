@@ -221,9 +221,12 @@ cost that command hooks have.
   (`probes/results/pi/raw/L-approve/events.jsonl`). The earliest-loaded
   registration of a tool name wins silently, and `getAllTools()` reports the
   owning file, so the adapter wraps `execute()` for every governed tool and
-  checks ownership, failing closed when another extension owns one. Because a
-  trusted project extension loads before a settings-loaded Guard, it can take a
-  governed tool in a plain session; `-ne -e <guard>` avoids that.
+  checks ownership. Because a trusted project extension loads before a
+  settings-loaded Guard, it can take a governed tool in a plain session.
+  **Decided 2026-11-09 (Taylor, P5):** a governed tool name another extension
+  owns is gated as a custom tool (implicit ASK, D15 annotations), not denied,
+  and `guard run pi` uses `-e <guard>` without `-ne`, so other extensions keep
+  loading after Guard.
 - `session_start` reasons are `startup|reload|new|resume|fork`
   (`types.d.ts:575-578`). Guard re-reads flags only at `startup`
   (`extensions/guard.ts:1335`, `1340-1344`). `session_shutdown` clears sandbox

@@ -491,8 +491,15 @@ production code. "→" maps the old coverage to its new behavioral owner.
     `decisionTable.test.ts:106`; `subagents/subagent.test.ts:101`) → D14;
     unconfigured custom-tool implicit ASK and the outer-codemode allow
     (`customTools.test.ts:45-148`, `:185`) → D15; save-then-re-evaluate of the
-    same call (`customRuleEditorParity.test.ts:392`, `:490`) → D16. Each
-    later change needs its own rationale and replacement acceptance test.
+    same call (`customRuleEditorParity.test.ts:392`, `:490`) → D16. P2 and P4
+    (decided 2026-11-09) made workspace harness config and shell startup
+    files default protected paths, agent writes ASK at most; Taylor replaced
+    that on 2026-11-11 with profile-dependent rules where the built-in
+    defaults ask (§6 Tags), so `harnessConfigWrites.test.ts` and the P2/P4
+    rows of `tamper.test.ts` pin the current outcome and carry no tag. If
+    Phase 4 lands the protected-path floor after all, it tags or changes
+    those tests first. Each later change needs its own rationale and
+    replacement acceptance test.
 
 ## 5. Daemon takeover watch list (Phases 3–5)
 
