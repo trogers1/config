@@ -336,9 +336,25 @@ test.skipIf(process.env.PI_GUARD_XCODE_ACCEPTANCE !== "1").each(networkModes)(
     const { harness } = setup({ network });
     await harness.start();
     try {
-      for (const command of [
-        "xcrun simctl list devices booted",
-        "xcodebuild -version",
+      const installedRuntimes = execFileSync(
+        "xcrun",
+        ["simctl", "list", "runtimes"],
+        { encoding: "utf8" },
+      )
+        .split("\n")
+        .filter(
+          (line) =>
+            line.includes("com.apple.CoreSimulator.SimRuntime.") &&
+            !line.includes("unavailable"),
+        );
+      expect(
+        installedRuntimes.length,
+        "Xcode acceptance requires an available runtime",
+      ).toBeGreaterThan(0);
+      for (const [command, marker] of [
+        ["xcrun simctl list devices booted", "Devices"],
+        ["xcrun simctl list runtimes", "Runtimes"],
+        ["xcodebuild -version", "Xcode"],
       ]) {
         const call = harness.createToolCall({
           toolName: "bash",
@@ -356,9 +372,14 @@ test.skipIf(process.env.PI_GUARD_XCODE_ACCEPTANCE !== "1").each(networkModes)(
         expect(output).not.toMatch(
           /Command exited with code [1-9]|Operation not permitted|Connection invalid|Connection refused/,
         );
-        expect(output).toContain(
-          command.startsWith("xcrun") ? "Devices" : "Xcode",
-        );
+        expect(output).toContain(marker);
+        if (marker === "Runtimes") {
+          for (const runtime of installedRuntimes)
+            expect(output).toContain(runtime);
+          expect(output).not.toContain(
+            "liblaunch_sim.dylib could not be opened",
+          );
+        }
       }
     } finally {
       await harness.shutdown();
