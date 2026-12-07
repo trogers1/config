@@ -157,11 +157,29 @@ class DevBindingTests(unittest.TestCase):
                 target.mkdir()
                 command(args=['new-session', '-d', '-s', 'to-close', '-c', str(target)])
                 command(args=['set-environment', '-t', 'to-close', 'DTREE_WORKTREE_PATH', str(target)])
+                command(args=['set-option', '-g', 'status-interval', '1'])
+                target_pane = command(args=['display-message', '-p', '-t', 'to-close:', '#{pane_id}'])
+
+                def question(*, action, pane):
+                    subprocess.run([str(dev), '_question', action, str(os.getpid())],
+                                   env={**env, 'TMUX': f'{base[-1]},0,0', 'TMUX_PANE': pane},
+                                   check=True, timeout=3)
+
+                question(action='start', pane=target_pane)
+                output.clear()
+                wait_for(predicate=lambda: shown(text=b'? 1 |'), reason='status did not count the waiting session')
+                command(args=['set-option', '-gu', 'status-interval'])
                 output.clear()
                 os.write(master, b'\x02w')
                 wait_for(predicate=lambda: b'to-close' in output and b'Ctrl+X: actions' in output,
                          reason='managed close target did not appear')
-                wait_for(predicate=lambda: b'2/2' in output, reason='open inventory did not finish loading')
+                wait_for(predicate=lambda: b'2/2' in output and shown(text=b'? open  to-close'),
+                         reason='picker did not show the waiting session')
+                question(action='end', pane=target_pane)
+                output.clear()
+                os.write(master, b'\x12')
+                wait_for(predicate=lambda: shown(text=b'open  bindings') and b'2/2' in output,
+                         reason='picker did not restore the unmarked inventory after the question cleared')
                 os.write(master, b'to-close')
                 wait_for(predicate=lambda: b'1/2' in output, reason='close target was not filtered')
                 pin_lock = root / 'state/dev/picker-pins.lock'
@@ -222,7 +240,9 @@ class DevBindingTests(unittest.TestCase):
                 output.clear()
                 os.write(master, b'\x02w')
                 wait_for(predicate=lambda: b'1/1' in output, reason='picker did not reopen for removal')
-                os.write(master, b'remove-topic\x01')
+                os.write(master, b'remove-topic')
+                wait_for(predicate=lambda: b'0/1' in output, reason='removal query did not reach the picker')
+                os.write(master, b'\x01')
                 wait_for(predicate=lambda: b'1/2' in output and b'ALL sessions/worktrees' in output,
                          reason='ALL did not show the linked worktree')
                 output.clear()

@@ -27,7 +27,7 @@ def shorten(*, text):
     return text[:end] + '…'
 
 
-def render(*, raw, prefix, pins):
+def render(*, raw, prefix, pins, waiting):
     if raw and not raw.endswith('\n'):
         raise ValueError('dev inventory: snapshot must end with a newline')
     rows = [line.split('\t') for line in raw[:-1].split('\n')] if raw else []
@@ -38,13 +38,16 @@ def render(*, raw, prefix, pins):
     entries = []
     for number, (kind, session, branch, _, path) in enumerate(rows, 1):
         pinned = path in pins
+        pending = kind == 'open' and session in waiting
         label = f'★ {kind}' if pinned else kind
-        entries.append((number, pinned, [label, shorten(text=session), shorten(text=branch), path]))
-    # Stable partition: pins rank first for an empty query; fzf still computes
-    # normal fuzzy ranking for a typed query. IDs address the original raw rows.
-    entries.sort(key=lambda entry: not entry[1])
+        if pending:
+            label = f'? {label}'
+        entries.append((number, pinned, pending, [label, shorten(text=session), shorten(text=branch), path]))
+    # Stable order: questions, then pins, then inventory order. Fzf still
+    # ranks typed queries normally. IDs address the original raw rows.
+    entries.sort(key=lambda entry: (not entry[2], not entry[1]))
     labels = ['KIND', 'SESSION', 'BRANCH', 'PATH']
-    display_rows = [labels, *(row for _, _, row in entries)]
+    display_rows = [labels, *(row for _, _, _, row in entries)]
     widths = [max(width(text=row[i]) for row in display_rows) for i in range(3)]
 
     def display(*, row):
@@ -53,14 +56,15 @@ def render(*, raw, prefix, pins):
 
     return 'ID\t' + display(row=labels) + '\n' + ''.join(
         f'{prefix}{i}{"p" if pinned else ""}\t{display(row=row)}\n'
-        for i, pinned, row in entries)
+        for i, pinned, _, row in entries)
 
 
 if __name__ == '__main__':
     from dev_picker_pins import load_pins
+    from dev_questions import waiting_sessions
 
     try:
         print(render(raw=pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'),
-                     prefix=sys.argv[2], pins=load_pins()), end='')
+                     prefix=sys.argv[2], pins=load_pins(), waiting=waiting_sessions()), end='')
     except (OSError, ValueError) as error:
         sys.exit(f'dev switch: {error}')

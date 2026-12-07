@@ -307,6 +307,12 @@ the same query. If the command fails, the result popup shows its output before
 returning to the list. Closing the session from which you opened the picker
 can switch or detach the tmux client instead of reopening the picker.
 
+Open dev sessions waiting on a Pi `ask_user_question` dialog show *?* in the
+picker and sort ahead of pins when the search is empty. The tmux status bar
+shows *? N* when N dev sessions have pending dialogs. The mark clears when the
+dialog closes or its Pi process exits; use *Ctrl+R* to update an already-open
+picker. Permission ASKs and questions written in ordinary replies do not count.
+
 Press *Ctrl+P* to pin or unpin the highlighted checkout. The picker stays open
 and shows *Updating pin…* while the change is saved. Pins are marked *★* and
 persist across picker launches, session closes, and tmux restarts. With an

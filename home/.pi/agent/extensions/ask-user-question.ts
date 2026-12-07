@@ -1,4 +1,5 @@
 // Adapted from https://github.com/amosblomqvist/pi-config/tree/main/extensions/ask-user-question.ts
+import { spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
@@ -566,6 +567,24 @@ function withUILock<T>(fn: () => Promise<T>): Promise<T> {
 	return sharedUiLock.withLock(fn);
 }
 
+async function withQuestionMarker<T>({ ask }: { ask: () => Promise<T> }): Promise<T> {
+	if (!process.env.TMUX || !process.env.TMUX_PANE) return ask();
+
+	// The workflow is optional. A missing dev installation or closed tmux
+	// pane must not prevent Pi from asking the question.
+	const mark = ({ action }: { action: "start" | "end" }) =>
+		spawnSync("dev", ["_question", action, String(process.pid)], {
+			stdio: "ignore",
+			timeout: 500,
+		});
+	const marked = mark({ action: "start" }).status === 0;
+	try {
+		return await ask();
+	} finally {
+		if (marked) mark({ action: "end" });
+	}
+}
+
 export default function askUserQuestion(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "ask_user_question",
@@ -599,30 +618,35 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 			}
 
 			return withUILock(async () => {
-				if (mode === "text") {
-					const editorTitle = context ? `${params.question}\n\n${context}` : params.question;
-					const answer = await ctx.ui.editor(editorTitle);
-					if (answer === undefined) {
-						return cancelledResult(params.question, mode, context);
-					}
-					return buildResult(params.question, context, mode, [
-						{ type: "text", label: answer.trim(), value: answer.trim() },
-					]);
-				}
+				if (signal?.aborted) return cancelledResult(params.question, mode, context);
+				return withQuestionMarker({
+					ask: async () => {
+						if (mode === "text") {
+							const editorTitle = context ? `${params.question}\n\n${context}` : params.question;
+							const answer = await ctx.ui.editor(editorTitle);
+							if (answer === undefined) {
+								return cancelledResult(params.question, mode, context);
+							}
+							return buildResult(params.question, context, mode, [
+								{ type: "text", label: answer.trim(), value: answer.trim() },
+							]);
+						}
 
-				if (mode === "single-select") {
-					const answer = await askSingleChoice(ctx, params.question, context, options);
-					if (!answer) {
-						return cancelledResult(params.question, mode, context);
-					}
-					return buildResult(params.question, context, mode, [answer]);
-				}
+						if (mode === "single-select") {
+							const answer = await askSingleChoice(ctx, params.question, context, options);
+							if (!answer) {
+								return cancelledResult(params.question, mode, context);
+							}
+							return buildResult(params.question, context, mode, [answer]);
+						}
 
-				const answers = await askMultiChoice(ctx, params.question, context, options);
-				if (!answers) {
-					return cancelledResult(params.question, mode, context);
-				}
-				return buildResult(params.question, context, mode, answers);
+						const answers = await askMultiChoice(ctx, params.question, context, options);
+						if (!answers) {
+							return cancelledResult(params.question, mode, context);
+						}
+						return buildResult(params.question, context, mode, answers);
+					},
+				});
 			});
 		},
 

@@ -209,10 +209,16 @@ tmux_worktree_picker_header() {
 }
 
 tmux_worktree_picker_print_view() {
-    case "$1" in
-        *-pins) awk -F '\t' 'NR == 1 {print; next} $1 ~ /p$/ {print "p" $0}' "$2" ;;
-        *) cat "$2" ;;
-    esac
+    # Color waiting rows; keep the validated snapshots plain.
+    # fzf --ansi strips the styling from selected output.
+    awk -F '\t' -v view="$1" '
+        NR == 1 {print; next}
+        view ~ /-pins$/ && $1 !~ /p$/ {next}
+        {
+            if (sub(/\t\? /, "\t\033[33m? ")) $0 = $0 "\033[0m"
+            print (view ~ /-pins$/ ? "p" : "") $0
+        }
+    ' "$2"
 }
 
 # The ID addresses the original raw row, independent of display order or pins.
@@ -225,8 +231,8 @@ tmux_worktree_pick_inventory() {
     local LC_ALL=C
     local snapshot="$1" scope="$2" query="$3" selection="" row="" found=false code=0 index="" pins=""
     local snapshot_raw="" snapshot_display="" action=connect
-    local header="" prompt="" input="$1/open"
-    local picker_args=(--no-multi --delimiter=$'\t' --with-nth=2..
+    local header="" prompt="" input="$1/input"
+    local picker_args=(--no-multi --ansi --delimiter=$'\t' --with-nth=2..
         --header-lines=1 --query="$query" --print-query --expect=ctrl-x)
     prompt="$(tmux_worktree_picker_prompt "$scope")" || return 1
     if [ "${scope%-pins}" = all ]; then
@@ -247,8 +253,7 @@ tmux_worktree_pick_inventory() {
         --bind='ctrl-p:transform:if [ "${FZF_MATCH_COUNT:-0}" -gt 0 ]; then printf "%s" "change-header(Updating pin…)+unbind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+reload-sync(exec bash \"\$DEV_PICKER_HELPER\" pin {1})"; else printf bell; fi'
         --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
         --bind='load:rebind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+transform:exec bash "$DEV_PICKER_HELPER" loaded')
-    if [ "$scope" = open-pins ]; then
-        input="$snapshot/open-pins"
+    if [ "${scope%-pins}" = open ]; then
         tmux_worktree_picker_print_view "$scope" "$snapshot/open" >"$input" || return 1
     fi
     # A cancelled reload may leave an old ALL snapshot; never accept it in a
