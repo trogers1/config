@@ -125,7 +125,7 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 | `haiku`
 
 | `tier: review` (reviewer)
-| `claude-bridge/opus`
+| `openai/gpt-6.2-sol`
 | `opus`
 
 | `tools` (Pi names)

@@ -75,11 +75,11 @@ function readOwnership() {
   return paths.map((path) => join(REPO_DIR, path));
 }
 
-// Shared prompts select a model tier; reviewers use the Claude bridge in Pi.
+// Shared prompts select a model tier, mapped separately for Pi and Claude.
 const MODEL_TIERS = {
   default: { pi: "glm-5.3", claude: "opus" },
   fast: { pi: "glm-5.3", claude: "haiku" },
-  review: { pi: "claude-bridge/opus", claude: "opus" },
+  review: { pi: "openai/gpt-6.2-sol", claude: "opus" },
 };
 // Shared agent `tools` use Pi's tool names.
 const CLAUDE_TOOLS = {
