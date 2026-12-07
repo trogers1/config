@@ -208,7 +208,7 @@ tmux_worktree_collect_sessions_for_worktree_path() {
     while IFS= read -r session_name; do
         [ -n "$session_name" ] || continue
 
-        session_path="$(tmux_worktree_get_session_worktree_path "$session_name" || true)"
+        session_path="$(tmux_worktree_get_session_worktree_path "=$session_name" || true)"
         if [ "$session_path" = "$target_path" ] || { [ -n "$preferred_session_name" ] && [ "$session_name" = "$preferred_session_name" ]; }; then
             printf '%s\n' "$session_name"
         fi
@@ -294,13 +294,13 @@ tmux_worktree_kill_sessions_for_worktree_path() {
 
     for session_name in "${matches[@]}"; do
         if [ "$session_name" != "$current_session_name" ]; then
-            tmux kill-session -t "$session_name" 2>/dev/null || true
+            tmux kill-session -t "=$session_name" || return 1
         fi
     done
 
     for session_name in "${matches[@]}"; do
         if [ "$session_name" = "$current_session_name" ]; then
-            tmux kill-session -t "$session_name" 2>/dev/null || true
+            tmux kill-session -t "=$session_name" || return 1
         fi
     done
 }

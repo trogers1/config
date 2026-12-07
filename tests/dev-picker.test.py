@@ -90,6 +90,7 @@ Path(os.environ['FZF_LOG']).write_text(json.dumps({'args': sys.argv[1:], 'rows':
 mode = os.environ.get('PICK_MODE', 'select')
 if mode == 'cancel' or (len(rows) == 1 and 'PICK_PATH' not in os.environ): sys.exit(130)
 if mode == 'error': sys.exit(2)
+print('\n')  # Empty query and Enter, per --print-query --expect=ctrl-x.
 if mode == 'invalid': print('$(touch ' + os.environ['MUTATION_TRAP'] + ')'); sys.exit(0)
 if mode == 'multiple': print('\n'.join(rows)); sys.exit(0)
 chosen = [row for row in rows[1:] if row.split('\t', 1)[1].endswith('  ' + os.environ['PICK_PATH'])]

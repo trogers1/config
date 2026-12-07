@@ -8,6 +8,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -83,6 +84,12 @@ class DevBindingTests(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline, f"{reason}; isolated PTY tail: {bytes(output[-2500:])!r}")
                     time.sleep(0.02)
 
+            def shown(*, text):
+                # tmux may encode a run of unchanged spaces as cursor motion.
+                rendered = re.sub(rb'\x1b\[([0-9]*)C', lambda match: b' ' * int(match[1] or b'1'), output)
+                rendered = re.sub(rb'\x1b(?:\[[0-9;]*m|\(B)', b'', rendered)
+                return text in rendered
+
             def key_table():
                 return command(args=["display-message", "-c", os.ttyname(slave), "-p", "#{client_key_table}"])
 
@@ -144,6 +151,91 @@ class DevBindingTests(unittest.TestCase):
                 self.assertFalse((root / "state/dev/sessions.json").exists())
                 self.assertEqual((root / "bindings.log").read_text().splitlines(),
                                  [str(checkout), pane] * 4)
+                # Hold the real lifecycle lock so progress stays on screen until
+                # the actual close completes. Keep a second tmux client as a decoy.
+                target = root / 'other-project'
+                target.mkdir()
+                command(args=['new-session', '-d', '-s', 'to-close', '-c', str(target)])
+                command(args=['set-environment', '-t', 'to-close', 'DTREE_WORKTREE_PATH', str(target)])
+                output.clear()
+                os.write(master, b'\x02w')
+                wait_for(predicate=lambda: b'to-close' in output and b'Ctrl+X: actions' in output,
+                         reason='managed close target did not appear')
+                wait_for(predicate=lambda: b'2/2' in output, reason='open inventory did not finish loading')
+                os.write(master, b'to-close')
+                wait_for(predicate=lambda: b'1/2' in output, reason='close target was not filtered')
+                output.clear()
+                os.write(master, b'\x18')
+                wait_for(predicate=lambda: b'Actions>' in output and shown(text=b'Close session(s)'),
+                         reason='close action menu did not open')
+                lock = root / 'state/dev/lifecycle.lock'
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                with lock.open('a') as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    output.clear()
+                    os.write(master, b'\x1b[B\r')
+                    wait_for(predicate=lambda: b'Closing sessions' in output and b'\xe2\xa0' in output,
+                             reason='close did not go straight to progress while blocked on the lock')
+                    self.assertNotIn(b'Confirm>', output)
+                    command(args=['has-session', '-t', '=to-close'])
+                    self.assertNotIn(b'Ctrl+X: actions', output)
+                output.clear()
+                wait_for(predicate=lambda: b'Ctrl+X: actions' in output and b'0/1' in output,
+                         reason='picker did not refresh and retain its query after closing')
+                self.assertEqual(command(args=['list-sessions', '-F', '#S']).splitlines(), ['bindings', 'decoy'])
+                self.assertTrue(target.is_dir())
+                os.write(master, b'\x1b')
+                time.sleep(0.4)
+                os.write(master, b'\x02')
+                wait_for(predicate=lambda: key_table() == 'prefix', reason='refreshed picker did not close')
+                os.write(master, b'\x1b')
+                wait_for(predicate=lambda: key_table() == 'root', reason='prefix table did not reset')
+                # Remove an available worktree from ALL using real Git and fzf.
+                git = shutil.which('git')
+                worktree = root / 'remove-topic'
+                for args in (['init', '-b', 'main'], ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                              'commit', '--allow-empty', '-m', 'initial'],
+                             ['worktree', 'add', '-b', 'remove-topic', str(worktree)]):
+                    subprocess.run([git, '-C', str(checkout), *args], env=env, capture_output=True,
+                                   check=True, timeout=5)
+                output.clear()
+                os.write(master, b'\x02w')
+                wait_for(predicate=lambda: b'1/1' in output, reason='picker did not reopen for removal')
+                os.write(master, b'remove-topic\x01')
+                wait_for(predicate=lambda: b'1/2' in output and b'ALL sessions/worktrees' in output,
+                         reason='ALL did not show the linked worktree')
+                def confirm_removal():
+                    output.clear()
+                    os.write(master, b'\x18')
+                    wait_for(predicate=lambda: b'Actions>' in output and shown(text=b'Remove worktree'),
+                             reason='remove action menu did not open')
+                    output.clear()
+                    os.write(master, b'\x1b[B\r')
+                    wait_for(predicate=lambda: b'Confirm>' in output and shown(text=b'Current branch: remove-topic') and b'2/2' in output,
+                             reason='remove confirmation did not show the branch')
+                    output.clear()
+                    os.write(master, b'\x1b[B\r')
+
+                dirty = worktree / 'unsaved.txt'
+                dirty.write_text('keep me')
+                confirm_removal()
+                wait_for(predicate=lambda: b'Result>' in output and shown(text=b'Worktree is dirty'),
+                         reason='dirty refusal was not visible in the result popup')
+                self.assertEqual(dirty.read_text(), 'keep me')
+                dirty.unlink()
+                output.clear()
+                os.write(master, b'\r')
+                wait_for(predicate=lambda: b'ALL sessions/worktrees' in output and b'1/2' in output,
+                         reason='ALL did not refresh after removal was refused')
+                confirm_removal()
+                wait_for(predicate=lambda: b'ALL sessions/worktrees' in output and b'0/1' in output,
+                         reason='ALL did not refresh and retain its query after removal')
+                self.assertFalse(worktree.exists())
+                branch = subprocess.check_output([git, '-C', str(checkout), 'branch', '--list', 'remove-topic'],
+                                                 env=env, timeout=3)
+                self.assertEqual(branch, b'')
+                os.write(master, b'\x1b')
+                time.sleep(0.4)
                 # Failure must be visible on the initiating client, not swallowed
                 # by the background job. Normal cases above always used real dev/fzf.
                 dev.write_text('#!/bin/sh\necho "test picker startup failure" >&2\nexit 47\n')

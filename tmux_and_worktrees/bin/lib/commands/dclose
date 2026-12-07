@@ -9,7 +9,7 @@ log() {
 }
 
 usage() {
-    echo "Usage: dev close [branch|path]"
+    echo "Usage: dev close [branch|path] | dev close --path <exact-checkout-path>"
 }
 
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
@@ -17,8 +17,13 @@ if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
     exit 0
 fi
 
-if [ "$#" -gt 1 ]; then
-    usage
+if [ "${1:-}" = --path ]; then
+    if [ "$#" -ne 2 ] || [[ "$2" != /* ]]; then
+        usage >&2
+        exit 1
+    fi
+elif [ "$#" -gt 1 ]; then
+    usage >&2
     exit 1
 fi
 
@@ -29,7 +34,11 @@ target_path=""
 preferred_session_name=""
 current_session="$(tmux_worktree_current_session_name)"
 
-if [ -n "$target" ]; then
+if [ "$target" = --path ]; then
+    # Picker paths come from managed session metadata, even for non-Git or
+    # missing checkouts. Match tags only; never infer a session from its name.
+    target_path="$2"
+elif [ -n "$target" ]; then
     tmux_worktree_require_git
 
     repo_root="$(tmux_worktree_main_repo_root_for_target "$target")"
@@ -54,7 +63,7 @@ else
 fi
 
 if ! tmux_worktree_kill_sessions_for_worktree_path "$target_path" "$preferred_session_name" "$current_session"; then
-    echo "Could not close session(s) for $target_path; see the registry error above." >&2
+    echo "Could not close session(s) for $target_path; see the error above." >&2
     exit 1
 fi
 

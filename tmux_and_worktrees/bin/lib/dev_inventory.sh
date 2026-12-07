@@ -169,8 +169,8 @@ tmux_worktree_print_inventory() {
     done <"$1"
 }
 
-# A snapshot is shared by display and selection validation. Temporary state is
-# removed before connecting; no picker text is ever interpreted as shell code.
+# Inventory snapshots are shared by display and selection validation. No picker
+# text is ever interpreted as shell code.
 tmux_worktree_list_inventory() (
     local snapshot=""
     snapshot="$(mktemp)" || return 1
@@ -179,37 +179,46 @@ tmux_worktree_list_inventory() (
     tmux_worktree_print_inventory "$snapshot"
 )
 
-tmux_worktree_switch_inventory() (
+tmux_worktree_picker_fzf() {
+    local popup=()
+    if [ -n "${TMUX:-}" ]; then popup=(--tmux=center,80%,70%); fi
+    FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE=/dev/null fzf ${popup[@]+"${popup[@]}"} "$@"
+}
+
+tmux_worktree_pick_inventory() {
     local LC_ALL=C
-    local snapshot="" selection="" row="" found=false code=0 index="" toggle=""
-    local snapshot_raw="" snapshot_display=""
-    local kind="" session="" branch="" status="" checkout_path=""
+    local snapshot="$1" scope="$2" query="$3" selection="" row="" found=false code=0 index="" toggle=""
+    local snapshot_raw="" snapshot_display="" action=connect
     local picker_args=(--no-multi --delimiter=$'\t' --with-nth=2..
-        --header-lines=1 --prompt='OPEN> '
-        --header='OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Ctrl+R: refresh | Esc: cancel')
-    if ! command -v fzf >/dev/null 2>&1; then
-        echo 'dev switch requires fzf; install fzf and retry.' >&2
-        return 1
+        --header-lines=1 --query="$query" --print-query --expect=ctrl-x)
+    local open_header='OPEN sessions | Ctrl+A: show ALL | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
+    local all_header='ALL sessions/worktrees | Ctrl+A: show OPEN | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
+    local loading_header='Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel'
+    if [ "$scope" = all ]; then
+        picker_args+=(--prompt='ALL> ' --header="$loading_header" --bind='start:reload(exec bash "$DEV_PICKER_HELPER")')
+    else
+        picker_args+=(--prompt='OPEN> ' --header="$open_header")
     fi
-    snapshot="$(mktemp -d)" || return 1
-    trap 'rm -rf "$snapshot"' EXIT
     tmux_worktree_inventory open >"$snapshot/open.raw" || return 1
     python3 "$SCRIPT_DIR/lib/dev_picker_format.py" "$snapshot/open.raw" o >"$snapshot/open" || return 1
     # Fixed commands only: no query or inventory text is interpreted by a shell.
     # reload (not execute) lets fzf render Loading immediately, show its native
     # spinner, and cancel the entire discovery process group on toggle or exit.
-    toggle='if [ "$FZF_PROMPT" = "OPEN> " ]; then printf '\''%s'\'' '\''change-prompt(ALL> )+change-header(Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel)+reload(exec bash "$DEV_PICKER_HELPER")'\''; else printf '\''%s'\'' '\''change-prompt(OPEN> )+change-header(OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Esc: cancel)+reload(rm -f "$DEV_PICKER_DIR/error"; cat "$DEV_PICKER_OPEN")'\''; fi'
-    local loaded='if [ -f "$DEV_PICKER_DIR/error" ]; then printf "%s" "change-header(Refresh/discovery failed — Esc: cancel and run dev --list for details | Ctrl+R: retry)"; elif [ "$FZF_PROMPT" = "ALL> " ]; then printf "%s" "change-header(ALL sessions/worktrees | Ctrl+A: show OPEN sessions | Ctrl+R: refresh | Esc: cancel)"; else printf "%s" "change-header(OPEN sessions | Ctrl+A: show ALL sessions/worktrees | Ctrl+R: refresh | Esc: cancel)"; fi'
+    toggle='if [ "$FZF_PROMPT" = "OPEN> " ]; then printf "change-prompt(ALL> )+change-header(%s)+reload(exec bash \"$DEV_PICKER_HELPER\")" "$DEV_PICKER_LOADING_HEADER"; else printf "change-prompt(OPEN> )+change-header(%s)+reload(rm -f \"$DEV_PICKER_DIR/error\"; cat \"$DEV_PICKER_OPEN\")" "$DEV_PICKER_OPEN_HEADER"; fi'
+    local loaded='if [ -f "$DEV_PICKER_DIR/error" ]; then printf "%s" "change-header(Refresh/discovery failed — Esc: cancel and run dev --list for details | Ctrl+R: retry)"; elif [ "$FZF_PROMPT" = "ALL> " ]; then printf "change-header(%s)" "$DEV_PICKER_ALL_HEADER"; else printf "change-header(%s)" "$DEV_PICKER_OPEN_HEADER"; fi'
     picker_args+=(--bind="ctrl-a:transform:$toggle"
         --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
         --bind="load:transform:$loaded")
-    if [ -n "${TMUX:-}" ]; then picker_args+=(--tmux=center,80%,70%); fi
-    # Do not inherit user defaults that can execute actions, enable multi-select,
-    # or change output format. fzf gets only this read-only inventory.
-    selection="$(FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE=/dev/null \
-        DEV_PICKER_DIR="$snapshot" DEV_PICKER_ALL="$snapshot/all" DEV_PICKER_OPEN="$snapshot/open" \
+    local input="$snapshot/open"
+    if [ "$scope" = all ]; then input=/dev/null; fi
+    # A cancelled reload may leave an old ALL snapshot; never accept it in a
+    # new picker before the new discovery has published its rows.
+    rm -f "$snapshot/error" "$snapshot/all" "$snapshot/all.raw"
+    selection="$(DEV_PICKER_DIR="$snapshot" DEV_PICKER_ALL="$snapshot/all" DEV_PICKER_OPEN="$snapshot/open" \
         DEV_PICKER_HELPER="$SCRIPT_DIR/lib/dev_picker_reload.sh" \
-        fzf "${picker_args[@]}" <"$snapshot/open")" || code=$?
+        DEV_PICKER_OPEN_HEADER="$open_header" DEV_PICKER_ALL_HEADER="$all_header" \
+        DEV_PICKER_LOADING_HEADER="$loading_header" \
+        tmux_worktree_picker_fzf "${picker_args[@]}" <"$input")" || code=$?
     if [ -f "$snapshot/error" ]; then
         echo 'dev switch: unable to refresh/load sessions/worktrees; fix discovery and retry (dev --list for details).' >&2
         cat "$snapshot/error" >&2
@@ -220,11 +229,20 @@ tmux_worktree_switch_inventory() (
         1|130) return 0 ;;
         *) echo "dev switch: fzf failed (exit $code)" >&2; return "$code" ;;
     esac
-    [ -n "$selection" ] || return 0
+    [[ "$selection" = *$'\n'* ]] || return 0
+    query="${selection%%$'\n'*}"
+    selection="${selection#*$'\n'}"
+    case "${selection%%$'\n'*}" in
+        ctrl-x) action=actions ;;
+        '') ;;
+        *) echo 'dev switch: invalid picker action' >&2; return 1 ;;
+    esac
+    [[ "$selection" = *$'\n'* ]] || return 0
+    selection="${selection#*$'\n'}"
     index="${selection%%$'\t'*}"
     case "$index" in
-        o*) snapshot_raw="$snapshot/open.raw"; snapshot_display="$snapshot/open" ;;
-        a*) snapshot_raw="$snapshot/all.raw"; snapshot_display="$snapshot/all" ;;
+        o*) scope=open; snapshot_raw="$snapshot/open.raw"; snapshot_display="$snapshot/open" ;;
+        a*) scope=all; snapshot_raw="$snapshot/all.raw"; snapshot_display="$snapshot/all" ;;
         *) snapshot_raw=""; snapshot_display="" ;;
     esac
     if [ -f "$snapshot_display" ]; then
@@ -238,7 +256,108 @@ tmux_worktree_switch_inventory() (
     fi
     index="${index#?}"
     row="$(awk -v selected="$index" 'NR == selected' "$snapshot_raw")" || return 1
-    IFS=$'\t' read -r kind session branch status checkout_path <<<"$row"
+    printf '%s\n' "$action" "$scope" "$query" "$row"
+}
+
+# A menu cancellation returns no choice, but a failed fzf invocation is an error.
+tmux_worktree_picker_menu() {
+    local prompt="$1" code=0
+    shift
+    tmux_worktree_picker_fzf --no-multi --disabled --layout=reverse --prompt="$prompt> " "$@" || code=$?
+    case "$code" in
+        0|1|130) ;;
+        *) echo "dev switch: fzf menu failed (exit $code)" >&2; return "$code" ;;
+    esac
+}
+
+tmux_worktree_picker_progress() {
+    local log="$1" message="$2"
+    shift 2
+    # The lifecycle action is the pipe producer, not an fzf reload command.
+    # fzf shows its input spinner until EOF; dismissing its UI cannot cancel
+    # the mutation and Bash waits for both sides of the pipeline.
+    { status=0; "$@" </dev/null >"$log" 2>&1 || status=$?; exit "$status"; } |
+        tmux_worktree_picker_fzf --disabled --prompt='Working> ' --header="$message" \
+            --bind='load:abort,enter:ignore,esc:ignore,ctrl-c:ignore' >/dev/null || return "${PIPESTATUS[0]}"
+}
+
+tmux_worktree_picker_actions() {
+    local snapshot="$1" kind="$2" checkout_path="$3" choice="" repo_root="" checkout_root=""
+    local question="" progress="" branch="" confirm="" log="$1/action.log"
+    local close='Close session(s)' remove='Remove worktree…' cancel='Cancel'
+    local choices=("$cancel") command=()
+    if [ "$kind" = open ]; then choices+=("$close"); fi
+    # Only show removal for a linked checkout. dev kill revalidates the target
+    # and enforces its dirty/protected-branch checks at execution time.
+    if checkout_root="$(git -C "$checkout_path" rev-parse --show-toplevel 2>/dev/null)" &&
+        repo_root="$(tmux_worktree_main_repo_root "$checkout_path")" &&
+        [ "$(tmux_worktree_physical_path "$checkout_path")" = "$(tmux_worktree_physical_path "$checkout_root")" ] &&
+        [ "$(tmux_worktree_physical_path "$checkout_path")" != "$(tmux_worktree_physical_path "$repo_root")" ]; then
+        choices+=("$remove")
+    fi
+    local header="$checkout_path"
+    if [ "${#choices[@]}" -eq 1 ]; then header+=$'\nNo close or remove action is available for this entry.'; fi
+    choice="$(printf '%s\n' "${choices[@]}" | tmux_worktree_picker_menu Actions --header="$header")" || return $?
+    case "$choice" in
+        ''|"$cancel") return 0 ;;
+        "$close")
+            [ "$kind" = open ] || { echo 'dev switch: only open sessions can be closed' >&2; return 1; }
+            progress='Closing sessions…'
+            command=(close --path "$checkout_path")
+            ;;
+        "$remove")
+            tmux_worktree_session_is_excluded "$remove" "${choices[@]}" || { echo 'dev switch: not a linked worktree' >&2; return 1; }
+            question='Remove this checkout and close its sessions?'
+            if branch="$(git -C "$checkout_path" symbolic-ref --quiet --short HEAD)"; then
+                question+=$'\nCurrent branch: '"$branch"$'\nThe local branch will also be deleted if Git allows.'
+            fi
+            confirm="$(printf '%s\n' "$cancel" "$remove" | tmux_worktree_picker_menu Confirm --header="$checkout_path"$'\n'"$question")" || return $?
+            case "$confirm" in
+                ''|"$cancel") return 0 ;;
+                "$remove") ;;
+                *) echo 'dev switch: invalid confirmation selection' >&2; return 1 ;;
+            esac
+            progress='Removing worktree…'
+            command=(kill --yes -- "$checkout_path")
+            ;;
+        *) echo 'dev switch: invalid action menu selection' >&2; return 1 ;;
+    esac
+    if ! tmux_worktree_picker_progress "$log" "$progress $checkout_path" "$SCRIPT_DIR/dev" "${command[@]}"; then
+        cat "$log" >&2
+        printf 'Back to picker\n' | DEV_PICKER_LOG="$log" tmux_worktree_picker_menu Result \
+            --header='Action failed or was only partially completed. Enter/Esc: refresh picker.' \
+            --preview='cat "$DEV_PICKER_LOG"' --preview-window=up:60%:wrap >/dev/null || return $?
+    fi
+    # If the picker was launched outside tmux from the worktree it removed,
+    # continue discovery from the primary checkout rather than a deleted cwd.
+    if [ ! -d "$PWD" ] && [ -n "$repo_root" ]; then cd "$repo_root" || return 1; fi
+}
+
+tmux_worktree_switch_inventory() (
+    local LC_ALL=C
+    local snapshot="" result="" action="" scope=open query=""
+    local kind="" session="" branch="" status="" checkout_path="" origin=""
+    if ! command -v fzf >/dev/null 2>&1; then
+        echo 'dev switch requires fzf; install fzf and retry.' >&2
+        return 1
+    fi
+    snapshot="$(mktemp -d)" || return 1
+    trap 'rm -rf "$snapshot"' EXIT
+    while :; do
+        result="$(tmux_worktree_pick_inventory "$snapshot" "$scope" "$query")" || return $?
+        [ -n "$result" ] || return 0
+        {
+            IFS= read -r action
+            IFS= read -r scope
+            IFS= read -r query
+            IFS=$'\t' read -r kind session branch status checkout_path
+        } <<<"$result"
+        if [ "$action" = connect ]; then break; fi
+        origin="$(tmux_worktree_current_session_name)"
+        tmux_worktree_picker_actions "$snapshot" "$kind" "$checkout_path" || return $?
+        # Closing the launching session may switch or detach the tmux client.
+        if [ -n "$origin" ] && ! tmux has-session -t "=$origin" 2>/dev/null; then return 0; fi
+    done
     rm -rf "$snapshot"
     trap - EXIT
     case "$kind" in

@@ -296,6 +296,17 @@ and fzf's native spinner while it runs. Returning to OPEN or cancelling stops
 in-flight discovery. Failures replace Loading with an actionable error; details
 are printed on exit. Each switch to ALL discovers fresh data, without a cache.
 
+Press *Ctrl+X* on a highlighted row to open its actions menu. *Close session(s)*
+ends all managed tmux sessions for that checkout and clears their saved restore
+state without touching the worktree or branch. *Remove worktree…* is available
+for linked worktrees; it uses the normal `dev kill` checks (no force option).
+Closing runs immediately after you select it. Only removal asks for confirmation,
+with Cancel selected by default. The picker shows a spinner while either command
+runs, then refreshes in the same scope with
+the same query. If the command fails, the result popup shows its output before
+returning to the list. Closing the session from which you opened the picker
+can switch or detach the tmux client instead of reopening the picker.
+
 With an empty query, known sessions follow their original opening order in the
 saved registry, not alphabetical or most-recently-used order. ALL keeps open and
 saved sessions in that same order, followed by never-opened available worktrees;

@@ -16,18 +16,6 @@ usage() {
     echo "Usage: dev kill [branch|path] [--force] [--yes]"
 }
 
-kill_sessions_for_worktree() {
-    local wt_path="$1"
-    local repo_name="$2"
-    local branch="$3"
-    local preferred_session_name=""
-
-    if [ -n "$branch" ]; then
-        preferred_session_name="$(tmux_worktree_preferred_worktree_session_name "$repo_name" "$branch")"
-    fi
-    tmux_worktree_kill_sessions_for_worktree_path "$wt_path" "$preferred_session_name" "$(tmux_worktree_current_session_name)" false || true
-}
-
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
@@ -77,7 +65,6 @@ if [ -z "$target" ]; then
 fi
 
 repo_root="$(tmux_worktree_main_repo_root_for_target "$target")"
-repo_name="$(basename "$repo_root")"
 
 resolved="$(tmux_worktree_resolve_worktree "$repo_root" "$target")"
 wt_path="${resolved%%$'\t'*}"
@@ -146,11 +133,16 @@ if [ "$branch_deleted" = false ]; then
     echo "Removed worktree $wt_path but kept branch '$branch'; delete it with: git branch -D $branch" >&2
 fi
 
+sessions_closed=true
 if command -v tmux >/dev/null 2>&1; then
-    kill_sessions_for_worktree "$wt_path" "$repo_name" "$branch"
+    # Only path-tagged sessions belong to this checkout.
+    if ! tmux_worktree_kill_sessions_for_worktree_path "$wt_path" '' "$(tmux_worktree_current_session_name)" false; then
+        echo "Removed $wt_path, but could not close all of its sessions." >&2
+        sessions_closed=false
+    fi
 fi
 
-if [ "$branch_deleted" = false ] || [ "$registry_failed" = true ]; then
+if [ "$branch_deleted" = false ] || [ "$registry_failed" = true ] || [ "$sessions_closed" = false ]; then
     exit 1
 fi
 
