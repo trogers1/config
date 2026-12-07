@@ -1218,5 +1218,23 @@
       ],
       "color": "yellow"
     },
+    "yolo fire": {
+      "description": "Don't use this except in extreme scenarios",
+      "emoji": "😱",
+      "color": "red",
+      "readPaths": [
+        {
+          "pattern": "**",
+          "decision": "allow"
+        }
+      ],
+      "writePaths": [
+        {
+          "pattern": "**",
+          "decision": "deny"
+        }
+      ],
+      "sandbox": false
+    },
   },
 }
