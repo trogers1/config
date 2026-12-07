@@ -232,6 +232,42 @@ describe("/profile-add", () => {
     });
   });
 
+  it("returns an incomplete standalone profile to the Read editor without saving", async () => {
+    const configPath = temporaryConfig();
+    const before = fs.readFileSync(configPath, "utf8");
+    process.env.PI_GUARD_PROFILE_CONFIG = configPath;
+    const harness = createExtensionHarness({
+      interactiveUi: true,
+      confirm: true,
+    });
+    await harness.start();
+
+    const run = harness.runCommand("profile-add");
+    await editGeneralFromOverview({
+      harness,
+      name: "standalone-test",
+      description: "Standalone test profile",
+    });
+    await chooseOverview({
+      harness,
+      selection: overviewSectionSelection({ id: "composition" }),
+    });
+    const composition = await harness.ui.waitForCustomModal();
+    composition.press("CtrlD");
+    composition.press("Enter");
+
+    await chooseOverview({ harness, selection: submitOverviewSelection });
+    const readEditor = await harness.ui.waitForRuleForm();
+    const rendered = readEditor.render().join("\n");
+    expect(rendered).toContain(profileAuthoringInvalidMarker);
+    expect(rendered).toContain("/readPaths");
+    readEditor.press("Escape");
+    (await harness.ui.waitForProfileAuthoringOverview()).cancel();
+    await run;
+
+    expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+  });
+
   it("authors all four optional rule layers through the shared section editor", async () => {
     const configPath = temporaryConfig();
     process.env.PI_GUARD_PROFILE_CONFIG = configPath;

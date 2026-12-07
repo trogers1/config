@@ -627,6 +627,21 @@ export type ProfileConfigFile = Omit<
   profiles: Record<string, ProfileConfigProfile>;
 };
 
+export class PolicySchemaValidationError extends Error {
+  readonly instancePath: string;
+
+  constructor({
+    message,
+    instancePath,
+  }: {
+    readonly message: string;
+    readonly instancePath: string;
+  }) {
+    super(message);
+    this.instancePath = instancePath;
+  }
+}
+
 export function parseOrThrow<Schema extends TSchema>({
   unverifiedData,
   schema,
@@ -638,9 +653,10 @@ export function parseOrThrow<Schema extends TSchema>({
 }): Static<Schema> {
   const validationError = Value.Errors(schema, unverifiedData)[0];
   if (validationError)
-    throw new Error(
-      `${message} at ${validationError.instancePath || "/"}: ${validationError.message}`,
-    );
+    throw new PolicySchemaValidationError({
+      message: `${message} at ${validationError.instancePath || "/"}: ${validationError.message}`,
+      instancePath: validationError.instancePath,
+    });
   if (!Value.Check(schema, unverifiedData))
     throw new Error(`${message}: schema validation failed`);
   return unverifiedData;

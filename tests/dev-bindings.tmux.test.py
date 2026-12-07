@@ -164,8 +164,29 @@ class DevBindingTests(unittest.TestCase):
                 wait_for(predicate=lambda: b'2/2' in output, reason='open inventory did not finish loading')
                 os.write(master, b'to-close')
                 wait_for(predicate=lambda: b'1/2' in output, reason='close target was not filtered')
+                pin_lock = root / 'state/dev/picker-pins.lock'
+                pin_lock.parent.mkdir(parents=True, exist_ok=True)
+                with pin_lock.open('a') as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    output.clear()
+                    os.write(master, b'\x10')
+                    wait_for(predicate=lambda: shown(text=b'Updating pin'),
+                             reason='pin did not show progress in the open picker')
+                    self.assertNotIn('★'.encode(), output)
+                wait_for(predicate=lambda: '★'.encode() in output,
+                         reason='pin or retained query was not visible')
                 output.clear()
-                os.write(master, b'\x18')
+                os.write(master, b'\x14')  # Ctrl+T shows only pinned rows in the current scope.
+                wait_for(predicate=lambda: b'OPEN PINS>' in output and b'1/1' in output,
+                         reason='pinned-only OPEN view did not show the pin')
+                os.write(master, b'\x1b')
+                time.sleep(0.4)
+                output.clear()
+                os.write(master, b'\x02w')
+                wait_for(predicate=lambda: '★'.encode() in output and b'2/2' in output,
+                         reason='pin did not persist in a new picker with an empty query')
+                output.clear()
+                os.write(master, b'\x18')  # The pin must be selected ahead of the older session.
                 wait_for(predicate=lambda: b'Actions>' in output and shown(text=b'Close session(s)'),
                          reason='close action menu did not open')
                 lock = root / 'state/dev/lifecycle.lock'
@@ -180,8 +201,8 @@ class DevBindingTests(unittest.TestCase):
                     command(args=['has-session', '-t', '=to-close'])
                     self.assertNotIn(b'Ctrl+X: actions', output)
                 output.clear()
-                wait_for(predicate=lambda: b'Ctrl+X: actions' in output and b'0/1' in output,
-                         reason='picker did not refresh and retain its query after closing')
+                wait_for(predicate=lambda: b'Ctrl+X: actions' in output and b'1/1' in output,
+                         reason='picker did not refresh after closing the pinned default selection')
                 self.assertEqual(command(args=['list-sessions', '-F', '#S']).splitlines(), ['bindings', 'decoy'])
                 self.assertTrue(target.is_dir())
                 os.write(master, b'\x1b')
@@ -204,6 +225,23 @@ class DevBindingTests(unittest.TestCase):
                 os.write(master, b'remove-topic\x01')
                 wait_for(predicate=lambda: b'1/2' in output and b'ALL sessions/worktrees' in output,
                          reason='ALL did not show the linked worktree')
+                output.clear()
+                os.write(master, b'\x10')
+                wait_for(predicate=lambda: '★'.encode() in output and b'1/2' in output,
+                         reason='available checkout could not be pinned in ALL')
+                output.clear()
+                os.write(master, b'\x14')
+                wait_for(predicate=lambda: b'ALL PINS>' in output and b'1/1' in output,
+                         reason='ALL PINS did not show the available checkout')
+                output.clear()
+                os.write(master, b'\x10')
+                wait_for(predicate=lambda: b'ALL PINS>' in output and b'0/0' in output,
+                         reason='unpinning did not remove the checkout from ALL PINS')
+                output.clear()
+                os.write(master, b'\x10\x14')  # Pin on an empty list should not exit.
+                wait_for(predicate=lambda: b'1/2' in output and b'ALL sessions/worktrees' in output,
+                         reason='leaving ALL PINS did not restore the unpinned checkout match')
+
                 def confirm_removal():
                     output.clear()
                     os.write(master, b'\x18')

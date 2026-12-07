@@ -307,10 +307,20 @@ the same query. If the command fails, the result popup shows its output before
 returning to the list. Closing the session from which you opened the picker
 can switch or detach the tmux client instead of reopening the picker.
 
-With an empty query, known sessions follow their original opening order in the
-saved registry, not alphabetical or most-recently-used order. ALL keeps open and
-saved sessions in that same order, followed by never-opened available worktrees;
-OPEN shows only the live subset. Recovery/re-registering preserves positions,
+Press *Ctrl+P* to pin or unpin the highlighted checkout. The picker stays open
+and shows *Updating pin…* while the change is saved. Pins are marked *★* and
+persist across picker launches, session closes, and tmux restarts. With an
+empty query, pins appear first (nearest the prompt at the bottom); typing still
+uses normal fuzzy ranking. Press *Ctrl+T* to show only pins in the current
+scope. Search and Ctrl+A still work there: OPEN PINS shows live pinned sessions,
+and ALL PINS also includes saved or available pinned checkouts from the regular
+ALL inventory.
+
+Within the pinned and unpinned groups, known sessions follow their original
+opening order in the saved registry, not alphabetical or most-recently-used
+order. ALL keeps open and saved sessions in that same order, followed by
+never-opened available worktrees; OPEN shows only the live subset.
+Recovery/re-registering preserves positions,
 while an intentional close forgets the entry and reopening appends it. A confirmed
 fresh workspace starts with only its successful target, then later openings append.
 Live tagged sessions predating tracking remain visible after known records, in

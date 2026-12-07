@@ -19,6 +19,8 @@ Commands:
                               Ctrl+R refreshes recorded branches immediately.
                               Ctrl+X opens actions to close sessions or remove
                               a linked worktree. Only removal asks to confirm.
+                              Ctrl+P pins/unpins the selected checkout.
+                              Ctrl+T toggles pinned-only in the current scope.
                               OPEN reads live tmux metadata only. ALL discovers
                               on demand with a Loading indicator; no Git status
                               scans (use --list for clean/dirty details).

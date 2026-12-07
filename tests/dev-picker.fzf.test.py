@@ -128,7 +128,8 @@ class RealFzfTests(unittest.TestCase):
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 180, 0, 0))
             deadline = time.monotonic() + 8
             output = bytearray()
-            sent = False
+            phase = 'initial'
+            marker = 0
             try:
                 while time.monotonic() < deadline:
                     done, status = os.waitpid(pid, os.WNOHANG)
@@ -142,11 +143,22 @@ class RealFzfTests(unittest.TestCase):
                         except OSError as error:
                             if error.errno != errno.EIO:
                                 raise
-                    if not sent and b'2/2' in output and b'show ALL' in output:
-                        os.write(fd, query)
-                        # fzf processes the complete query before accepting it.
+                    if phase == 'initial' and b'2/2' in output and b'show ALL' in output:
+                        marker = len(output)
+                        os.write(fd, query + b' !zulu' if query else b'\x10')
+                        phase = 'narrow' if query else 'pinned'
+                    elif phase == 'pinned' and '★'.encode() in output[marker:] and b'2/2' in output[marker:]:
                         os.write(fd, b'\r')
-                        sent = True
+                        phase = 'accept'
+                    elif phase == 'narrow' and b'1/2' in output[marker:]:
+                        # Remove the exclusion and wait for both candidates to
+                        # be ranked before accepting (Enter can beat async search).
+                        marker = len(output)
+                        os.write(fd, b'\x17')  # Ctrl+W deletes !zulu.
+                        phase = 'rank'
+                    elif phase == 'rank' and b'2/2' in output[marker:]:
+                        os.write(fd, b'\r')
+                        phase = 'accept'
                 else:
                     self.fail(f'ordering/query picker timed out: {bytes(output)!r}')
                 self.assertEqual(f.log()[-1], ['attach-session', '-t', '=' + expected])

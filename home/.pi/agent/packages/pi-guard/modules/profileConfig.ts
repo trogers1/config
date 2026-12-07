@@ -15,6 +15,7 @@ import {
   applyPolicyTransforms,
   parsePolicyConfig,
   parseProfilePolicy,
+  PolicySchemaValidationError,
   extendProfile,
   finalizeResolvedProfile,
   runtimeRequirementProvenanceFor,
@@ -869,9 +870,20 @@ export function loadProfileConfigSource({
         override: { policy: override, ...emptyRuntime },
       });
 
-      const policy = parseProfilePolicy({
-        unverifiedPolicy: resolved.policy,
-      });
+      let policy: ReturnType<typeof parseProfilePolicy>;
+      try {
+        policy = parseProfilePolicy({ unverifiedPolicy: resolved.policy });
+      } catch (error) {
+        if (!(error instanceof PolicySchemaValidationError)) throw error;
+        const profilePointer = target
+          .replaceAll("~", "~0")
+          .replaceAll("/", "~1");
+        throwProfileConfigError(
+          configPath,
+          `Profile '${target}': ${error.message}`,
+          `/profiles/${profilePointer}${error.instancePath}`,
+        );
+      }
       const finalized = finalizeResolvedProfile({
         policy,
         runtime: {

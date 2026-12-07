@@ -98,16 +98,19 @@ def validate(*, data):
 
 
 def save(*, data):
-    data = validate(data=data)
-    fd, temporary = tempfile.mkstemp(prefix="sessions-", suffix=".tmp", dir=STATE)
+    write_state_json(path=REGISTRY, data=validate(data=data))
+
+
+def write_state_json(*, path, data):
+    fd, temporary = tempfile.mkstemp(prefix=f"{path.stem}-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             json.dump(data, output, indent=2)
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, REGISTRY)
-        directory = os.open(STATE, os.O_RDONLY)
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
         finally:

@@ -185,40 +185,81 @@ tmux_worktree_picker_fzf() {
     FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE=/dev/null fzf ${popup[@]+"${popup[@]}"} "$@"
 }
 
+tmux_worktree_picker_prompt() {
+    case "$1" in
+        open) printf 'OPEN> ' ;;
+        all) printf 'ALL> ' ;;
+        open-pins) printf 'OPEN PINS> ' ;;
+        all-pins) printf 'ALL PINS> ' ;;
+        *) echo "dev switch: invalid picker view: $1" >&2; return 1 ;;
+    esac
+}
+
+tmux_worktree_picker_header() {
+    case "${1%-pins}" in
+        open) printf 'OPEN sessions | Ctrl+A: show ALL' ;;
+        all) printf 'ALL sessions/worktrees | Ctrl+A: show OPEN' ;;
+        *) echo "dev switch: invalid picker view: $1" >&2; return 1 ;;
+    esac
+    printf ' | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel\nCtrl+P: pin/unpin | Ctrl+T: '
+    case "$1" in
+        *-pins) printf 'show unpinned too' ;;
+        *) printf 'pinned only' ;;
+    esac
+}
+
+tmux_worktree_picker_print_view() {
+    case "$1" in
+        *-pins) awk -F '\t' 'NR == 1 {print; next} $1 ~ /p$/ {print "p" $0}' "$2" ;;
+        *) cat "$2" ;;
+    esac
+}
+
+# The ID addresses the original raw row, independent of display order or pins.
+tmux_worktree_picker_raw_row() {
+    local raw="$1" index="${2#?}"
+    awk -v selected="${index%p}" 'NR == selected { print; found = 1 } END { if (!found) exit 1 }' "$raw"
+}
+
 tmux_worktree_pick_inventory() {
     local LC_ALL=C
-    local snapshot="$1" scope="$2" query="$3" selection="" row="" found=false code=0 index="" toggle=""
+    local snapshot="$1" scope="$2" query="$3" selection="" row="" found=false code=0 index="" pins=""
     local snapshot_raw="" snapshot_display="" action=connect
+    local header="" prompt="" input="$1/open"
     local picker_args=(--no-multi --delimiter=$'\t' --with-nth=2..
         --header-lines=1 --query="$query" --print-query --expect=ctrl-x)
-    local open_header='OPEN sessions | Ctrl+A: show ALL | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
-    local all_header='ALL sessions/worktrees | Ctrl+A: show OPEN | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
-    local loading_header='Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel'
-    if [ "$scope" = all ]; then
-        picker_args+=(--prompt='ALL> ' --header="$loading_header" --bind='start:reload(exec bash "$DEV_PICKER_HELPER")')
+    prompt="$(tmux_worktree_picker_prompt "$scope")" || return 1
+    if [ "${scope%-pins}" = all ]; then
+        header='Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel'
+        picker_args+=(--bind='start:reload(exec bash "$DEV_PICKER_HELPER")')
+        input=/dev/null
     else
-        picker_args+=(--prompt='OPEN> ' --header="$open_header")
+        header="$(tmux_worktree_picker_header "$scope")" || return 1
     fi
+    picker_args+=(--prompt="$prompt" --header="$header")
     tmux_worktree_inventory open >"$snapshot/open.raw" || return 1
     python3 "$SCRIPT_DIR/lib/dev_picker_format.py" "$snapshot/open.raw" o >"$snapshot/open" || return 1
     # Fixed commands only: no query or inventory text is interpreted by a shell.
     # reload (not execute) lets fzf render Loading immediately, show its native
     # spinner, and cancel the entire discovery process group on toggle or exit.
-    toggle='if [ "$FZF_PROMPT" = "OPEN> " ]; then printf "change-prompt(ALL> )+change-header(%s)+reload(exec bash \"$DEV_PICKER_HELPER\")" "$DEV_PICKER_LOADING_HEADER"; else printf "change-prompt(OPEN> )+change-header(%s)+reload(rm -f \"$DEV_PICKER_DIR/error\"; cat \"$DEV_PICKER_OPEN\")" "$DEV_PICKER_OPEN_HEADER"; fi'
-    local loaded='if [ -f "$DEV_PICKER_DIR/error" ]; then printf "%s" "change-header(Refresh/discovery failed — Esc: cancel and run dev --list for details | Ctrl+R: retry)"; elif [ "$FZF_PROMPT" = "ALL> " ]; then printf "change-header(%s)" "$DEV_PICKER_ALL_HEADER"; else printf "change-header(%s)" "$DEV_PICKER_OPEN_HEADER"; fi'
-    picker_args+=(--bind="ctrl-a:transform:$toggle"
+    picker_args+=(--bind='ctrl-a:transform:exec bash "$DEV_PICKER_HELPER" toggle-scope'
+        --bind='ctrl-t:transform:exec bash "$DEV_PICKER_HELPER" toggle-pins'
+        --bind='ctrl-p:transform:if [ "${FZF_MATCH_COUNT:-0}" -gt 0 ]; then printf "%s" "change-header(Updating pin…)+unbind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+reload-sync(exec bash \"\$DEV_PICKER_HELPER\" pin {1})"; else printf bell; fi'
         --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
-        --bind="load:transform:$loaded")
-    local input="$snapshot/open"
-    if [ "$scope" = all ]; then input=/dev/null; fi
+        --bind='load:rebind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+transform:exec bash "$DEV_PICKER_HELPER" loaded')
+    if [ "$scope" = open-pins ]; then
+        input="$snapshot/open-pins"
+        tmux_worktree_picker_print_view "$scope" "$snapshot/open" >"$input" || return 1
+    fi
     # A cancelled reload may leave an old ALL snapshot; never accept it in a
     # new picker before the new discovery has published its rows.
-    rm -f "$snapshot/error" "$snapshot/all" "$snapshot/all.raw"
-    selection="$(DEV_PICKER_DIR="$snapshot" DEV_PICKER_ALL="$snapshot/all" DEV_PICKER_OPEN="$snapshot/open" \
-        DEV_PICKER_HELPER="$SCRIPT_DIR/lib/dev_picker_reload.sh" \
-        DEV_PICKER_OPEN_HEADER="$open_header" DEV_PICKER_ALL_HEADER="$all_header" \
-        DEV_PICKER_LOADING_HEADER="$loading_header" \
+    rm -f "$snapshot/error" "$snapshot/pin-error" "$snapshot/all" "$snapshot/all.raw"
+    selection="$(DEV_PICKER_DIR="$snapshot" DEV_PICKER_HELPER="$SCRIPT_DIR/lib/dev_picker_reload.sh" \
         tmux_worktree_picker_fzf "${picker_args[@]}" <"$input")" || code=$?
+    if [ -f "$snapshot/pin-error" ]; then
+        cat "$snapshot/pin-error" >&2
+        return 1
+    fi
     if [ -f "$snapshot/error" ]; then
         echo 'dev switch: unable to refresh/load sessions/worktrees; fix discovery and retry (dev --list for details).' >&2
         cat "$snapshot/error" >&2
@@ -239,6 +280,10 @@ tmux_worktree_pick_inventory() {
     esac
     [[ "$selection" = *$'\n'* ]] || return 0
     selection="${selection#*$'\n'}"
+    if [[ "$selection" = p* ]]; then
+        pins=-pins
+        selection="${selection#p}"
+    fi
     index="${selection%%$'\t'*}"
     case "$index" in
         o*) scope=open; snapshot_raw="$snapshot/open.raw"; snapshot_display="$snapshot/open" ;;
@@ -254,9 +299,8 @@ tmux_worktree_pick_inventory() {
         echo 'dev switch: invalid picker selection (not an inventory entry)' >&2
         return 1
     fi
-    index="${index#?}"
-    row="$(awk -v selected="$index" 'NR == selected' "$snapshot_raw")" || return 1
-    printf '%s\n' "$action" "$scope" "$query" "$row"
+    row="$(tmux_worktree_picker_raw_row "$snapshot_raw" "$index")" || return 1
+    printf '%s\n' "$action" "$scope$pins" "$query" "$row"
 }
 
 # A menu cancellation returns no choice, but a failed fzf invocation is an error.
