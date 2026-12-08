@@ -909,6 +909,20 @@
             "pattern": "sidecar *",
             "decision": "allow"
           },
+          // TEMPORARY (ADR-479): Chromium needs mach-register, which the kernel
+          // sandbox can't grant. Remove after adr-479-internal-admin-roles merges.
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- automaticInternalRole roles",
+            "cwd": "~/Code/mcp-worktrees/adr-479-internal-admin-roles-b5eb16",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- roles",
+            "cwd": "~/Code/mcp-worktrees/adr-479-internal-admin-roles-b5eb16",
+            "decision": "allow",
+            "sandbox": "off",
+          },
         ],
       },
       "readPaths": [
