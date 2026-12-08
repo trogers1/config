@@ -139,7 +139,8 @@ assert_absent "$created_path"
 
 # Shared setup owns only the repo's hooks inside a user's Claude settings.
 edit_settings() { python3 -c "import json, sys; p = sys.argv[1]; s = json.load(open(p)); $1; json.dump(s, open(p, 'w'))" "$HOME_DIR/.claude/settings.json"; }
-edit_settings 's["theme"] = "light"; s["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "user-stop"}]}]'
+add_user_stop_hook() { edit_settings 's["theme"] = "light"; s["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "user-stop"}]})'; }
+add_user_stop_hook
 run_shared --verify >/dev/null
 edit_settings 'del s["hooks"]["WorktreeRemove"]'
 if run_shared --verify >/dev/null 2>&1; then fail 'verify missed a missing shared Claude hook'; fi
@@ -173,7 +174,7 @@ rm -f "$HOME_DIR/.zshrc.bak"
 if run_shared --non-interactive >/dev/null 2>&1; then fail 'drifted block was replaced noninteractively'; fi
 rm "$HOME_DIR/.zshrc"
 run_shared >/dev/null
-edit_settings 's["theme"] = "light"; s["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "user-stop"}]}]'
+add_user_stop_hook
 run_shared --uninstall >/dev/null
 assert_absent "$HOME_DIR/.pi/agent/settings.json"
 assert_absent "$HOME_DIR/.pi/agent/packages/pi-claude"

@@ -1,4 +1,5 @@
 /** Child-only control runtime. Loaded explicitly by guarded panes. */
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
@@ -70,6 +71,15 @@ function finalText(event: AgentEndEvent): string {
 		.map((part) => (typeof part.text === "string" ? part.text : ""))
 		.join("\n")
 		.trim();
+}
+
+function markWorking({ action }: { action: "start" | "end" }): void {
+	if (!process.env.TMUX || !process.env.TMUX_PANE) return;
+	// dev is optional; a missing installation must not affect the child run.
+	spawnSync(path.join(os.homedir(), "bin", "dev"), ["_working", action, String(process.pid)], {
+		stdio: "ignore",
+		timeout: 500,
+	});
 }
 
 export default function childRuntime(pi: ExtensionAPI): void {
@@ -213,10 +223,12 @@ export default function childRuntime(pi: ExtensionAPI): void {
 		if ((value.isError || result.isError) && text.includes("[⛔️ by pi-guard]"))
 			permissionBlocks.push({ toolName: value.toolName, text });
 	});
+	pi.on("agent_start", () => markWorking({ action: "start" }));
 	pi.on("agent_end", (event: AgentEndEvent) => {
 		lastAgentEnd = event;
 	});
 	pi.on("agent_settled", (_event, ctx) => {
+		markWorking({ action: "end" });
 		if (waiting || !lastAgentEnd) return;
 		const last = finalAssistant(lastAgentEnd);
 		const successfulStop = last?.stopReason === "stop";
@@ -230,6 +242,7 @@ export default function childRuntime(pi: ExtensionAPI): void {
 		if (loadout.autoExit) ctx.shutdown();
 	});
 	pi.on("session_shutdown", () => {
+		markWorking({ action: "end" });
 		if (steeringTimer) clearInterval(steeringTimer);
 		if (!terminalWritten && !waiting) terminal("failed", "", "Child session shut down before completion");
 	});

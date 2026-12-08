@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,7 +51,7 @@ describe("real Pi/tmux availability smoke", () => {
 		if (work) rmSync(work, { recursive: true, force: true });
 	});
 
-	it("starts a real Pi process in a real non-focused tmux pane", () => {
+	it("starts a real Pi process in a real non-focused tmux pane", async () => {
 		const panes = execFileSync(
 			"tmux",
 			["-L", socket, "list-panes", "-t", session, "-F", "#{pane_id} #{pane_active} #{pane_current_command}"],
@@ -59,8 +59,8 @@ describe("real Pi/tmux availability smoke", () => {
 		);
 		expect(panes.trim().split("\n")).toHaveLength(2);
 		expect(panes).toMatch(new RegExp(`${parentPane} 1 `));
-		execFileSync("sleep", ["0.1"]);
-		expect(readFileSync(join(work, "pi-version.txt"), "utf8")).toBeDefined();
+		const marker = join(work, "pi-version.txt");
+		await expect.poll(() => (fs.existsSync(marker) ? readFileSync(marker, "utf8").trim() : "")).not.toBe("");
 	});
 });
 
@@ -72,9 +72,14 @@ describe("installed Pi guarded child lifecycle", () => {
 		const sessionId = randomUUID();
 		const loadoutPath = join(work, "loadout.json");
 		const terminalPath = `${loadoutPath}.terminal.json`;
+		const dev = join(process.cwd(), "../../../../../tmux_and_worktrees/bin/dev");
+		let socketPath = "";
 		let providerRequests = 0;
+		const workingDuringRequests: string[] = [];
 		const server = createServer((_request, response) => {
 			providerRequests++;
+			const status = spawnSync(dev, ["_working", "status", socketPath], { encoding: "utf8", timeout: 2_000 });
+			if (status.status === 0) workingDuringRequests.push(status.stdout.trim());
 			response.writeHead(200, { "content-type": "text/event-stream" });
 			response.end(
 				[
@@ -130,6 +135,14 @@ describe("installed Pi guarded child lifecycle", () => {
 				stdio: "ignore",
 			});
 			execFileSync("tmux", ["-L", socket, "set-option", "-t", session, "remain-on-exit", "off"], { stdio: "ignore" });
+			socketPath = execFileSync("tmux", ["-L", socket, "display-message", "-p", "#{socket_path}"], {
+				encoding: "utf8",
+			}).trim();
+			mkdirSync(join(work, "bin"));
+			writeFileSync(join(work, "bin", "dev"), '#!/bin/sh\nexec "$TEST_DEV_EXEC" "$@"\n', { mode: 0o755 });
+			for (const [name, value] of Object.entries({ HOME: work, TEST_DEV_EXEC: dev, DTREE_WORKTREE_PATH: work })) {
+				execFileSync("tmux", ["-L", socket, "set-environment", "-t", session, name, value]);
+			}
 			const startupMarker = join(work, "zshenv-session.txt");
 			const interactiveMarker = join(work, "must-not-read-zshrc");
 			const zshConfig = join(work, "zsh-config");
@@ -172,6 +185,8 @@ describe("installed Pi guarded child lifecycle", () => {
 			if (!terminal.usage) throw new Error("successful child omitted usage metadata");
 			expect(terminal.usage.totalTokens).toBeGreaterThan(0);
 			expect(providerRequests).toBeGreaterThan(0);
+			expect(workingDuringRequests).toContain("1");
+			expect(execFileSync(dev, ["_working", "status", socketPath], { encoding: "utf8" })).toBe("");
 			expect(terminal.result).toBe("deterministic child complete");
 			expect(fs.existsSync(literalMarker)).toBe(false);
 			expect(readFileSync(startupMarker, "utf8").trim()).toBe(sessionId);

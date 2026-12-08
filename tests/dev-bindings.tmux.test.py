@@ -5,6 +5,7 @@ Never connects to the default/live tmux socket or reads a real terminal.
 Run: python3 tests/dev-bindings.tmux.test.py
 """
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -160,12 +161,25 @@ class DevBindingTests(unittest.TestCase):
                 command(args=['set-option', '-g', 'status-interval', '1'])
                 target_pane = command(args=['display-message', '-p', '-t', 'to-close:', '#{pane_id}'])
 
-                def question(*, action, pane):
-                    subprocess.run([str(dev), '_question', action, str(os.getpid())],
-                                   env={**env, 'TMUX': f'{base[-1]},0,0', 'TMUX_PANE': pane},
-                                   check=True, timeout=3)
+                target_env = {**env, 'TMUX': f'{base[-1]},0,0', 'TMUX_PANE': target_pane}
+                (home / '.claude').symlink_to(REPO / 'home/.claude', target_is_directory=True)
+                claude_hooks = json.loads((home / '.claude/settings.json').read_text())['hooks']
 
-                question(action='start', pane=target_pane)
+                def claude_event(*, event, worker=None):
+                    # Use the configured hook without sending a real prompt to
+                    # a provider. The test process stands in for the Claude PID.
+                    hooks = (hook for group in claude_hooks[event] for hook in group['hooks'])
+                    hook = next(hook for hook in hooks if '/dev-working.sh' in hook['command'])
+                    payload = {'agent_id': worker} if worker is not None else {}
+                    subprocess.run(['bash', '-c', hook['command']], env=target_env,
+                                   input=json.dumps(payload), text=True, check=True, timeout=3)
+
+                def question(*, action):
+                    subprocess.run([str(dev), '_question', action, str(os.getpid())],
+                                   env=target_env, check=True, timeout=3)
+
+                claude_event(event='UserPromptSubmit')
+                question(action='start')
                 output.clear()
                 wait_for(predicate=lambda: shown(text=b'? 1 |'), reason='status did not count the waiting session')
                 command(args=['set-option', '-gu', 'status-interval'])
@@ -175,11 +189,24 @@ class DevBindingTests(unittest.TestCase):
                          reason='managed close target did not appear')
                 wait_for(predicate=lambda: b'2/2' in output and shown(text=b'? open  to-close'),
                          reason='picker did not show the waiting session')
-                question(action='end', pane=target_pane)
+                question(action='end')
+                output.clear()
+                os.write(master, b'\x12')
+                wait_for(predicate=lambda: shown(text='● open  to-close'.encode()) and b'2/2' in output,
+                         reason='picker did not return to working after the question cleared')
+                claude_event(event='SubagentStart', worker='first')
+                claude_event(event='SubagentStart', worker='second')
+                claude_event(event='Stop')
+                claude_event(event='SubagentStop', worker='first')
+                output.clear()
+                os.write(master, b'\x12')
+                wait_for(predicate=lambda: shown(text='● open  to-close'.encode()) and b'2/2' in output,
+                         reason='picker lost the remaining Claude subagent after the parent stopped')
+                claude_event(event='SubagentStop', worker='second')
                 output.clear()
                 os.write(master, b'\x12')
                 wait_for(predicate=lambda: shown(text=b'open  bindings') and b'2/2' in output,
-                         reason='picker did not restore the unmarked inventory after the question cleared')
+                         reason='picker did not return to normal after the last subagent stopped')
                 os.write(master, b'to-close')
                 wait_for(predicate=lambda: b'1/2' in output, reason='close target was not filtered')
                 pin_lock = root / 'state/dev/picker-pins.lock'

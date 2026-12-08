@@ -76,6 +76,60 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/snippet-markers.mjs\""
+          },
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" start"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" end"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" end"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" worker-start"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" worker-end"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" end"
           }
         ]
       }

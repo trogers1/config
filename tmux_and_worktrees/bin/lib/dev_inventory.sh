@@ -209,13 +209,13 @@ tmux_worktree_picker_header() {
 }
 
 tmux_worktree_picker_print_view() {
-    # Color waiting rows; keep the validated snapshots plain.
+    # Color activity rows; keep the validated snapshots plain.
     # fzf --ansi strips the styling from selected output.
     awk -F '\t' -v view="$1" '
         NR == 1 {print; next}
         view ~ /-pins$/ && $1 !~ /p$/ {next}
         {
-            if (sub(/\t\? /, "\t\033[33m? ")) $0 = $0 "\033[0m"
+            if (sub(/\t\? /, "\t\033[33m? ") || sub(/\t● /, "\t\033[32m● ")) $0 = $0 "\033[0m"
             print (view ~ /-pins$/ ? "p" : "") $0
         }
     ' "$2"

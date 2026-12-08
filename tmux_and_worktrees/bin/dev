@@ -74,9 +74,9 @@ run_lifecycle_command() {
 
 command_name="${1:-}"
 case "$command_name" in
-    _question)
+    _question|_working)
         shift
-        exec python3 "$SCRIPT_DIR/lib/dev_questions.py" "$@"
+        exec python3 "$SCRIPT_DIR/lib/dev_agent_activity.py" "${command_name#_}" "$@"
         ;;
     _refresh-branches)
         shift

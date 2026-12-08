@@ -1219,22 +1219,30 @@
       "color": "yellow"
     },
     "yolo fire": {
-      "description": "Don't use this except in extreme scenarios",
+      "description": "Read-only profile with a narrow exception for Auth0 environment variable files.",
+      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny"],
       "emoji": "😱",
       "color": "red",
+      "protectedPathRules": [
+        {
+          "pattern": "terraform/auth0/envs/*.tfvars",
+          "decision": "allow"
+        }
+      ],
       "readPaths": [
         {
-          "pattern": "**",
-          "decision": "allow"
+          "pattern": "terraform/auth0/envs/*.tfvars",
+          "decision": "allow",
+          "contexts": ["read"]
         }
       ],
       "writePaths": [
         {
-          "pattern": "**",
-          "decision": "deny"
+          "pattern": "terraform/auth0/envs/*.tfvars",
+          "decision": "allow",
+          "contexts": ["edit", "write"]
         }
-      ],
-      "sandbox": false
+      ]
     },
   },
 }

@@ -312,6 +312,12 @@ picker and sort ahead of pins when the search is empty. The tmux status bar
 shows *? N* when N dev sessions have pending dialogs. The mark clears when the
 dialog closes or its Pi process exits; use *Ctrl+R* to update an already-open
 picker. Permission ASKs and questions written in ordinary replies do not count.
+Rows for sessions running a Pi or Claude Code turn show a green *●*. A
+running guarded Pi child pane or Claude Code background subagent keeps its
+session green even after the parent turn ends. Yellow
+questions take precedence over green working rows, even across different panes
+in the same session. Working rows otherwise keep their normal picker order and
+do not add to the tmux question count.
 
 Press *Ctrl+P* to pin or unpin the highlighted checkout. The picker stays open
 and shows *Updating pin…* while the change is saved. Pins are marked *★* and

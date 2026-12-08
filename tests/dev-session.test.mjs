@@ -10,8 +10,7 @@ const { default: extension } = await jiti.import(fileURLToPath(new URL("../home/
 let start;
 extension({
   on(event, handler) {
-    assert.equal(event, "session_start");
-    start = handler;
+    if (event === "session_start") start = handler;
   },
 });
 assert.equal(typeof start, "function");
