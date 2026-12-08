@@ -1,6 +1,9 @@
 /** The Bash decision: every stage the Bash gate and its explanation use. */
 import {
+  hasShellWildcard,
+  matchesCommandPattern,
   normalizeCommandForDecision,
+  shellQuote,
   splitShellCommands,
 } from "../shell/parse";
 import { classifyShell } from "../shell/classify";
@@ -9,6 +12,7 @@ import {
   commandLocations,
   decideBashPathReferences,
   decideProtectedBashPathReferences,
+  resolveToolPath,
   type BashPathReferenceTrace,
 } from "../shell/pathPolicy";
 import { validateReadCommands } from "../shell/readCommands";
@@ -155,6 +159,7 @@ export type BashGateEvaluation = {
    * the gate's `cd` tracking cannot tell.
    */
   segmentCwds: Array<string | undefined>;
+  segmentsWithoutOutputRedirects: Array<string | undefined>;
   protectedPathDecision: ReturnType<typeof decideProtectedBashPathReferences>;
   readValidationError: string | undefined;
   pathDecision: ReturnType<typeof decideBashPathReferences>;
@@ -271,6 +276,9 @@ function evaluateBashGate(
     commands,
     segments,
     segmentCwds,
+    segmentsWithoutOutputRedirects: entries.map(
+      ({ withoutOutputRedirects }) => withoutOutputRedirects,
+    ),
     protectedPathDecision,
     readValidationError,
     pathDecision,
@@ -349,7 +357,8 @@ type BashGateResolution =
         | "path-rule"
         | "command-rule"
         | "parse-error"
-        | "opaque-path";
+        | "opaque-path"
+        | "mixed-unsandboxed";
       /** The complete block reason, including policy steering. */
       readonly reason: string;
     }
@@ -381,12 +390,14 @@ export function decideBash({
   cwd,
   activePolicy,
   implicitAskDecision,
+  allowUnsandboxed = true,
 }: {
   readonly command: string;
   readonly startupCwd: string;
   readonly cwd: string;
   readonly activePolicy: ProfilePolicy;
   readonly implicitAskDecision: ImplicitAskDecision;
+  readonly allowUnsandboxed?: boolean;
 }): ResolvedBashGate {
   if (isOpaqueInterpreterCommand(command) && hasShellControlSyntax(command))
     return {
@@ -399,14 +410,103 @@ export function decideBash({
       evaluation: undefined,
     };
   const evaluation = evaluateBashGate(command, startupCwd, cwd, activePolicy);
-  return {
-    resolution: resolveBashEvaluation({
-      command,
-      evaluation,
-      implicitAskDecision,
-    }),
+  const resolution = resolveBashEvaluation({
+    command,
     evaluation,
-  };
+    implicitAskDecision,
+  });
+  if (
+    allowUnsandboxed &&
+    resolution.kind !== "deny" &&
+    evaluation.parseErrors.length === 0 &&
+    !evaluation.unsandboxed
+  ) {
+    const matched = new Set<string>();
+    const retries = new Set<string>();
+    for (const [index, original] of evaluation.segments.entries()) {
+      const directory = evaluation.segmentCwds[index];
+      const winningOffRule =
+        evaluation.commandDecisions[index]?.rule?.sandbox === "off";
+      if (winningOffRule) matched.add(original);
+      // Look through trailing output redirects for guidance only. When the
+      // original cwd is uncertain, a literal rule cwd can anchor a retry,
+      // but only a fresh evaluation can establish an unsandboxed match.
+      const segment =
+        evaluation.segmentsWithoutOutputRedirects[index] ?? original;
+      const candidateDirectories =
+        directory === undefined
+          ? (activePolicy.tools.bash ?? []).flatMap((rule) =>
+              rule.sandbox === "off" &&
+              rule.cwd !== undefined &&
+              !hasShellWildcard({ value: rule.cwd }) &&
+              matchesCommandPattern(
+                rule.pattern,
+                normalizeCommandForDecision(segment),
+              )
+                ? [
+                    resolveToolPath({
+                      requestedPath: rule.cwd,
+                      cwd: startupCwd,
+                    }),
+                  ]
+                : [],
+            )
+          : winningOffRule || segment !== original
+            ? [directory]
+            : [];
+      for (const directory of new Set(candidateDirectories)) {
+        const retry =
+          directory === cwd
+            ? segment
+            : `cd ${shellQuote({ value: directory })} && ${segment}`;
+        // A scoped match inside a compound call does not prove that an
+        // isolated retry (including its new cd) will pass the same gate.
+        if (terminalSafeText({ text: retry }) !== retry) continue;
+        const standalone = decideBash({
+          command: retry,
+          startupCwd,
+          cwd,
+          activePolicy,
+          implicitAskDecision,
+          allowUnsandboxed: false,
+        });
+        if (
+          standalone.resolution.kind !== "deny" &&
+          standalone.evaluation?.unsandboxed
+        ) {
+          matched.add(segment);
+          retries.add(retry);
+        }
+      }
+    }
+    if (matched.size > 0) {
+      return {
+        resolution: {
+          kind: "deny",
+          decidedBy: "mixed-unsandboxed",
+          reason: [
+            'Bash call blocked before execution: this call combines a command configured for sandbox "off" with other shell syntax. No command ran.',
+            ...[...matched].map(
+              (segment) => `  Matched: ${terminalSafeText({ text: segment })}`,
+            ),
+            ...(retries.size > 0
+              ? [
+                  "",
+                  "Retry each of these in its own Bash call, exactly as shown:",
+                  ...[...retries].map((retry) => `  ${retry}`),
+                ]
+              : [
+                  "",
+                  "Guard could not verify an exact retry. Check the command and its working directory with /permissions explain.",
+                ]),
+            "Do not add setup commands, pipes, or redirects. Inspect output or logs in a separate call.",
+          ].join("\n"),
+        },
+        evaluation,
+      };
+    }
+  }
+  return { resolution, evaluation };
 }
 
 function resolveBashEvaluation({

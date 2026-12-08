@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { parse, type Command } from "unbash";
 import { isRipgrepCommand, ripgrepArguments } from "./classify";
+import { shellQuote } from "./parse";
 import {
   protectedSearchGlobs,
   resolveToolPath,
@@ -86,7 +87,7 @@ export function injectRipgrepProtectedPathGlobs({
         }),
       };
     const text = globs
-      .map((glob) => `--iglob ${shellQuote(`!${glob}`)}`)
+      .map((glob) => `--iglob ${shellQuote({ value: `!${glob}` })}`)
       .join(" ");
     insertions.push(
       end >= 0
@@ -360,8 +361,4 @@ function walkAst(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }

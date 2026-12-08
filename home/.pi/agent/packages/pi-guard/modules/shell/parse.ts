@@ -11,6 +11,10 @@ import {
   type WordPart,
 } from "unbash";
 
+export function shellQuote({ value }: { readonly value: string }): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
 /** Characters the shell expands as a glob in an unquoted word. */
 const shellWildcard = /[*?[]/;
 
@@ -28,25 +32,44 @@ export function hasShellWildcard({
 }
 
 /** A simple command in a shell command, and its offset there. */
-export type ShellCommandEntry = { readonly pos: number; readonly text: string };
+export type ShellCommandEntry = {
+  readonly pos: number;
+  readonly text: string;
+  /** For retry guidance only; never used to match the original call. */
+  readonly withoutOutputRedirects?: string;
+};
 
 /** Every simple command, in source order, with its offset. */
 export function extractShellCommandEntries(
   command: string,
 ): ShellCommandEntry[] {
   const script = parse(command);
-  const commands: Array<{ pos: number; value: string }> = [];
+  const commands: ShellCommandEntry[] = [];
   walkAst(script, (node) => {
-    if (isCommand(node)) {
-      commands.push({
-        pos: node.pos,
-        value: command.slice(node.pos, node.end),
-      });
-    }
+    if (!isCommand(node)) return;
+    const firstRedirect = node.redirects[0];
+    const wordEnd = Math.max(
+      node.name?.end ?? node.pos,
+      ...node.prefix.map(({ end }) => end),
+      ...node.suffix.map(({ end }) => end),
+    );
+    const trailingOutputRedirects =
+      firstRedirect &&
+      node.redirects.every(
+        ({ pos, operator }) =>
+          pos >= wordEnd &&
+          [">", ">>", ">&", ">|", "&>", "&>>"].includes(operator),
+      );
+    commands.push({
+      pos: node.pos,
+      text: command.slice(node.pos, node.end).trim(),
+      withoutOutputRedirects: trailingOutputRedirects
+        ? command.slice(node.pos, firstRedirect.pos).trim()
+        : undefined,
+    });
   });
   return commands
     .sort((left, right) => left.pos - right.pos)
-    .map(({ pos, value }) => ({ pos, text: value.trim() }))
     .filter(({ text }) => Boolean(text));
 }
 

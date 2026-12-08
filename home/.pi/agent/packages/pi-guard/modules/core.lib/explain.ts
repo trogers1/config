@@ -237,6 +237,7 @@ export function explainComposedDecision({
       startupCwd,
       compositionChain,
       implicitAskDecision,
+      allowUnsandboxed: scopeRules === undefined,
     });
   }
 
@@ -369,6 +370,7 @@ function explainBashPermission({
   startupCwd,
   compositionChain,
   implicitAskDecision,
+  allowUnsandboxed,
 }: {
   readonly policy: ProfilePolicy;
   readonly profileName: string;
@@ -377,6 +379,7 @@ function explainBashPermission({
   readonly startupCwd: string;
   readonly compositionChain: string[];
   readonly implicitAskDecision: ImplicitAskDecision;
+  readonly allowUnsandboxed: boolean;
 }): PermissionExplanation {
   // The same resolution, in the same order, as gateBash.
   const { resolution, evaluation } = decideBash({
@@ -385,6 +388,7 @@ function explainBashPermission({
     cwd,
     activePolicy: policy,
     implicitAskDecision,
+    allowUnsandboxed,
   });
   if (evaluation === undefined)
     return {
@@ -485,7 +489,7 @@ function explainBashPermission({
     );
   }
 
-  if (evaluation.unsandboxed)
+  if (allowUnsandboxed && resolution.kind !== "deny" && evaluation.unsandboxed)
     notes.push(
       'Runs outside the kernel sandbox: a sandbox "off" rule decides every command but cd.',
     );

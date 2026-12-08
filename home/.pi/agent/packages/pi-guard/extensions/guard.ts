@@ -3055,6 +3055,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             activePolicy: policy,
             implicitAskDecision,
             posture: currentPosture,
+            allowUnsandboxed: subagentPermissibleRules === undefined,
             remember: (rememberedBashRule ??= rememberRule({
               draft: { kind: "bash", pattern: event.input.command },
               ctx,
@@ -3290,9 +3291,11 @@ export async function gateBash({
   posture,
   remember,
   refreshAfterUiAwait,
+  allowUnsandboxed = true,
 }: {
   readonly command: string;
   readonly startupCwd: string;
+  readonly allowUnsandboxed?: boolean;
   readonly ctx: ExtensionContext;
   readonly activePolicy: ProfilePolicy;
   /** Runtime decision for ASK states not represented by an authorable rule. */
@@ -3308,13 +3311,16 @@ export async function gateBash({
     cwd: ctx.cwd ?? startupCwd,
     activePolicy,
     implicitAskDecision,
+    allowUnsandboxed,
   });
   if (resolved.evaluation === undefined)
     return { block: true, reason: resolved.resolution.reason };
   const { resolution, evaluation } = resolved;
   if (resolution.kind === "deny")
     return { block: true, reason: resolution.reason };
-  const approved: BashApproval = { unsandboxed: evaluation.unsandboxed };
+  const approved: BashApproval = {
+    unsandboxed: allowUnsandboxed && evaluation.unsandboxed,
+  };
   if (resolution.kind === "allow") return approved;
 
   const { parseErrors, pathDecision, commands } = evaluation;

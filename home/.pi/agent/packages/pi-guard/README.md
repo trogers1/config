@@ -791,7 +791,9 @@ breaks ties.
   command apart from `cd`s, is rechecked at execution, never applies to a
   subagent with a write scope, and labels the command's output. It removes the
   kernel boundary for that command and anything it runs, including scripts and
-  build files in the repository, so scope it to trusted, exact commands.
+  build files in the repository, so scope it to trusted, exact commands. If a
+  call mixes a matching command with other commands that require sandboxing,
+  Guard blocks the whole call and shows how to retry the command separately.
 - Other `tools.<name>` entries configure custom tools by matching glob patterns
   against named input properties. The built-in path tools cannot be configured
   here; they use the path arrays below.

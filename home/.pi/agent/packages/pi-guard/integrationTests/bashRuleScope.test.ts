@@ -381,25 +381,63 @@ describe('Bash rules with sandbox "off"', () => {
     }
   }, 40_000);
 
-  it("keep the sandbox for any command another rule decides", async () => {
-    const { root, project, blocked } = layout();
-    const command = "touch blocked/unsandboxed";
+  it("blocks a mixed call before running and gives an exact retry", async () => {
+    const { root, project, tool, blocked } = layout();
+    const command = "touch ../blocked/unsandboxed";
+    const retryCommand = `cd '${tool}' && ${command}`;
+    fs.writeFileSync(path.join(tool, "fixture-env"), "");
     const harness = await startedHarness({
       configPath: writeProfile({
         root,
         rules: [
-          { pattern: command, cwd: project, decision: "allow", sandbox: "off" },
+          { pattern: command, cwd: tool, decision: "allow", sandbox: "off" },
           { pattern: "true", decision: "allow" },
+          { pattern: "false", decision: "deny" },
+          { pattern: "source ./fixture-env", decision: "allow" },
         ],
         sandbox,
       }),
       cwd: project,
     });
     try {
-      const compound = await run({ harness, command: `${command} && true` });
-      expect(compound.exitCode, compound.output).not.toBe(0);
-      expect(compound.output).not.toContain(unsandboxedNotice);
+      const mixed = `true && cd tool && ${command} | true`;
+      for (const wrapped of [
+        mixed,
+        `cd tool && source ./fixture-env; ${command} | true`,
+        `cd tool && ${command} > retry.log 2>&1`,
+        `cd tool && source ./fixture-env; ${command} > retry.log 2>&1; true`,
+      ]) {
+        const gate = await harness.callToolDecisivelyWithoutPrompt({
+          toolName: "bash",
+          input: { command: wrapped },
+        });
+        expect(gate, wrapped).toMatchObject({ block: true });
+        expect(gate?.reason, wrapped).toContain("No command ran.");
+        expect(gate?.reason, wrapped).toContain(
+          `Retry each of these in its own Bash call, exactly as shown:\n  ${retryCommand}`,
+        );
+      }
       expect(fs.existsSync(path.join(blocked, "unsandboxed"))).toBe(false);
+
+      await harness.runCommand({
+        name: "permissions",
+        args: `explain bash ${mixed}`,
+      });
+      const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+      expect(report).toContain("Decision: deny");
+      expect(report).toContain("Retry each of these");
+
+      const denied = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "bash",
+        input: { command: `false && ${retryCommand}` },
+      });
+      expect(denied).toMatchObject({ block: true });
+      expect(denied?.reason).not.toContain("Retry each of these");
+
+      const retry = await run({ harness, command: retryCommand });
+      expect(retry.exitCode, retry.output).toBe(0);
+      expect(retry.output).toContain(unsandboxedNotice);
+      expect(fs.existsSync(path.join(blocked, "unsandboxed"))).toBe(true);
     } finally {
       await harness.shutdown();
     }
