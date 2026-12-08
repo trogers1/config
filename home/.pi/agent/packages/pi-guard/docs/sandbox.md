@@ -46,6 +46,16 @@ code 124 and schema-compatible structured content. An unavailable sandbox with
 `onUnavailable: "block"` returns exit code 126 without executing the command.
 Unexpected host result shapes fail loudly rather than being treated as success.
 
+When a sandboxed command exits nonzero on macOS, Guard appends the operations
+the kernel sandbox denied during that run, under `Kernel sandbox denied:`, for
+example `file-write-create /path/to/file (touch)`. Guard reads them from the
+macOS kernel log, attributed to the run by a per-run log tag, so concurrent or
+earlier runs never mix in. Denials every process hits (such as
+`sysctl-read kern.iossupportversion`) are omitted, and at most 20 are listed.
+Guard waits up to 150 ms after a failed run for the log to catch up; successful
+runs report nothing and do not wait. If the log stream is unavailable, the output
+says so instead. The report is advisory and never changes the result.
+
 ## Profile configuration
 
 All shipped profiles configure sandboxing. `builtin:default` and the restricted

@@ -1117,6 +1117,47 @@ func main() {
     expect(fs.existsSync(path.join(root, "outside", filename))).toBe(false);
   });
 
+  it("reports the operations the kernel denied in a failed command's output", async () => {
+    const root = fixture();
+    writeProfileConfig({});
+    const harness = createExtensionHarness({ contextCwd: root, hasUI: false });
+    await harness.start();
+    try {
+      async function run({ command }: { command: string }) {
+        const call = harness.createToolCall({
+          toolName: "bash",
+          input: { command, timeout: 10 },
+        });
+        const gate = await harness.callTool(call);
+        expect(gate?.block, gate?.reason).not.toBe(true);
+        const result = await harness.executeTool({
+          name: "bash",
+          params: { command, timeout: 10 },
+          toolCallId: call.toolCallId,
+        });
+        return {
+          code: exitCodeFrom({ result }),
+          output: JSON.stringify(result),
+        };
+      }
+      const denied = await run({ command: "touch outside/reported" });
+      expect(denied.code).not.toBe(0);
+      expect(denied.output).toContain("Kernel sandbox denied:");
+      expect(denied.output).toContain(
+        `file-write-create ${path.join(fs.realpathSync(root), "outside", "reported")} (touch)`,
+      );
+      // Denials every process hits are not reported.
+      expect(denied.output).not.toContain("kern.iossupportversion");
+
+      // Only the failed run's own denials are reported.
+      const unrelated = await run({ command: "false" });
+      expect(unrelated.code).not.toBe(0);
+      expect(unrelated.output).not.toContain("Kernel sandbox denied:");
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
   it("denies an unparsed read of a protected file", async () => {
     const root = fixture();
     expect(

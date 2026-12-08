@@ -1,6 +1,10 @@
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { createSandboxedLocalOperations } from "./operations";
+import {
+  startSandboxViolationMonitor,
+  type SandboxViolationMonitor,
+} from "./violations";
 import type {
   SandboxBackend,
   SandboxBackendProbe,
@@ -76,6 +80,15 @@ function withRuntimeLock<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+// One kernel-log stream serves every prepared sandbox until disposal.
+let violationMonitor: Promise<SandboxViolationMonitor> | undefined;
+
+function stopViolationMonitor(): Promise<void> {
+  const monitor = violationMonitor;
+  violationMonitor = undefined;
+  return monitor?.then((started) => started.stop()) ?? Promise.resolve();
+}
+
 const backend: SandboxBackend = {
   probe(): Promise<SandboxBackendProbe> {
     return runtimeProbe();
@@ -91,6 +104,8 @@ const backend: SandboxBackend = {
       await SandboxManager.initialize(toRuntimeConfig(spec));
     });
     const local = createSandboxedLocalOperations();
+    violationMonitor ??= startSandboxViolationMonitor();
+    const monitor = await violationMonitor;
 
     return {
       backend: "macos",
@@ -103,27 +118,47 @@ const backend: SandboxBackend = {
       operations: {
         exec(command, cwd, options) {
           return withRuntimeLock(async () => {
+            const commandId = monitor.begin();
             const wrapped = await SandboxManager.wrapWithSandbox(
               command,
               undefined,
               undefined,
               options.signal,
+              { commandId, commandText: command },
             );
+            let result: Awaited<ReturnType<typeof local.exec>>;
             try {
-              return await local.exec(wrapped, cwd, options);
+              result = await local.exec(wrapped, cwd, options);
+            } catch (error) {
+              // An aborted or timed-out run reports through its error.
+              await monitor.finish({ commandId, failed: false });
+              throw error;
             } finally {
               SandboxManager.cleanupAfterCommand();
             }
+            const denials = await monitor.finish({
+              commandId,
+              failed: result.exitCode !== 0,
+            });
+            if (denials) options.onData(Buffer.from(`\n${denials}\n`));
+            return result;
           });
         },
       },
       denialSignatures: [/operation not permitted/i, /\bEPERM\b/],
-      dispose: () => withRuntimeLock(() => SandboxManager.reset()),
+      dispose: () =>
+        withRuntimeLock(async () => {
+          await stopViolationMonitor();
+          await SandboxManager.reset();
+        }),
     };
   },
 
   dispose(): Promise<void> {
-    return withRuntimeLock(() => SandboxManager.reset());
+    return withRuntimeLock(async () => {
+      await stopViolationMonitor();
+      await SandboxManager.reset();
+    });
   },
 };
 
