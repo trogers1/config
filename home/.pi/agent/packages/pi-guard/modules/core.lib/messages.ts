@@ -1,7 +1,8 @@
 /** Denial reasons, policy steering, and the Bash command-rule stage. */
 import {
-  extractShellCommands,
+  extractShellCommandEntries,
   isDateDisplayCommand,
+  type ShellCommandEntry,
   isXcodeDevelopmentCommand,
   matchesCommandPattern,
   normalizeCommandForDecision,
@@ -17,6 +18,10 @@ import {
   rankMatchingRules,
   type RankedItem,
 } from "../ruleSpecificity";
+import {
+  pathPatternCovers,
+  rankedPathRuleSpecificity,
+} from "../shell/pathPolicy";
 
 export type PolicyDecision = {
   decision: Decision;
@@ -107,27 +112,40 @@ export function decideBashCommand({
  * command left after normalization. The gate and the parsed-segment display
  * both use it, so they agree on which segments count.
  */
-export function decisionSegments({
+export function decisionSegmentEntries({
   command,
 }: {
   readonly command: string;
-}): string[] {
-  return extractShellCommands(command).filter((segment) =>
-    Boolean(normalizeCommandForDecision(segment)),
+}): ShellCommandEntry[] {
+  return extractShellCommandEntries(command).filter(({ text }) =>
+    Boolean(normalizeCommandForDecision(text)),
   );
 }
+
+/**
+ * Where a segment runs: the directory the gate's `cd` tracking reaches,
+ * or undefined when it cannot tell.
+ */
+export type SegmentLocation = {
+  readonly cwd: string | undefined;
+  readonly startupCwd: string;
+};
 
 /** One shell segment, raw: rules match its normalized form. */
 export function evaluateBash({
   segment,
   activePolicy,
+  location,
 }: {
   readonly segment: string;
   readonly activePolicy: ProfilePolicy;
+  /** Absent when no directory is known: cwd-scoped rules see it as unknown. */
+  readonly location?: SegmentLocation;
 }): PolicyDecision {
   const winner = rankCommandRules({
     segment,
     rules: activePolicy.tools.bash ?? [],
+    location,
   })[0];
   return {
     decision: winner?.item.decision ?? "ask",
@@ -150,9 +168,11 @@ const argumentPolicies = {
 export function rankCommandRules({
   segment,
   rules,
+  location,
 }: {
   readonly segment: string;
   readonly rules: readonly Rule[];
+  readonly location?: SegmentLocation;
 }): RankedItem<Rule>[] {
   const command = normalizeCommandForDecision(segment);
   return rankMatchingRules(
@@ -160,26 +180,66 @@ export function rankCommandRules({
     (rule) =>
       matchesCommandPattern(rule.pattern, command) &&
       (rule.argumentPolicy === undefined ||
-        argumentPolicies[rule.argumentPolicy]({ command: segment })),
-    (rule) => commandPatternSpecificity(rule.pattern),
+        argumentPolicies[rule.argumentPolicy]({ command: segment })) &&
+      matchesRuleCwd({ rule, location }),
+    (rule) => ({
+      ...commandPatternSpecificity(rule.pattern),
+      ...(rule.cwd === undefined
+        ? {}
+        : {
+            scope: rankedPathRuleSpecificity({ rule: { pattern: rule.cwd } }),
+          }),
+    }),
   );
 }
 
-export function formatParsedCommands(
-  command: string,
-  activePolicy = defaultPolicy,
-): string {
-  const segments = decisionSegments({ command });
-  if (segments.length === 0) return ansi.dim("(no parsed command segments)");
+/**
+ * Whether a rule's `cwd` covers where the segment runs. A directory the
+ * gate cannot tell (`cd "$DIR"`) could be anywhere, so a scoped rule may
+ * still ask or deny there but never allow or unsandbox.
+ */
+function matchesRuleCwd({
+  rule,
+  location,
+}: {
+  readonly rule: Rule;
+  readonly location: SegmentLocation | undefined;
+}): boolean {
+  if (rule.cwd === undefined) return true;
+  if (location?.cwd === undefined)
+    return rule.decision !== "allow" && rule.sandbox !== "off";
+  return pathPatternCovers({
+    pattern: rule.cwd,
+    decision: rule.decision,
+    directory: location.cwd,
+    startupCwd: location.startupCwd,
+  });
+}
 
-  return segments
-    .map((segment, index) => {
-      const decision = decideBashCommand({
-        command: segment,
-        policy: activePolicy,
-      });
-      const label = formatDecision(decision);
-      return `${String(index + 1).padStart(2, " ")}. [${label}] ${normalizeCommandForDecision(segment)}`;
+/** Whether a normalized command only changes directory. */
+export function isCdCommand({
+  command,
+}: {
+  readonly command: string;
+}): boolean {
+  return /^cd(?:\s|$)/.test(command);
+}
+
+/** The gate's per-segment command decisions, for a denial reason. */
+export function formatParsedCommands({
+  commands,
+  decisions,
+}: {
+  readonly commands: readonly string[];
+  readonly decisions: readonly PolicyDecision[];
+}): string {
+  if (commands.length === 0) return ansi.dim("(no parsed command segments)");
+  return commands
+    .map((command, index) => {
+      const decision = decisions[index]?.decision;
+      if (decision === undefined)
+        throw new Error(`No command decision for segment '${command}'`);
+      return `${String(index + 1).padStart(2, " ")}. [${formatDecision(decision)}] ${command}`;
     })
     .join("\n");
 }

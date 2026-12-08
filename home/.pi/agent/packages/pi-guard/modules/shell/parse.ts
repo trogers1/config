@@ -27,7 +27,13 @@ export function hasShellWildcard({
   return shellWildcard.test(value);
 }
 
-export function extractShellCommands(command: string): string[] {
+/** A simple command in a shell command, and its offset there. */
+export type ShellCommandEntry = { readonly pos: number; readonly text: string };
+
+/** Every simple command, in source order, with its offset. */
+export function extractShellCommandEntries(
+  command: string,
+): ShellCommandEntry[] {
   const script = parse(command);
   const commands: Array<{ pos: number; value: string }> = [];
   walkAst(script, (node) => {
@@ -40,8 +46,12 @@ export function extractShellCommands(command: string): string[] {
   });
   return commands
     .sort((left, right) => left.pos - right.pos)
-    .map(({ value }) => value.trim())
-    .filter(Boolean);
+    .map(({ pos, value }) => ({ pos, text: value.trim() }))
+    .filter(({ text }) => Boolean(text));
+}
+
+export function extractShellCommands(command: string): string[] {
+  return extractShellCommandEntries(command).map(({ text }) => text);
 }
 
 export function splitShellCommands(command: string): string[] {

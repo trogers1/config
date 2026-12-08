@@ -661,8 +661,14 @@ export default function (pi: GuardExtensionAPI) {
       command: string;
       cwd: string;
       revision: typeof profileConfigRevision;
-      spec: Extract<SandboxResolution, { kind: "active" }>["spec"];
-    }
+    } & (
+      | {
+          sandbox: "on";
+          spec: Extract<SandboxResolution, { kind: "active" }>["spec"];
+        }
+      // A sandbox "off" rule decided the command (see gateBash).
+      | { sandbox: "off" }
+    )
   >();
   // Tool source metadata may change when Pi rebuilds its tool registry. This
   // marker survives those rebuilds and identifies this registered wrapper.
@@ -910,25 +916,36 @@ export default function (pi: GuardExtensionAPI) {
       hints: sandboxDenialHintsFor({ ruleSets, runtime: piRuntimeInputs }),
     });
     if (!hints.length) return result;
-    const appendix = `\n\n${hints.join("\n")}`;
+    return appendBashOutput({ result, text: hints.join("\n") });
+  }
+
+  /** `result` with `text` appended to its output, after a blank line. */
+  function appendBashOutput({
+    result,
+    text,
+  }: {
+    readonly result: BashExecutionResult;
+    readonly text: string;
+  }): BashExecutionResult {
+    const appendix = `\n\n${text}`;
     const structured = result.structuredContent;
     if (
       typeof structured !== "object" ||
       structured === null ||
       Array.isArray(structured)
     )
-      throw new Error("Sandboxed Bash result has no structured output");
+      throw new Error("Bash result has no structured output");
     const priorOutput = readProperty(structured, "output");
     if (typeof priorOutput !== "string")
-      throw new Error("Sandboxed Bash result has no structured output");
-    const hinted = {
+      throw new Error("Bash result has no structured output");
+    const appended = {
       ...result,
       content: [...result.content, { type: "text" as const, text: appendix }],
       structuredContent: { ...structured, output: `${priorOutput}${appendix}` },
     };
-    if (!isBashToolResult(hinted))
-      throw new Error("Invalid Bash result after sandbox denial hints");
-    return hinted;
+    if (!isBashToolResult(appended))
+      throw new Error("Invalid Bash result after appending output");
+    return appended;
   }
 
   function isBashToolOwned(): boolean {
@@ -2544,6 +2561,29 @@ The permissions gate remains loaded and will fail closed until the profile is co
           configurationErrorReason() ?? "Invalid permissions",
         );
       }
+      if (approval?.sandbox === "off") {
+        if (
+          approval.command !== params.command ||
+          approval.cwd !== (ctx.cwd ?? startupCwd) ||
+          approval.revision !== profileConfigRevision
+        )
+          return sandboxUnavailableResult(
+            "Unsandboxed Bash approval changed before execution. Re-evaluate the request.",
+          );
+        return appendBashOutput({
+          result: await executeBashWithExitCode({
+            execute: () =>
+              createBashToolDefinition(approval.cwd).execute(
+                toolCallId,
+                params,
+                signal,
+                onUpdate,
+                ctx,
+              ),
+          }),
+          text: unsandboxedBashNotice,
+        });
+      }
       const { ruleSets } = effectiveSandboxProfile({
         profile: activeProfile,
       }).runtime;
@@ -3026,13 +3066,26 @@ The permissions gate remains loaded and will fail closed until the profile is co
               }),
           });
           if (isRestartOperation(gateResult)) return gateResult;
-          if (gateResult) return gateResult;
+          if ("block" in gateResult) return gateResult;
 
-          if (sandboxResolution.kind === "active") {
+          // A subagent's write scope is kernel-enforced, so its commands
+          // always stay sandboxed.
+          if (
+            gateResult.unsandboxed &&
+            subagentPermissibleRules === undefined
+          ) {
             sandboxApprovals.set(event.toolCallId, {
               command: event.input.command,
               cwd: effectiveCwd,
               revision: evaluatedRevision,
+              sandbox: "off",
+            });
+          } else if (sandboxResolution.kind === "active") {
+            sandboxApprovals.set(event.toolCallId, {
+              command: event.input.command,
+              cwd: effectiveCwd,
+              revision: evaluatedRevision,
+              sandbox: "on",
               spec: structuredClone(sandboxResolution.spec),
             });
           }
@@ -3047,7 +3100,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           const reason = injectGrepProtectedPathGlob({
             input: event.input,
             cwd: ctx.cwd ?? startupCwd,
-            // Pi spawns the tool's ripgrep in its own working directory.
+            // Pi spawns a file search's ripgrep in its own working directory.
             searchCwd: process.cwd(),
             startupCwd,
             protectedPathRules: policy.protectedPathRules ?? [],
@@ -3217,6 +3270,15 @@ The permissions gate remains loaded and will fail closed until the profile is co
   });
 }
 
+/** A Bash command the gate let through, and how it runs. */
+type BashApproval = {
+  /** A sandbox "off" rule decided it (`BashGateEvaluation.unsandboxed`). */
+  readonly unsandboxed: boolean;
+};
+
+const unsandboxedBashNotice =
+  '[pi-guard] Ran outside the kernel sandbox: a sandbox "off" rule decided this command.';
+
 export async function gateBash({
   command,
   startupCwd,
@@ -3250,7 +3312,8 @@ export async function gateBash({
   const { resolution, evaluation } = resolved;
   if (resolution.kind === "deny")
     return { block: true, reason: resolution.reason };
-  if (resolution.kind === "allow") return undefined;
+  const approved: BashApproval = { unsandboxed: evaluation.unsandboxed };
+  if (resolution.kind === "allow") return approved;
 
   const { parseErrors, pathDecision, commands } = evaluation;
   const decisions = evaluation.commandDecisions;
@@ -3277,7 +3340,7 @@ export async function gateBash({
           "pi-guard profile configuration became invalid while awaiting approval.",
       };
     if (approval.stale) return restartOperation();
-    if (approval.approved) return undefined;
+    if (approval.approved) return approved;
     return {
       block: true,
       reason: notApprovedReason({
@@ -3324,7 +3387,7 @@ export async function gateBash({
         "pi-guard profile configuration became invalid while awaiting approval.",
     };
   if (approval.profileUpdated || approval.stale) return restartOperation();
-  if (approval.approved) return undefined;
+  if (approval.approved) return approved;
   return {
     block: true,
     reason: notApprovedReason({

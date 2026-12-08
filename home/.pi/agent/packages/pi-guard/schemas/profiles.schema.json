@@ -28,6 +28,17 @@
                           { "type": "string", "const": "xcode-development" }
                         ]
                       },
+                      "cwd": {
+                        "type": "string",
+                        "pattern": "^(?!~[^/])",
+                        "minLength": 1,
+                        "description": "Path pattern the command's working directory must match, with path-rule syntax."
+                      },
+                      "sandbox": {
+                        "type": "string",
+                        "const": "off",
+                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern."
+                      },
                       "decision": {
                         "anyOf": [
                           { "type": "string", "const": "allow" },
@@ -232,6 +243,17 @@
                           { "type": "string", "const": "date-display" },
                           { "type": "string", "const": "xcode-development" }
                         ]
+                      },
+                      "cwd": {
+                        "type": "string",
+                        "pattern": "^(?!~[^/])",
+                        "minLength": 1,
+                        "description": "Path pattern the command's working directory must match, with path-rule syntax."
+                      },
+                      "sandbox": {
+                        "type": "string",
+                        "const": "off",
+                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern."
                       },
                       "decision": {
                         "anyOf": [

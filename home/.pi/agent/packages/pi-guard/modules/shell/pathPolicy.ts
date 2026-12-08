@@ -106,6 +106,18 @@ type BashPathTraceSink = {
   nonAuthorableAsks: string[];
   /** Every ripgrep call reached, when the caller collects them. */
   searches?: RipgrepSearch[];
+  /** Every simple command reached, when the caller collects them. */
+  commands?: CommandLocation[];
+};
+
+/**
+ * A simple command the analysis reached, and the cwd it starts in: the
+ * directory a Bash rule's `cwd` is matched against.
+ */
+export type CommandLocation = {
+  /** The command's offset in the analyzed command text. */
+  readonly pos: number;
+  readonly state: CwdState;
 };
 
 /** A ripgrep call the analysis reached, and the cwd it starts in. */
@@ -266,6 +278,81 @@ export function ripgrepSearches({
     { traces: [], nonAuthorableAsks: [], searches },
   );
   return searches;
+}
+
+/**
+ * Every simple command in `command` the Bash analysis reaches, with the cwd
+ * it starts in, through the same `cd` modeling `ripgrepSearches` uses. A
+ * command the analysis does not reach is missing; callers treat its cwd as
+ * unknown.
+ */
+export function commandLocations({
+  command,
+  startupCwd,
+  cwd,
+}: {
+  readonly command: string;
+  readonly startupCwd: string;
+  readonly cwd: string;
+}): readonly CommandLocation[] {
+  const commands: CommandLocation[] = [];
+  analyzeScript(
+    parse(command),
+    { cwd, known: true },
+    startupCwd,
+    ruleFreePolicy,
+    [],
+    false,
+    { traces: [], nonAuthorableAsks: [], commands },
+  );
+  return commands;
+}
+
+/**
+ * Whether path pattern `pattern` covers directory `directory`, as a path
+ * rule with `decision` would match it: on the spelled path and on the path
+ * it reaches through links. An allow must cover both, matched with its
+ * load-time resolution, so a link cannot carry an allow somewhere else; a
+ * deny or ask covers either, so a link only makes it cover more. A pattern
+ * or directory Guard cannot resolve covers nothing for an allow and
+ * everything for a deny or ask (fail closed).
+ */
+export function pathPatternCovers({
+  pattern,
+  decision,
+  directory,
+  startupCwd,
+}: {
+  readonly pattern: string;
+  readonly decision: Decision;
+  readonly directory: string;
+  readonly startupCwd: string;
+}): boolean {
+  if (!path.isAbsolute(directory))
+    throw new Error(`Directory must be absolute: ${directory}`);
+  const rule = { pattern, decision };
+  const spelled = rankPathRules(directory, startupCwd, [rule]).length > 0;
+  let reached: boolean;
+  try {
+    const canonical = canonicalRules({ rules: [rule], resolveAllows: true });
+    if (canonical.unresolvableAllows.length > 0) return false;
+    const startupDirectory = startupAnchor({ startupCwd });
+    if ("error" in startupDirectory) throw startupDirectory.error;
+    reached =
+      rankPathRules(
+        canonicalPath({ filePath: directory }),
+        startupDirectory.resolved,
+        canonical.matching,
+      ).length > 0;
+  } catch (error) {
+    if (
+      error instanceof RuleResolutionError ||
+      error instanceof PathResolutionError
+    )
+      return decision !== "allow";
+    throw error;
+  }
+  return decision === "allow" ? spelled && reached : spelled || reached;
 }
 
 /**
@@ -851,7 +938,10 @@ export function loadPathPolicies({
   startupCwd,
 }: {
   readonly policies: ReadonlyArray<
-    Pick<ProfilePolicy, "readPaths" | "writePaths" | "protectedPathRules">
+    Pick<
+      ProfilePolicy,
+      "readPaths" | "writePaths" | "protectedPathRules" | "tools"
+    >
   >;
   /** Rules evaluated beside the policies (the subagent scope). */
   readonly scopeRules: readonly PathRuleShape[];
@@ -868,6 +958,10 @@ export function loadPathPolicies({
       ...policy.readPaths,
       ...policy.writePaths,
       ...(policy.protectedPathRules ?? []),
+      // A Bash rule's cwd is matched as a path pattern.
+      ...(policy.tools.bash ?? []).flatMap(({ cwd, decision }) =>
+        cwd === undefined ? [] : [{ pattern: cwd, decision }],
+      ),
     ]),
     ...scopeRules,
   ];
@@ -1960,6 +2054,7 @@ function analyzeCommand(
   decision?: DecisionWithPath;
   trace?: BashPathReferenceTrace;
 } {
+  traceSink?.commands?.push({ pos: command.pos, state });
   const commandName = staticWordValue(command.name);
   const tokens = classifyCommandTokens(
     command,

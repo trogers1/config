@@ -6,6 +6,7 @@ import {
 import { classifyShell } from "../shell/classify";
 import {
   analyzeBashPathReferences,
+  commandLocations,
   decideBashPathReferences,
   decideProtectedBashPathReferences,
   type BashPathReferenceTrace,
@@ -21,10 +22,11 @@ import { terminalSafeText } from "./terminalText";
 import {
   appendPolicySteering,
   denialReasons,
-  decisionSegments,
+  decisionSegmentEntries,
   evaluateBash,
   formatDecision,
   formatParsedCommands,
+  isCdCommand,
   reachedPathHeading,
 } from "./messages";
 
@@ -148,6 +150,11 @@ export type BashGateEvaluation = {
   commands: string[];
   /** The raw shell segments `commands` normalizes, index for index. */
   segments: string[];
+  /**
+   * The directory each segment runs in, index for index, or undefined when
+   * the gate's `cd` tracking cannot tell.
+   */
+  segmentCwds: Array<string | undefined>;
   protectedPathDecision: ReturnType<typeof decideProtectedBashPathReferences>;
   readValidationError: string | undefined;
   pathDecision: ReturnType<typeof decideBashPathReferences>;
@@ -155,6 +162,11 @@ export type BashGateEvaluation = {
   pathTraces: readonly BashPathReferenceTrace[];
   nonAuthorableAsks: readonly string[];
   commandDecisions: PolicyDecision[];
+  /**
+   * Whether the command runs outside the kernel sandbox: it parsed
+   * cleanly and a `sandbox: "off"` rule decided every segment but `cd`.
+   */
+  unsandboxed: boolean;
 };
 
 /**
@@ -169,8 +181,14 @@ function evaluateBashGate(
   activePolicy: ProfilePolicy,
 ): BashGateEvaluation {
   const parseErrors = classifyShell(command).errors;
-  const segments = decisionSegments({ command });
+  const entries = decisionSegmentEntries({ command });
+  const segments = entries.map(({ text }) => text);
   const commands = segments.map(normalizeCommandForDecision);
+  const locations = commandLocations({ command, startupCwd, cwd });
+  const segmentCwds = entries.map(({ pos }) => {
+    const state = locations.find((location) => location.pos === pos)?.state;
+    return state?.known ? state.cwd : undefined;
+  });
   const pathSegments = effectivePathAnalysisSegments(command);
   const protectedPathDecision = decideProtectedBashPathReferences(
     pathSegments,
@@ -212,8 +230,22 @@ function evaluateBashGate(
     : (pathAnalysis.trace ?? deniedPathAnalysis.trace);
   const commandDecisions =
     segments.length > 0
-      ? segments.map((segment) => evaluateBash({ segment, activePolicy }))
+      ? segments.map((segment, index) =>
+          evaluateBash({
+            segment,
+            activePolicy,
+            location: { cwd: segmentCwds[index], startupCwd },
+          }),
+        )
       : [evaluateBash({ segment: "", activePolicy })];
+  const unsandboxed =
+    parseErrors.length === 0 &&
+    commandDecisions.some(({ rule }) => rule?.sandbox === "off") &&
+    commandDecisions.every(
+      ({ rule }, index) =>
+        rule?.sandbox === "off" ||
+        isCdCommand({ command: commands[index] ?? "" }),
+    );
   // Keep the decision's short-circuit semantics, but collect the complete
   // concrete trace separately for the request-level ASK editor. This avoids
   // re-analyzing (and potentially resolving relative paths differently) in
@@ -238,6 +270,7 @@ function evaluateBashGate(
     parseErrors,
     commands,
     segments,
+    segmentCwds,
     protectedPathDecision,
     readValidationError,
     pathDecision,
@@ -245,6 +278,7 @@ function evaluateBashGate(
     pathTraces,
     nonAuthorableAsks,
     commandDecisions,
+    unsandboxed,
   };
 }
 
@@ -369,7 +403,6 @@ export function decideBash({
     resolution: resolveBashEvaluation({
       command,
       evaluation,
-      activePolicy,
       implicitAskDecision,
     }),
     evaluation,
@@ -379,12 +412,10 @@ export function decideBash({
 function resolveBashEvaluation({
   command,
   evaluation,
-  activePolicy,
   implicitAskDecision,
 }: {
   readonly command: string;
   readonly evaluation: BashGateEvaluation;
-  readonly activePolicy: ProfilePolicy;
   readonly implicitAskDecision: ImplicitAskDecision;
 }): BashGateResolution {
   const {
@@ -414,7 +445,7 @@ function resolveBashEvaluation({
       kind: "deny",
       decidedBy: "path-rule",
       reason: appendPolicySteering({
-        reason: `Bash path reference denied by policy.\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands(command, activePolicy)}\n\nPath:\n${pathDecision.path}\n\nMatched policy path:\n${pathDecision.matchPath}`,
+        reason: `Bash path reference denied by policy.\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands({ commands: evaluation.commands, decisions })}\n\nPath:\n${pathDecision.path}\n\nMatched policy path:\n${pathDecision.matchPath}`,
         rules: [pathDecision.rule],
       }),
     };
@@ -425,7 +456,7 @@ function resolveBashEvaluation({
       kind: "deny",
       decidedBy: "command-rule",
       reason: appendPolicySteering({
-        reason: `${denialReasons.explicitCommandRule}\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands(command, activePolicy)}`,
+        reason: `${denialReasons.explicitCommandRule}\n\nRaw command:\n${command}\n\nParsed command segments:\n${formatParsedCommands({ commands: evaluation.commands, decisions })}`,
         rules: decisions
           .filter(({ decision }) => decision === "deny")
           .map(({ rule }) => rule),

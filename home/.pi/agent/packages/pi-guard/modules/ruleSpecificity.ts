@@ -3,10 +3,28 @@ import type { ReadPathRule } from "./policyHelpers";
 export type Specificity = {
   literalSegments: number;
   literalCharacters: number;
+  /**
+   * How specific a rule's scope is (a Bash rule's `cwd`), compared only
+   * between rules whose own patterns tie. A rule without a scope ranks below
+   * any scoped rule.
+   */
+  scope?: Specificity;
 };
 
-type TiebreakReason =
-  "literal-segments" | "literal-characters" | "composition-order";
+export type TiebreakReason =
+  "literal-segments" | "literal-characters" | "scope" | "composition-order";
+
+const unscoped = { literalSegments: -1, literalCharacters: -1 };
+
+function comparePatternSpecificity(
+  left: Specificity,
+  right: Specificity,
+): number {
+  if (left.literalSegments !== right.literalSegments) {
+    return left.literalSegments - right.literalSegments;
+  }
+  return left.literalCharacters - right.literalCharacters;
+}
 
 type ScoredRule = Specificity & {
   index: number;
@@ -20,13 +38,14 @@ export type RankedItem<T> = {
 };
 
 function compareSpecificity(left: ScoredRule, right: ScoredRule): number {
-  if (left.literalSegments !== right.literalSegments) {
-    return left.literalSegments - right.literalSegments;
-  }
-  if (left.literalCharacters !== right.literalCharacters) {
-    return left.literalCharacters - right.literalCharacters;
-  }
-  return left.index - right.index;
+  return (
+    comparePatternSpecificity(left, right) ||
+    comparePatternSpecificity(
+      left.scope ?? unscoped,
+      right.scope ?? unscoped,
+    ) ||
+    left.index - right.index
+  );
 }
 
 function tiebreakReason(
@@ -38,6 +57,14 @@ function tiebreakReason(
   }
   if (winner.literalCharacters !== loser.literalCharacters) {
     return "literal-characters";
+  }
+  if (
+    comparePatternSpecificity(
+      winner.scope ?? unscoped,
+      loser.scope ?? unscoped,
+    ) !== 0
+  ) {
+    return "scope";
   }
   return "composition-order";
 }

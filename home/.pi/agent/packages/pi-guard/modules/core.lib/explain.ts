@@ -16,7 +16,11 @@ import {
   type Rule,
   decisionStrictness,
 } from "../policyHelpers";
-import { type RankedItem, type Specificity } from "../ruleSpecificity";
+import {
+  type RankedItem,
+  type Specificity,
+  type TiebreakReason,
+} from "../ruleSpecificity";
 import { loadRawProfileConfig, type RawProfileConfig } from "../profileConfig";
 import { builtinCompositionChain } from "../profiles.lib";
 import type { ReadPathMatch } from "../ruleEditorDomain";
@@ -133,7 +137,10 @@ type RuleExplanation = {
   decision: Decision;
   score: Specificity;
   index: number;
-  tiebreak?: "literal-segments" | "literal-characters" | "composition-order";
+  tiebreak?: TiebreakReason;
+  /** A Bash rule's working-directory scope. */
+  cwd?: string;
+  sandbox?: "off";
 };
 
 type DisplayableRule = {
@@ -141,7 +148,18 @@ type DisplayableRule = {
   pattern?: string;
   match?: Record<string, string>;
   pathMatch?: ReadPathMatch | undefined;
+  cwd?: string;
+  sandbox?: "off";
 };
+
+/** A Bash rule's scope and sandbox setting, as shown after its pattern. */
+function bashRuleScope({
+  rule,
+}: {
+  readonly rule: Pick<RuleExplanation, "cwd" | "sandbox">;
+}): string {
+  return `${rule.cwd === undefined ? "" : ` cwd=${rule.cwd}`}${rule.sandbox === undefined ? "" : ` sandbox=${rule.sandbox}`}`;
+}
 
 export type PermissionExplanation = {
   tool: string;
@@ -405,7 +423,11 @@ function explainBashPermission({
       const segment = segments[index];
       if (segment === undefined)
         throw new Error(`Bash evaluation has no raw segment for '${command}'`);
-      const ranked = rankCommandRules({ segment, rules });
+      const ranked = rankCommandRules({
+        segment,
+        rules,
+        location: { cwd: evaluation.segmentCwds[index], startupCwd },
+      });
       const winner = ranked[0];
       return {
         segment: command,
@@ -462,6 +484,11 @@ function explainBashPermission({
       `Bash path-reference rule: [${pathLayer.pathRule.decision}] ${pathLayer.pathRule.pattern}`,
     );
   }
+
+  if (evaluation.unsandboxed)
+    notes.push(
+      'Runs outside the kernel sandbox: a sandbox "off" rule decides every command but cd.',
+    );
 
   if (resolution.kind === "ask" && resolution.decidedBy === "parse-error")
     notes.push(
@@ -531,6 +558,10 @@ function ruleExplanation<T extends DisplayableRule>(
     score: ranked.score,
     index: ranked.index,
     tiebreak: ranked.tiebreak,
+    ...(ranked.item.cwd === undefined ? {} : { cwd: ranked.item.cwd }),
+    ...(ranked.item.sandbox === undefined
+      ? {}
+      : { sandbox: ranked.item.sandbox }),
   };
 }
 
@@ -647,7 +678,7 @@ export function formatExplanation(explanation: PermissionExplanation): string {
     const winner = explanation.winner;
     const tiebreak = winner.tiebreak ? ` (tiebreak: ${winner.tiebreak})` : "";
     lines.push(
-      `Winner: [${winner.decision}] ${winner.pattern} (pathMatch=${winner.pathMatch ?? "glob"}, segments=${winner.score.literalSegments}, chars=${winner.score.literalCharacters}, index=${winner.index})${tiebreak}`,
+      `Winner: [${winner.decision}] ${winner.pattern}${bashRuleScope({ rule: winner })} (pathMatch=${winner.pathMatch ?? "glob"}, segments=${winner.score.literalSegments}, chars=${winner.score.literalCharacters}, index=${winner.index})${tiebreak}`,
     );
   }
 
@@ -671,7 +702,7 @@ export function formatExplanation(explanation: PermissionExplanation): string {
     lines.push("Matches:");
     for (const match of explanation.matches) {
       lines.push(
-        `  [${match.decision}] ${match.pattern} (segments=${match.score.literalSegments}, chars=${match.score.literalCharacters}, index=${match.index})`,
+        `  [${match.decision}] ${match.pattern}${bashRuleScope({ rule: match })} (segments=${match.score.literalSegments}, chars=${match.score.literalCharacters}, index=${match.index})`,
       );
     }
   } else {

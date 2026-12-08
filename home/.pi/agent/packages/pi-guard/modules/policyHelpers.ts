@@ -201,6 +201,13 @@ const decisionRuleProperties = {
   guidance: Type.Optional(Type.String()),
 };
 
+/**
+ * A path rule's pattern. Another account's `~name` is rejected: Guard
+ * expands only the user's own `~`, so such a rule would silently match
+ * nothing.
+ */
+const pathPatternSchema = Type.String({ pattern: ownHomeOnlyPattern });
+
 export const ruleSchema = Type.Object(
   {
     pattern: Type.String(),
@@ -209,6 +216,22 @@ export const ruleSchema = Type.Object(
         Type.Literal("date-display"),
         Type.Literal("xcode-development"),
       ]),
+    ),
+    // Matched like a path rule's pattern against the directory each command
+    // runs in, as the gate's `cd` tracking reaches it.
+    cwd: Type.Optional(
+      Type.String({
+        pattern: ownHomeOnlyPattern,
+        minLength: 1,
+        description:
+          "Path pattern the command's working directory must match, with path-rule syntax.",
+      }),
+    ),
+    sandbox: Type.Optional(
+      Type.Literal("off", {
+        description:
+          "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern.",
+      }),
     ),
     ...decisionRuleProperties,
   },
@@ -219,13 +242,6 @@ const protectedDecisionSchema = Type.Union([
   Type.Literal("allow"),
   Type.Literal("deny"),
 ]);
-
-/**
- * A path rule's pattern. Another account's `~name` is rejected: Guard
- * expands only the user's own `~`, so such a rule would silently match
- * nothing.
- */
-const pathPatternSchema = Type.String({ pattern: ownHomeOnlyPattern });
 
 const protectedPathRuleSchema = Type.Object(
   {
@@ -675,7 +691,31 @@ export function parseProfilePolicy({
   });
   assertNoProtectedPathRuleConflicts(policy.protectedPathRules ?? []);
   assertSandboxConfig(policy);
+  assertUnsandboxedBashRules({ rules: policy.tools.bash ?? [] });
   return policy;
+}
+
+/**
+ * A rule that runs commands outside the kernel sandbox names one exact
+ * command and where it runs, so it cannot grow to cover other commands or
+ * other projects' code.
+ */
+function assertUnsandboxedBashRules({
+  rules,
+}: {
+  readonly rules: readonly Rule[];
+}): void {
+  for (const rule of rules) {
+    if (rule.sandbox !== "off") continue;
+    if (rule.cwd === undefined)
+      throw new Error(
+        `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" without a cwd`,
+      );
+    if (/[*?]/.test(rule.pattern))
+      throw new Error(
+        `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" but its pattern has a wildcard; name one exact command`,
+      );
+  }
 }
 
 function assertResolvedProfileSemantics({
@@ -1291,11 +1331,12 @@ function collectRuleConflicts({
 }): void {
   forEachConflictingPair(
     rules,
-    (rule) => rule.pattern,
+    // Rules for different working directories decide different requests.
+    (rule) => JSON.stringify([rule.pattern, rule.cwd ?? null]),
     (first, second) => {
       conflicts.push({
         profileName,
-        message: `Profile '${profileName}' has conflicting ${toolName} rules for pattern '${first.pattern}': '${first.decision}' conflicts with later '${second.decision}'.`,
+        message: `Profile '${profileName}' has conflicting ${toolName} rules for pattern '${first.pattern}'${first.cwd === undefined ? "" : ` in cwd '${first.cwd}'`}: '${first.decision}' conflicts with later '${second.decision}'.`,
       });
     },
   );
