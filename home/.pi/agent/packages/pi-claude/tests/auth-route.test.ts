@@ -593,6 +593,8 @@ for (const scenario of [
       expect(assistant.errorMessage).toContain(
         "parent-marked tool progress is not an approved heartbeat",
       );
+      // The fixture omits `heartbeat: true`; the diagnostic names that gap.
+      expect(assistant.errorMessage).toContain('schema mismatch: "/heartbeat" required');
       expect(assistant.errorMessage).not.toMatch(
         /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
       );

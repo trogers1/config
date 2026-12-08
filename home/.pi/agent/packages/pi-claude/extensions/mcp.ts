@@ -8,7 +8,7 @@ import {
 import type { Tool, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { parseJson, validateJsonObject } from "./validation.ts";
+import { boundedQuotedIdentity, parseJson, validateJsonObject } from "./validation.ts";
 import { isDeepStrictEqual } from "node:util";
 
 export const MCP_NAME = "pi";
@@ -209,8 +209,31 @@ export function createRendezvous({
       let id = event.tool_use_id;
       let hook = false;
       if (event.parent_tool_use_id !== null) {
-        if (!Value.Check(HeartbeatSchema, event))
-          throw new Error("pi-claude: parent-marked tool progress is not an approved heartbeat");
+        if (!Value.Check(HeartbeatSchema, event)) {
+          // Report only field names and failed rules so a changed CLI heartbeat
+          // shape can be identified; values may carry session or tool identity.
+          const mismatches = [
+            ...new Set(
+              Value.Errors(HeartbeatSchema, event).flatMap((error) => {
+                const fields =
+                  error.keyword === "required"
+                    ? error.params.requiredProperties
+                    : error.keyword === "additionalProperties"
+                      ? error.params.additionalProperties
+                      : undefined;
+                const paths = Array.isArray(fields)
+                  ? fields.map((field) => `/${String(field)}`)
+                  : [error.instancePath || "/"];
+                return paths.map(
+                  (path) => `${boundedQuotedIdentity({ identity: path })} ${error.keyword}`,
+                );
+              }),
+            ),
+          ];
+          throw new Error(
+            `pi-claude: parent-marked tool progress is not an approved heartbeat (schema mismatch: ${mismatches.slice(0, 8).join(", ")}${mismatches.length > 8 ? ", ..." : ""}). Values are omitted.`,
+          );
+        }
         id = event.parent_tool_use_id;
         hook = TOOL_HOOK_EVENTS.has(event.tool_name);
         const prefix = hook ? `hook-${event.tool_name}-${id}-heartbeat-` : `${id}-heartbeat-`;
