@@ -1349,7 +1349,7 @@ export function createExtensionHarness(
   /** Observe the permission modal created by an in-flight callTool. */
   async function waitForPermissionChoice(): Promise<{
     choose: (choice: AskPermissionChoice) => void;
-    render: () => string[];
+    render: () => readonly string[];
   }> {
     const modal = await nextCustom();
     const rendered =
@@ -1370,7 +1370,7 @@ export function createExtensionHarness(
   /** Observe a visible rule form and drive it with user-like key and text input. */
   /** Observe any custom modal and drive it through its public UI surface. */
   async function waitForCustomModal(): Promise<{
-    render: (width?: number) => string[];
+    render: (width?: number) => readonly string[];
     press: (key: string) => void;
     type: (text: string) => void;
     paste: (text: string) => void;
@@ -1394,7 +1394,7 @@ export function createExtensionHarness(
 
   /** Drive the shared General component through its real keyboard interface. */
   async function waitForProfileGeneralForm(): Promise<{
-    render: (width?: number) => string[];
+    render: (width?: number) => readonly string[];
     press: (key: string) => void;
     type: (text: string) => void;
   }> {
@@ -1405,7 +1405,7 @@ export function createExtensionHarness(
   }
 
   async function waitForRuleForm(): Promise<{
-    render: (width?: number) => string[];
+    render: (width?: number) => readonly string[];
     press: (key: string) => void;
     type: (text: string) => void;
     paste: (text: string) => void;
@@ -1418,7 +1418,7 @@ export function createExtensionHarness(
    * its stable result IDs, rather than its rendered labels.
    */
   async function waitForProfileAuthoringOverview(): Promise<{
-    render: (width?: number) => string[];
+    render: (width?: number) => readonly string[];
     choose: ({
       selection,
     }: {

@@ -131,8 +131,8 @@ describe("shell search policy", () => {
   });
 
   it("still injects deny globs for an allowed directory with a denied descendant", () => {
-    // rg's paths under a root inside its cwd are relative to that cwd, so the
-    // relative rule is re-spelled there (plus its absolute fallback).
+    // Pi's grep runs rg inside a directory root, so the relative rule is
+    // re-spelled relative to that root (plus its absolute fallback).
     const directory = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-search-")),
     );
@@ -149,7 +149,7 @@ describe("shell search policy", () => {
       }),
     ).toBeUndefined();
     expect(input.glob).toBe(
-      `!{**${path.join(directory, "safe/.env.secret")},safe/.env.secret}`,
+      `!{**${path.join(directory, "safe/.env.secret")},.env.secret}`,
     );
   });
 

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { parse, type Command } from "unbash";
 import { isRipgrepCommand, ripgrepArguments } from "./classify";
 import {
@@ -114,7 +114,10 @@ export function injectGrepProtectedPathGlob({
   readonly input: { path?: string; glob?: string };
   /** The cwd the tool resolves a relative path from. */
   readonly cwd: string;
-  /** The working directory the tool's ripgrep process runs in. */
+  /**
+   * The tool process's working directory: where ripgrep runs for a file
+   * root. A directory root is searched from inside it (see below).
+   */
   readonly searchCwd: string;
   readonly startupCwd: string;
   readonly protectedPathRules: readonly ProtectedPathRule[];
@@ -128,13 +131,19 @@ export function injectGrepProtectedPathGlob({
   // Pi's grep refuses a path that does not exist ("Path not found")
   // before it runs ripgrep, so a missing root is searched by nothing.
   const root = resolveToolPath({ requestedPath: input.path, cwd });
+  // Pi's grep runs ripgrep inside a directory root and searches `.` there,
+  // so model that call: ripgrep reports and matches --glob against paths
+  // relative to the root. A file root is searched from the tool's cwd.
+  const search = !existsSync(root)
+    ? { roots: [], cwd, searchCwd }
+    : statSync(root).isDirectory()
+      ? { roots: ["."], cwd: root, searchCwd: root }
+      : { roots: [root], cwd, searchCwd };
   let exclusion: string;
   try {
     exclusion = combinedExclusionGlob({
       globs: protectedSearchGlobs({
-        roots: existsSync(root) ? [root] : [],
-        cwd,
-        searchCwd,
+        ...search,
         startupCwd,
         protectedPathRules,
       }),
