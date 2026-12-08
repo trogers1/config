@@ -75,6 +75,7 @@ const ruleSetNameList = [
   "ruleset:rust-test",
   "ruleset:rust-dep-management",
   "ruleset:xcode-development",
+  "ruleset:maestro-deps",
   "ruleset:vitest",
   "ruleset:docs-write",
   "ruleset:test-write-protection",
@@ -177,6 +178,10 @@ function createRuleSetRegistry({
       sandboxDenialHints: [
         cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
       ],
+    },
+    "ruleset:maestro-deps": {
+      policy: {},
+      runtimeRequirements: ["maestro-deps"],
     },
     "ruleset:vitest": {
       policy: { tools: { bash: vitestRules } },

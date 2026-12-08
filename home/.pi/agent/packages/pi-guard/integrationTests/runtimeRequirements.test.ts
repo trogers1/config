@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   emptyResolvedRuntime,
   finalizeResolvedProfile,
@@ -107,6 +107,7 @@ afterEach(async () => {
   setSandboxBackendForTesting(undefined);
   delete process.env.PI_GUARD_PROFILE_CONFIG;
   delete process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS;
+  vi.unstubAllEnvs();
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -248,6 +249,97 @@ describe("runtime requirement sandbox resolution", () => {
       onlyPreparedSpecification({ specifications }).filesystem.writeAllowRoots,
     ).not.toContain(path.resolve(startupCwd, "node_modules/.vite-temp"));
   });
+
+  it.each([false, true])(
+    "grants only Maestro's dependency and log directories when selected=%s",
+    async (enabled) => {
+      const specifications: SandboxSpec[] = [];
+      setSandboxBackendForTesting(recordingBackend({ specifications }));
+      writeProfileConfig({
+        extendsProfiles: [
+          "builtin:default",
+          ...(enabled ? ["ruleset:maestro-deps"] : []),
+        ],
+      });
+      await invokeBashThroughExtension({
+        startupCwd: process.cwd(),
+        command: "pwd",
+      });
+      const roots = onlyPreparedSpecification({ specifications }).filesystem
+        .writeAllowRoots;
+      const expectedRoots = [".maestro/deps", "Library/Logs/maestro"].map(
+        (relative) => path.join(os.homedir(), relative),
+      );
+      for (const expected of expectedRoots) {
+        const parent = path.dirname(expected);
+        expect(roots).not.toContain(parent);
+        expect(
+          roots.filter((root) => root.startsWith(`${parent}${path.sep}`)),
+        ).toEqual(enabled ? [expected] : []);
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "lets Maestro create per-run logs without opening neighboring logs",
+    async () => {
+      // Exercise real Seatbelt using a disposable home, without starting Maestro.
+      const home = fs.realpathSync(
+        fs.mkdtempSync(path.join(import.meta.dirname, ".maestro-home-")),
+      );
+      const workspace = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), "pi-maestro-workspace-")),
+      );
+      temporaryDirectories.push(home, workspace);
+      vi.stubEnv("HOME", home);
+      const logs = path.join(home, "Library/Logs");
+      fs.mkdirSync(logs, { recursive: true });
+      writeProfileConfig({
+        extendsProfiles: ["builtin:default", "ruleset:maestro-deps"],
+      });
+      const previous = process.cwd();
+      const harness = (() => {
+        process.chdir(workspace);
+        try {
+          return createExtensionHarness({
+            contextCwd: workspace,
+            confirm: true,
+          });
+        } finally {
+          process.chdir(previous);
+        }
+      })();
+      await harness.start();
+      try {
+        async function bash({ command }: { command: string }) {
+          const call = harness.createToolCall({
+            toolName: "bash",
+            input: { command },
+          });
+          const gate = await harness.callTool(call);
+          expect(gate?.block, gate?.reason).not.toBe(true);
+          return await harness.executeTool({
+            name: "bash",
+            params: call.input,
+            toolCallId: call.toolCallId,
+          });
+        }
+        const log = "maestro/run/probe.log";
+        expect(
+          await bash({
+            command: `mkdir -p ~/Library/Logs/maestro/run && touch ~/Library/Logs/${log}`,
+          }),
+        ).toMatchObject({ details: { exitCode: 0 } });
+        expect(fs.existsSync(path.join(logs, log))).toBe(true);
+        expect(
+          await bash({ command: "mkdir ~/Library/Logs/unrelated-probe" }),
+        ).toMatchObject({ details: { exitCode: 1 }, isError: true });
+        expect(fs.existsSync(path.join(logs, "unrelated-probe"))).toBe(false);
+      } finally {
+        await harness.shutdown();
+      }
+    },
+  );
 
   it("treats an explicitly empty subagent scope as unscoped", async () => {
     const specifications: SandboxSpec[] = [];

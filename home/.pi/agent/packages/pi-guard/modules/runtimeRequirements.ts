@@ -102,6 +102,13 @@ const runtimeRequirementDefinitions = [
     },
   ],
   [
+    "maestro-deps",
+    {
+      sandboxWritePaths: ["~/.maestro/deps", "~/Library/Logs/maestro"],
+      protectedPathPatterns: [],
+    },
+  ],
+  [
     "vitest-vite-temp",
     {
       sandboxWritePaths: vitestViteTemporaryWritePaths,
