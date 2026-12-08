@@ -2,7 +2,7 @@
 name: planner
 description: Creates implementation plans from context and requirements
 tools: read, grep, find, ls
-model: glm-5.3
+tier: default
 profile: builtin:read-only
 ---
 

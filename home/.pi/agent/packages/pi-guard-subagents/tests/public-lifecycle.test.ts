@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { loadRegistry } from "../extensions/interactive/registry.ts";
+import { singleModelProfile, writeModelProfiles } from "./fixtures/model-profiles.ts";
 import {
 	parseOrThrow,
 	RegistrySchema,
@@ -219,6 +220,8 @@ function configureAgentDir(work: string, port: number): string {
 			},
 		}),
 	);
+	const model = `${LOCAL_PARENT_MODEL.provider}/${LOCAL_PARENT_MODEL.id}`;
+	writeModelProfiles({ agentDir, profiles: { default: "local", profiles: { local: singleModelProfile({ model }) } } });
 	return agentDir;
 }
 
@@ -2604,6 +2607,154 @@ describe("installed Pi public orchestration lifecycle", () => {
 			rmSync(work, { recursive: true, force: true });
 		}
 	}, 35_000);
+
+	it("launches tier-backed agents on the parent's current profile while a resumed child keeps its loadout", async () => {
+		const work = mkdtempSync(join(tmpdir(), "pi-guard-tier-launch-"));
+		const parentModel = `${LOCAL_PARENT_MODEL.provider}/${LOCAL_PARENT_MODEL.id}`;
+		const reviewModels = { first: "review-first", second: "review-second" } as const;
+		const qualified = ({ id }: { id: string }) => `${LOCAL_PARENT_MODEL.provider}/${id}`;
+		mkdirSync(join(work, ".pi", "agents"), { recursive: true });
+		writeFileSync(
+			join(work, ".pi", "agents", "reviewer.md"),
+			"---\nname: reviewer\ndescription: tier probe\ntools: read\ntier: review\nprofile: builtin:read-only\n---\nReport briefly.\n",
+		);
+		const launch = ({ task, id }: { task: string; id: string }) => ({
+			name: "subagent",
+			args: { agent: "reviewer", task, cwd: work, agentScope: "project", confirmProjectAgents: false },
+			id,
+		});
+		// The provider answers each child by the newest marker it carries.
+		const childModels: Record<"first" | "second" | "resumed", string[]> = { first: [], second: [], resumed: [] };
+		let firstName: string | undefined;
+		const server = createServer(async (request, response) => {
+			const body = await readJsonBody(request);
+			const { model } = parseOrThrow(ProviderRequestSchema, body, "local provider request");
+			const serialized = JSON.stringify(messages(body));
+			if (toolNames(body).includes("subagent")) {
+				if (serialized.includes("PUBLIC_TIER_SECOND")) {
+					if (!serialized.includes("resume-tier")) {
+						if (!firstName) throw new Error("first child name not recorded before the switch");
+						return toolCall({
+							response,
+							name: "subagent_message",
+							args: { name: firstName, message: "TIER_RESUME" },
+							id: "resume-tier",
+						});
+					}
+					if (!serialized.includes("launch-tier-second"))
+						return toolCall({ response, ...launch({ task: "TIER_SECOND", id: "launch-tier-second" }) });
+					return text(response, "parent waiting");
+				}
+				if (toolResultCount(body) === 0)
+					return toolCall({ response, ...launch({ task: "TIER_FIRST", id: "launch-tier-first" }) });
+				return text(response, "parent observed launch");
+			}
+			if (serialized.includes("TIER_RESUME")) childModels.resumed.push(model);
+			else if (serialized.includes("TIER_SECOND")) childModels.second.push(model);
+			else if (serialized.includes("TIER_FIRST")) childModels.first.push(model);
+			return text(response, "child done");
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("local provider did not bind");
+		const agentDir = configureAgentDir(work, address.port);
+		writeFileSync(
+			join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					[LOCAL_PARENT_MODEL.provider]: {
+						baseUrl: `http://127.0.0.1:${address.port}/v1`,
+						api: "openai-completions",
+						apiKey: "local",
+						models: [{ id: LOCAL_PARENT_MODEL.id }, ...Object.values(reviewModels).map((id) => ({ id }))],
+					},
+				},
+			}),
+		);
+		writeModelProfiles({
+			agentDir,
+			profiles: {
+				default: "first",
+				profiles: {
+					first: { ...singleModelProfile({ model: parentModel }), review: qualified({ id: reviewModels.first }) },
+					second: { ...singleModelProfile({ model: parentModel }), review: qualified({ id: reviewModels.second }) },
+				},
+			},
+		});
+		configureInstalledPackages(agentDir);
+		const socket = `pi-guard-tier-launch-${process.pid}`;
+		const session = `pi-guard-tier-launch-${process.pid}`;
+		sessions.push({ socket, session });
+		const command = [
+			`cd ${shellQuote(work)} &&`,
+			`PI_CODING_AGENT_DIR=${shellQuote(agentDir)}`,
+			`PI_GUARD_ACTIVE_PROFILE=${shellQuote("builtin:worker")}`,
+			"pi --tools subagent,subagent_message",
+			shellQuote("PUBLIC_TIER_LAUNCH"),
+		].join(" ");
+		const children = () => {
+			const root = join(work, ".pi", "orchestration");
+			if (!existsSync(root)) return [];
+			return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+				const candidate = join(root, entry.name, "registry.json");
+				return entry.isDirectory() && existsSync(candidate) ? loadRegistry(candidate).children : [];
+			});
+		};
+		const typeLine = ({ line }: { line: string }) => {
+			execFileSync("tmux", ["-L", socket, "send-keys", "-t", session, "-l", line]);
+			execFileSync("tmux", ["-L", socket, "send-keys", "-t", session, "Enter"]);
+		};
+		try {
+			execFileSync("tmux", ["-L", socket, "-f", "/dev/null", "new-session", "-d", "-s", session, "sh"]);
+			typeLine({ line: command });
+			const first = await waitFor(() => {
+				const child = children()[0];
+				return child?.state === CHILD_STATES.completed && child.delivered && childModels.first.length
+					? child
+					: undefined;
+			}, "first tier-backed child completion");
+			expect(first.loadoutSnapshot.model).toBe(qualified({ id: reviewModels.first }));
+			expect(childModels.first[0]).toBe(reviewModels.first);
+			firstName = first.name;
+
+			// Switch this parent's profile, then launch a new child and resume the first.
+			typeLine({ line: "/model-profile second" });
+			// The first Enter accepts the argument completion; the second submits.
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			execFileSync("tmux", ["-L", socket, "send-keys", "-t", session, "Enter"]);
+			await waitFor(
+				() =>
+					execFileSync("tmux", ["-L", socket, "capture-pane", "-p", "-t", session], { encoding: "utf8" }).includes(
+						"models: second",
+					) || undefined,
+				"profile switch status",
+			);
+			typeLine({ line: "PUBLIC_TIER_SECOND" });
+			const settled = await waitFor(
+				() => {
+					const all = children();
+					const second = all.find((child) => child.sessionId !== first.sessionId);
+					const resumed = all.find(
+						(child) => child.sessionId === first.sessionId && child.attemptId !== first.attemptId,
+					);
+					return second && resumed && childModels.second.length && childModels.resumed.length
+						? { second, resumed }
+						: undefined;
+				},
+				"second launch and resumed child",
+				30_000,
+			);
+			expect(settled.second.loadoutSnapshot.model).toBe(qualified({ id: reviewModels.second }));
+			expect(childModels.second[0]).toBe(reviewModels.second);
+			expect(settled.resumed.loadoutSnapshot.model).toBe(qualified({ id: reviewModels.first }));
+			expect(childModels.resumed[0]).toBe(reviewModels.first);
+		} finally {
+			// Stop the parent and child panes before removing the files they write.
+			execFileSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+			await closeProvider(server);
+			rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+		}
+	}, 70_000);
 
 	it("stops a chain and delivers one failure when a real child pane disappears", async () => {
 		const work = mkdtempSync(join(tmpdir(), "pi-guard-chain-failure-"));

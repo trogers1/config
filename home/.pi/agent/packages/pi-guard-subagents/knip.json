@@ -6,7 +6,9 @@
 		"tests/fixtures/init-marker.ts",
 		"tests/fixtures/local-provider.ts",
 		"tests/fixtures/missing-question-identity.ts",
-		"tests/fixtures/provider-approval-probe.ts"
+		"tests/fixtures/provider-approval-probe.ts",
+		"tests/fixtures/slow-model-select.ts",
+		"tests/fixtures/transient-provider.ts"
 	],
-	"project": ["extensions/**/*.ts", "tests/**/*.ts", "*.config.js"]
+	"project": ["extensions/**/*.ts", "tests/**/*.ts", "*.config.cjs"]
 }

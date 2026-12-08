@@ -17,6 +17,16 @@ const generated = join(fixture, "home/.claude/skills");
 const env = { PATH: process.env.PATH, HOME: join(temp, "home"), XDG_STATE_HOME: join(temp, "state"), XDG_CONFIG_HOME: join(temp, "xdg") };
 const scoped = names.flatMap((name) => ["--skill", name]);
 const opaqueContent = "opaque generator fixture\n";
+const profilesPath = join(fixture, "home/.agents/model-profiles.json");
+const opencodePath = join(fixture, "xdg/opencode/opencode.jsonc");
+const fixtureProfile = ({ suffix }) => ({
+  main: `provider/main-${suffix}`, default: `default-${suffix}`, fast: `fast-${suffix}`,
+  review: `provider/review-${suffix}`, opencode: `provider/opencode-${suffix}`,
+});
+const writeProfiles = ({ fallback, extra = {} }) => writeFileSync(profilesPath, JSON.stringify({
+  default: fallback, profiles: { first: { ...fixtureProfile({ suffix: "a" }), ...extra }, second: fixtureProfile({ suffix: "b" }) },
+}));
+const opencodeConfig = ({ model }) => `{\n  // kept comment\n  "model": "${model}",\n  "agent": { "nested": { "model": "untouched" } },\n}\n`;
 
 function generate({ args, success = true }) {
   const pathAdapter = process.env.TEST_GENERATOR_WINDOWS_PATHS === "1"
@@ -39,11 +49,57 @@ function snapshot({ root }) {
 
 try {
   for (const path of [shared, generated, join(fixture, "home/.agents/agents"), join(fixture, "home/.agents/snippets"), dirname(env.HOME)]) mkdirSync(path, { recursive: true });
-  for (const path of ["scripts/generate-agent-config.mjs", "home/.claude/hooks/snippets.mjs"]) {
+  for (const path of ["scripts/generate-agent-config.mjs", "home/.claude/hooks/snippets.mjs", "home/.pi/agent/packages/pi-guard-subagents/extensions/model-profiles.ts", "home/.pi/agent/packages/pi-guard-subagents/package.json"]) {
     mkdirSync(dirname(join(fixture, path)), { recursive: true });
     cpSync(join(repo, path), join(fixture, path));
   }
+  writeProfiles({ fallback: "first" });
+  mkdirSync(dirname(opencodePath), { recursive: true });
+  writeFileSync(opencodePath, opencodeConfig({ model: "stale/model" }));
   generate({ args: [] });
+  generate({ args: ["--check"] });
+  // Only the top-level opencode model follows the default profile.
+  assert.equal(readFileSync(opencodePath, "utf8"), opencodeConfig({ model: "provider/opencode-a" }));
+  writeProfiles({ fallback: "second" });
+  const switched = generate({ args: ["--check"], success: false });
+  assert.ok(switched.stderr.includes("xdg/opencode/opencode.jsonc"));
+  assert.equal(readFileSync(opencodePath, "utf8"), opencodeConfig({ model: "provider/opencode-a" }), "check must not patch");
+  generate({ args: [] });
+  assert.equal(readFileSync(opencodePath, "utf8"), opencodeConfig({ model: "provider/opencode-b" }));
+  // The root property is edited structurally: comments, nested keys, CRLF, a
+  // non-BMP character before a trailing comma, escapes, and replacement-like
+  // model text survive.
+  const decoy = (model) => `{\r\n  /*\r\n  "model": "comment",\r\n  */\r\n  "agent": { "model": "nested 🚀" },\r\n  // "model": "line",\r\n  "model": ${JSON.stringify(model)},\r\n}\r\n`;
+  writeFileSync(opencodePath, decoy('esc\\"aped'));
+  writeProfiles({ fallback: "first", extra: { opencode: "provider/$&-$1" } });
+  generate({ args: [] });
+  assert.equal(readFileSync(opencodePath, "utf8"), decoy("provider/$&-$1"));
+  generate({ args: ["--check"] });
+  for (const ambiguous of [
+    `{ "model": "a", "model": "b" }`,
+    `{ "agent": { "model": "a" } }`,
+    `{ "model": "a" `,
+    // A non-string root occurrence still counts, so the string one is ambiguous.
+    `{ "model": {}, "model": "old" }`,
+    // Comments separate tokens; they never join them.
+    `{ "model": "a", "flag": tr/* gap */ue }`,
+    // Only a comma after a member is a trailing comma; an empty element is invalid.
+    `{ "model": "a", "items": [,] }`,
+  ]) {
+    writeFileSync(opencodePath, ambiguous);
+    const refused = generate({ args: [], success: false });
+    assert.ok(refused.stderr.includes("opencode.jsonc"), refused.stderr);
+    assert.equal(readFileSync(opencodePath, "utf8"), ambiguous, "refused input must stay unchanged");
+  }
+  writeFileSync(opencodePath, opencodeConfig({ model: "provider/opencode-b" }));
+  // Inherited object properties are not profile names.
+  for (const invalid of [{ extra: { unknown: "x" } }, { fallback: "missing" }, { fallback: "constructor" }, { fallback: "__proto__" }]) {
+    writeProfiles({ fallback: "first", ...invalid });
+    const rejected = generate({ args: [], success: false });
+    assert.ok(rejected.stderr.includes("model-profiles.json"), rejected.stderr);
+    assert.equal(readFileSync(opencodePath, "utf8"), opencodeConfig({ model: "provider/opencode-b" }), "invalid profiles must fail before publication");
+  }
+  writeProfiles({ fallback: "second" });
   generate({ args: ["--check"] });
 
   const externalAgents = ["home/.claude/agents", "home/.pi/agent/packages/pi-guard-subagents/agents"].map((root) => join(fixture, root, "synced.md"));
@@ -128,6 +184,9 @@ try {
   cpSync(join(repo, "home/.agents/snippets", `${snippet.id}.md`), snippetSource);
   generate({ args: [] });
   generate({ args: ["--check"] });
+  // Pi resolves the tier per process; Claude gets its fixed model for the tier.
+  assert.match(readFileSync(join(fixture, "home/.pi/agent/packages/pi-guard-subagents/agents/fixture-agent.md"), "utf8"), /^tier: default$/m);
+  assert.match(readFileSync(join(fixture, "home/.claude/agents/fixture-agent.md"), "utf8"), /^model: opus$/m);
   const generatedOwnership = JSON.parse(readFileSync(ownershipPath, "utf8"));
   assert.ok(generatedOwnership.every((path) => !path.includes("\\")), "persisted ownership must use POSIX separators");
   assert.ok(generatedOwnership.includes(`home/.claude/skills/${snippet.id}`), "snippet ownership must identify its directory on every platform");

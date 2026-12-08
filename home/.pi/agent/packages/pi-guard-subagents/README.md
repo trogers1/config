@@ -22,7 +22,10 @@ pi install npm:@trogers1/pi-guard-subagents
 Use `pi install -l` instead to put either package in the current project's Pi
 settings. Pin releases for reproducible setups, for example
 `pi install npm:@trogers1/pi-guard@0.1.0` and
-`pi install npm:@trogers1/pi-guard-subagents@0.1.0`. Restart Pi after installation.
+`pi install npm:@trogers1/pi-guard-subagents@0.1.0`. Before restarting Pi, create
+`model-profiles.json` in Pi's agent directory (`~/.pi/agent`, or
+`$PI_CODING_AGENT_DIR` when set) as described under [Model profiles](#model-profiles):
+Pi refuses prompts while it is missing. This repository's setup links it for you.
 
 pi-guard is mandatory for delegation. Every child is launched with an explicit
 pi-guard extension and a snapshotted profile/loadout; launches fail closed if
@@ -172,12 +175,14 @@ pi-guard-subagents/
 ├── extensions/
 │   ├── index.ts          # the `subagent` tool
 │   ├── agents.ts         # agent discovery (builtin < user < project)
+│   ├── model-profiles.ts # model profile config and per-process selection
+│   ├── model-profile-command.ts # --model-profile flag and /model-profile
 │   └── handoff.ts        # handoff files, scope checks, files-changed extraction
 ├── agents/               # builtin agents, generated from home/.agents/agents (override by name in ~/.pi/agent/agents/)
-│   ├── scout.md          # fast read-only recon          → openai/gpt-5-nano
-│   ├── worker.md         # general implementation       → openai/gpt-5.4-mini
-│   ├── planner.md        # implementation plans         → default model
-│   └── reviewer.md       # code review                  → default model
+│   ├── scout.md          # fast read-only recon          → tier: fast
+│   ├── worker.md         # general implementation       → tier: default
+│   ├── planner.md        # implementation plans         → tier: default
+│   └── reviewer.md       # code review                  → tier: review
 └── prompts/              # workflow presets (slash commands)
     ├── implement.md
     ├── scout-and-plan.md
@@ -186,18 +191,61 @@ pi-guard-subagents/
 
 ## Agents
 
-| Agent      | Purpose                                | Model                 | Profile             | Tools                                  |
-| ---------- | -------------------------------------- | --------------------- | ------------------- | -------------------------------------- |
-| `scout`    | Fast recon, returns compressed context | `openai/gpt-5-nano`   | `builtin:read-only` | read, grep, find, ls, bash             |
-| `worker`   | General-purpose implementation         | `openai/gpt-5.4-mini` | `builtin:worker`    | (all defaults)                         |
-| `planner`  | Implementation plans                   | _(pi default)_        | `builtin:read-only` | read, grep, find, ls                   |
-| `reviewer` | Code review                            | _(pi default)_        | `builtin:read-only` | read, grep, find, ls, bash (read-only) |
+| Agent      | Purpose                                | Tier      | Profile             | Tools                                  |
+| ---------- | -------------------------------------- | --------- | ------------------- | -------------------------------------- |
+| `scout`    | Fast recon, returns compressed context | `fast`    | `builtin:read-only` | read, grep, find, ls, bash             |
+| `explore`  | Open-ended exploration                 | `default` | `builtin:read-only` | read, grep, find, ls, bash             |
+| `worker`   | General-purpose implementation         | `default` | `builtin:worker`    | (all defaults)                         |
+| `planner`  | Implementation plans                   | `default` | `builtin:read-only` | read, grep, find, ls                   |
+| `reviewer` | Code review                            | `review`  | `builtin:read-only` | read, grep, find, ls, bash (read-only) |
 
-Agents with no `model:` frontmatter inherit your pi default model. To change a
+An agent sets either `tier:` or a fixed `model:` (not both); with neither it
+inherits your pi default model. A tier resolves through the launching Pi
+process's model profile at launch (see below). To change a
 model or prompt, either edit the files here or drop a same-named file into
 `~/.pi/agent/agents/` (user agents override builtins). Project-local agents live
 in `.pi/agents/` and require `agentScope: "project"` or `"all"` plus a
 confirmation prompt.
+
+## Model profiles
+
+`~/.pi/agent/model-profiles.json` (setup links it to the repository's
+`home/.agents/model-profiles.json`) names profiles. Each maps the session's
+`main` model (`provider/model`), the `default`, `fast` and `review` subagent
+tiers, and the `opencode` model; `default` names the fallback profile. A minimal
+standalone file:
+
+```json
+{
+	"default": "mine",
+	"profiles": {
+		"mine": {
+			"main": "openai/gpt-6.2-sol",
+			"default": "openai/gpt-6.2-sol",
+			"fast": "openai/gpt-6.2-sol",
+			"review": "openai/gpt-6.2-sol",
+			"opencode": "openai/gpt-6.2-sol"
+		}
+	}
+}
+```
+
+Each Pi process selects one profile, independently of other processes:
+
+1. `--model-profile <name>` at startup, or `/model-profile <name>` mid-session;
+2. otherwise the repository default in `<git-common-dir>/pi-model-profile`,
+   shared by every worktree and never committed (`/model-profile --save-repo <name>`);
+3. otherwise the global `default`.
+
+A fresh session, including `/new`, switches to the profile's `main` model unless
+`--model` or `--provider` was given; a resumed or forked session keeps its
+recorded model. The status line shows `models: <name>`, and `/model-profile`
+with no argument shows the mapping. A selection snapshots its models, so edits
+to the file take effect at the next startup or `/model-profile`. An unknown
+profile, invalid config, or unavailable `main` model stops startup and refuses
+prompts instead of falling back. If `--save-repo` cannot publish the repository
+default, the session is left unchanged. The repository is the one containing
+the session directory; inherited `GIT_*` variables are ignored.
 
 ## Tool reference
 

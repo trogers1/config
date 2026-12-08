@@ -36,6 +36,8 @@ $Operation = if ($Verify) { 'verify' } elseif ($Status) { 'status' } elseif ($Un
 
 $PiLinks = @('settings.json', 'models.json', 'usage')
 $AgentLinks = @('skills', 'snippets')
+# Shared sources from home\.agents that Pi reads from its own agent directory.
+$PiSharedLinks = @('model-profiles.json')
 $PackageLinks = @('pi-claude', 'pi-guard', 'pi-webfetch', 'pi-usage', 'pi-guard-subagents', 'pi-skill-toggle')
 $ExtensionLinks = @('ask-user-question.ts', 'prompt-snippets')
 $ApprovedConflicts = @{}
@@ -157,6 +159,10 @@ function Preflight {
     $source = Join-Path $RepoDir "home\.agents\$item"
     if (-not (Test-Path -LiteralPath $source -PathType Container)) { Fail "Missing shared agent source: $source" }
   }
+  foreach ($item in $PiSharedLinks) {
+    $source = Join-Path $RepoDir "home\.agents\$item"
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { Fail "Missing shared Pi source: $source" }
+  }
   if (-not $BootstrapPiDeps) {
     $missing = $false
     foreach ($package in $PackageLinks) {
@@ -214,11 +220,13 @@ if ($Operation -eq 'install') {
   foreach ($item in $PackageLinks) { Preflight-LinkConflict (Join-Path $RepoDir "home\.pi\agent\packages\$item") (Join-Path $PackagesDir $item) }
   foreach ($item in $ExtensionLinks) { Preflight-LinkConflict (Join-Path $RepoDir "home\.pi\agent\extensions\$item") (Join-Path $ExtensionsDir $item) }
   foreach ($item in $AgentLinks) { Preflight-LinkConflict (Join-Path $RepoDir "home\.agents\$item") (Join-Path $AgentsDir $item) }
+  foreach ($item in $PiSharedLinks) { Preflight-LinkConflict (Join-Path $RepoDir "home\.agents\$item") (Join-Path $PiDir $item) }
   if ($BootstrapPiDeps) { Bootstrap-Dependencies }
   foreach ($item in $PiLinks) { Install-Link (Join-Path $RepoDir "home\.pi\agent\$item") (Join-Path $PiDir $item) "Pi $item" }
   foreach ($item in $PackageLinks) { Install-Link (Join-Path $RepoDir "home\.pi\agent\packages\$item") (Join-Path $PackagesDir $item) "Pi package $item" }
   foreach ($item in $ExtensionLinks) { Install-Link (Join-Path $RepoDir "home\.pi\agent\extensions\$item") (Join-Path $ExtensionsDir $item) "Pi extension $item" }
   foreach ($item in $AgentLinks) { Install-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $AgentsDir $item) "shared $item" }
+  foreach ($item in $PiSharedLinks) { Install-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $PiDir $item) "Pi shared $item" }
   Say 'Pi setup complete. The tmux/worktree workflow is not installed on native Windows.'
 } elseif ($Operation -eq 'uninstall') {
   Assert-SafeTargetAncestors
@@ -226,12 +234,14 @@ if ($Operation -eq 'install') {
   foreach ($item in $PackageLinks) { Uninstall-Link (Join-Path $RepoDir "home\.pi\agent\packages\$item") (Join-Path $PackagesDir $item) "Pi package $item" }
   foreach ($item in $ExtensionLinks) { Uninstall-Link (Join-Path $RepoDir "home\.pi\agent\extensions\$item") (Join-Path $ExtensionsDir $item) "Pi extension $item" }
   foreach ($item in $AgentLinks) { Uninstall-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $AgentsDir $item) "shared $item" }
+  foreach ($item in $PiSharedLinks) { Uninstall-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $PiDir $item) "Pi shared $item" }
 } elseif ($Operation -eq 'verify') {
   Assert-SafeTargetAncestors
   foreach ($item in $PiLinks) { Verify-Link (Join-Path $RepoDir "home\.pi\agent\$item") (Join-Path $PiDir $item) "Pi $item" }
   foreach ($item in $PackageLinks) { Verify-Link (Join-Path $RepoDir "home\.pi\agent\packages\$item") (Join-Path $PackagesDir $item) "Pi package $item" }
   foreach ($item in $ExtensionLinks) { Verify-Link (Join-Path $RepoDir "home\.pi\agent\extensions\$item") (Join-Path $ExtensionsDir $item) "Pi extension $item" }
   foreach ($item in $AgentLinks) { Verify-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $AgentsDir $item) "shared $item" }
+  foreach ($item in $PiSharedLinks) { Verify-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $PiDir $item) "Pi shared $item" }
   Say 'Verification passed.'
 } else {
   Assert-SafeTargetAncestors
@@ -239,4 +249,5 @@ if ($Operation -eq 'install') {
   foreach ($item in $PackageLinks) { Status-Link (Join-Path $RepoDir "home\.pi\agent\packages\$item") (Join-Path $PackagesDir $item) "Pi package $item" }
   foreach ($item in $ExtensionLinks) { Status-Link (Join-Path $RepoDir "home\.pi\agent\extensions\$item") (Join-Path $ExtensionsDir $item) "Pi extension $item" }
   foreach ($item in $AgentLinks) { Status-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $AgentsDir $item) "shared $item" }
+  foreach ($item in $PiSharedLinks) { Status-Link (Join-Path $RepoDir "home\.agents\$item") (Join-Path $PiDir $item) "Pi shared $item" }
 }

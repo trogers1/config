@@ -13,7 +13,7 @@ module.exports = tseslint.config(
 		},
 	},
 	{
-		files: ["*.config.js", ".dependency-cruiser.cjs"],
+		files: ["*.config.cjs", ".dependency-cruiser.cjs"],
 		rules: {
 			"@typescript-eslint/no-require-imports": "off",
 		},

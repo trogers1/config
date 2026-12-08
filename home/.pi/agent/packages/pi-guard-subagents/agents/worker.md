@@ -1,7 +1,7 @@
 ---
 name: worker
 description: General-purpose implementation agent with full capabilities and isolated context
-model: glm-5.3
+tier: default
 profile: builtin:worker
 ---
 

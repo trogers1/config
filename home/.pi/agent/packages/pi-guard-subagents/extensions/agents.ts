@@ -8,6 +8,8 @@
  *   description: What this agent does
  *   tools: read, grep, find, ls   (optional; default = pi defaults)
  *   model: zai/glm-5.2            (optional; default = pi default model)
+ *   tier: review                  (optional instead of model; resolved through
+ *                                  the process's active model profile)
  *   ---
  *
  *   System prompt body...
@@ -22,6 +24,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { parseSubagentTier, type ModelProfile, type SubagentTier } from "./model-profiles.ts";
 
 export type AgentScope = "builtin" | "user" | "project" | "all";
 type AgentSource = "builtin" | "user" | "project";
@@ -31,6 +34,8 @@ export interface AgentConfig {
 	description: string;
 	tools?: string[];
 	model?: string;
+	/** Model tier resolved through the active model profile; exclusive with `model`. */
+	tier?: SubagentTier;
 	/** Fallback permissions profile when the parent does not expose an active profile. */
 	profile?: string;
 	systemPrompt: string;
@@ -48,13 +53,22 @@ export interface AgentDiscoveryResult {
  * this next to discovery makes the advertised names follow override precedence
  * instead of drifting from the actual dispatcher.
  */
-export function formatAgentCatalog(agents: readonly AgentConfig[], scope: AgentScope): string {
+export function formatAgentCatalog({
+	agents,
+	scope,
+	profile,
+}: {
+	agents: readonly AgentConfig[];
+	scope: AgentScope;
+	profile: ModelProfile;
+}): string {
 	const entries = [...agents]
 		.sort((left, right) => left.name.localeCompare(right.name))
 		.map((agent) => {
+			const model = agentModel({ agent, profile });
 			const details = [
 				`source: ${agent.source}`,
-				agent.model ? `model: ${agent.model}` : "model: Pi default",
+				model ? `model: ${model}` : "model: Pi default",
 				agent.profile ? `profile: ${agent.profile}` : "profile: inherited/default",
 				agent.tools?.length ? `tools: ${agent.tools.join(", ")}` : "tools: default child allowlist",
 			].join("; ");
@@ -73,6 +87,11 @@ export function formatAgentCatalog(agents: readonly AgentConfig[], scope: AgentS
 		'- To include repository-defined agents, set `agentScope: "project"` or `"all"`; project agents require confirmation unless explicitly disabled by the caller.',
 		"- Children are interactive tmux panes. Launches return immediately: do not poll or sleep. Child questions and final results arrive automatically. Use `subagent_message({ name, message })` to steer a running child or resume a completed child. To answer a question, use `subagent_message({ name, message, questionId })` with the notification's exact questionId; missing or stale IDs are rejected.",
 	].join("\n");
+}
+
+/** The agent's explicit model, its tier's model in the given profile, or undefined for Pi's default. */
+export function agentModel({ agent, profile }: { agent: AgentConfig; profile: ModelProfile }): string | undefined {
+	return agent.tier === undefined ? agent.model : profile[agent.tier];
 }
 
 const BUILTIN_AGENTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "agents");
@@ -114,11 +133,14 @@ function loadAgentsFromDir(dir: string, source: AgentSource): AgentConfig[] {
 			.map((t: string) => t.trim())
 			.filter(Boolean);
 
+		if (frontmatter.model && frontmatter.tier) throw new Error(`${filePath}: set either model or tier, not both`);
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
 			tools: tools && tools.length > 0 ? tools : undefined,
 			model: frontmatter.model,
+			tier:
+				frontmatter.tier === undefined ? undefined : parseSubagentTier({ value: frontmatter.tier, source: filePath }),
 			profile: frontmatter.profile,
 			systemPrompt: body,
 			source,

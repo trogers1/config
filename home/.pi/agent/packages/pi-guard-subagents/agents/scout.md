@@ -2,7 +2,7 @@
 name: scout
 description: Fast codebase recon that returns compressed context for handoff to other agents
 tools: read, grep, find, ls, bash
-model: glm-5.3
+tier: fast
 profile: builtin:read-only
 ---
 

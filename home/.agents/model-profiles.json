@@ -1,0 +1,20 @@
+{
+  "$comment": "Model per tier for each profile. Pi selects a profile per process: --model-profile/`/model-profile`, then <git common dir>/pi-model-profile (`/model-profile --save-repo`), then `default`. `main` is the Pi session model; default/fast/review are subagent tiers. Only `opencode` is generated, from the `default` profile, by scripts/generate-agent-config.mjs (xdg/opencode/opencode.jsonc).",
+  "default": "openai",
+  "profiles": {
+    "openai": {
+      "main": "openai/gpt-6.2-sol",
+      "default": "glm-5.3",
+      "fast": "glm-5.3",
+      "review": "openai/gpt-6.2-sol",
+      "opencode": "openai/gpt-6.1-sol"
+    },
+    "anthropic": {
+      "main": "claude-bridge/opus",
+      "default": "claude-bridge/sonnet",
+      "fast": "claude-bridge/haiku",
+      "review": "claude-bridge/opus",
+      "opencode": "anthropic/claude-opus-5-5"
+    }
+  }
+}

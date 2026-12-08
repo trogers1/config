@@ -41,6 +41,7 @@ PI_EXTENSION_LINKS=(
 AGENT_LINKS=(
   'home/.agents/skills|.agents/skills|shared skills'
   'home/.agents/snippets|.agents/snippets|shared prompt snippets'
+  'home/.agents/model-profiles.json|.pi/agent/model-profiles.json|Pi model profiles'
   'home/.claude/skills|.claude/skills|Claude skills'
   'home/.claude/agents|.claude/agents|Claude agents'
   'home/.claude/hooks|.claude/hooks|Claude hooks'

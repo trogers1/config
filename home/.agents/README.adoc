@@ -117,15 +117,15 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 | Field | Pi | Claude
 
 | `tier: default`
-| `glm-5.3`
+| active model profile's `default`
 | `opus`
 
 | `tier: fast`
-| `glm-5.3`
+| active model profile's `fast`
 | `haiku`
 
 | `tier: review` (reviewer)
-| `openai/gpt-6.2-sol`
+| active model profile's `review`
 | `opus`
 
 | `tools` (Pi names)
@@ -137,4 +137,8 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 | ignored (Claude has no equivalent until agent-guard)
 |===
 
-The model and tool tables live at the top of the generator.
+The Claude model and tool tables live at the top of the generator. Pi agents keep
+`tier:` and resolve it per process through `model-profiles.json` here (linked to
+`~/.pi/agent/model-profiles.json`); see the pi-guard-subagents README for
+selection. The generator writes the `default` profile's `opencode` model into
+`xdg/opencode/opencode.jsonc`, and `--check` reports drift.

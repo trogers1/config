@@ -45,7 +45,9 @@ import {
 	type ChildRecord,
 	type TerminalSignal,
 } from "./interactive/types.ts";
-import { discoverAgents, formatAgentCatalog, type AgentConfig, type AgentScope } from "./agents.ts";
+import { agentModel, discoverAgents, formatAgentCatalog, type AgentConfig, type AgentScope } from "./agents.ts";
+import { registerModelProfiles } from "./model-profile-command.ts";
+import { requireActiveProfile, type ModelProfile } from "./model-profiles.ts";
 import { ensureRunDir, slugify } from "./handoff.ts";
 import { resolveProviderExtensions } from "./interactive/provider-extensions.ts";
 import { setPromptSection } from "../../pi-guard/modules/promptSections.ts";
@@ -148,16 +150,19 @@ function childLoadout({
 	cwd,
 	runId,
 	events,
+	modelProfile,
 }: {
 	agent: AgentConfig;
 	request: { cwd?: string; writes?: string[] };
 	cwd: string;
 	runId: string;
 	events: ExtensionAPI["events"];
+	modelProfile: ModelProfile;
 }): GuardedInteractiveLoadout {
 	const guard = REQUIRED_GUARD_EXTENSION_PATH;
 	const runtime = REQUIRED_CHILD_RUNTIME_PATH;
 	const childTools = resolveChildTools(agent.tools);
+	const model = agentModel({ agent, profile: modelProfile });
 	const tools = childTools.tools;
 	const identity = agent.systemPrompt.trim()
 		? path.join(cwd, ".pi", "orchestration", runId, `identity-${agent.name}.md`)
@@ -177,8 +182,8 @@ function childLoadout({
 		childRuntimePath: runtime,
 		backingExtensionPaths: childTools.backingExtensionPaths,
 		backingExtensionDigests: snapshotBackingExtensions({ paths: childTools.backingExtensionPaths }),
-		providerExtensions: resolveProviderExtensions({ model: agent.model ?? null, events }),
-		model: agent.model ?? null,
+		providerExtensions: resolveProviderExtensions({ model: model ?? null, events }),
+		model: model ?? null,
 		thinking: null,
 		systemPromptMode: identity ? "append" : null,
 		identity,
@@ -413,6 +418,7 @@ export function stopParentRegistryWatchers({ watchers }: { readonly watchers: Pa
 }
 
 export default function (pi: ExtensionAPI) {
+	registerModelProfiles({ pi });
 	const watchers: ParentWatchers = new Map();
 	function isMissingFile(error: unknown): boolean {
 		return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
@@ -425,7 +431,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
 		const scope: AgentScope = "user";
 		const { agents } = discoverAgents(ctx.cwd, scope);
-		setPromptSection({ event, name: "pi_guard_subagents", content: formatAgentCatalog(agents, scope) });
+		setPromptSection({
+			event,
+			name: "pi_guard_subagents",
+			content: formatAgentCatalog({ agents, scope, profile: requireActiveProfile() }),
+		});
 	});
 
 	pi.on("session_shutdown", () => {
@@ -649,6 +659,8 @@ export default function (pi: ExtensionAPI) {
 				if (!agent) throw new Error(`Unknown agent: "${request.agent}"`);
 				return agent;
 			});
+			// One profile snapshot for the whole batch.
+			const modelProfile = requireActiveProfile();
 			const preflightLoadouts = plannedRequests.map((request, i) => {
 				if (request.sessionId) {
 					const prior = fs.existsSync(file)
@@ -663,6 +675,7 @@ export default function (pi: ExtensionAPI) {
 					cwd: ctx.cwd,
 					runId,
 					events: pi.events,
+					modelProfile,
 				});
 			});
 			if (mode === "chain")

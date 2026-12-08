@@ -3,6 +3,7 @@
 	"version": "0.1.0",
 	"description": "Permission-aware, auditable subagent delegation for Pi.",
 	"license": "MIT",
+	"type": "module",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/trogers1/config.git",

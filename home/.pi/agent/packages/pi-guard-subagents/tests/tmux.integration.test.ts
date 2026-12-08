@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChildCommand } from "../extensions/interactive/launcher.ts";
+import { singleModelProfile, writeModelProfiles } from "./fixtures/model-profiles.ts";
 import { parseOrThrow, TerminalSignalSchema, type GuardedInteractiveLoadout } from "../extensions/interactive/types.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -108,6 +109,10 @@ describe("installed Pi guarded child lifecycle", () => {
 				},
 			}),
 		);
+		writeModelProfiles({
+			agentDir: agentConfig,
+			profiles: { default: "local", profiles: { local: singleModelProfile({ model: "local/deterministic" }) } },
+		});
 		const loadout = {
 			version: 1,
 			attemptId: randomUUID(),

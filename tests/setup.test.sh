@@ -78,6 +78,7 @@ assert_absent "$HOME_DIR/.pi/agent/claude-bridge.json"
 bootstrap_plan="$(run_shared --dry-run --bootstrap-pi-deps)"
 grep -Fq 'pi-claude && npm ci --ignore-scripts --legacy-peer-deps)' <<<"$bootstrap_plan" || fail 'bridge bootstrap did not suppress scripts/host peers'
 assert_equals "$(readlink "$HOME_DIR/.agents/skills")" "$REPO_DIR/home/.agents/skills"
+assert_equals "$(readlink "$HOME_DIR/.pi/agent/model-profiles.json")" "$REPO_DIR/home/.agents/model-profiles.json"
 assert_equals "$(readlink "$HOME_DIR/.claude/skills")" "$REPO_DIR/home/.claude/skills"
 assert_exists "$HOME_DIR/.claude/skills/flow-review/SKILL.md"
 assert_exists "$HOME_DIR/.claude/skills/code/SKILL.md"
@@ -161,6 +162,10 @@ printf 'drifted wrapper\n' >"$HOME_DIR/bin/tmux-status-action"
 if run_shared --verify >/dev/null 2>&1; then fail 'verify missed wrapper drift'; fi
 rm "$HOME_DIR/bin/tmux-status-action"
 run_shared >/dev/null
+# Pi stops at startup without its model profiles, so verify owns that link.
+rm "$HOME_DIR/.pi/agent/model-profiles.json"
+if run_shared --verify >/dev/null 2>&1; then fail 'verify missed the model profiles link'; fi
+run_shared >/dev/null
 python3 - "$HOME_DIR/.zshrc" <<'PY'
 from pathlib import Path
 import sys
@@ -178,6 +183,7 @@ add_user_stop_hook
 run_shared --uninstall >/dev/null
 assert_absent "$HOME_DIR/.pi/agent/settings.json"
 assert_absent "$HOME_DIR/.pi/agent/packages/pi-claude"
+assert_absent "$HOME_DIR/.pi/agent/model-profiles.json"
 assert_absent "$HOME_DIR/.claude/skills"
 assert_absent "$HOME_DIR/bin/dev"
 assert_equals "$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$HOME_DIR/.claude/settings.json")" \
