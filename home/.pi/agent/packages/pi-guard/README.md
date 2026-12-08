@@ -119,6 +119,10 @@ Rules resolve by specificity, not by declaration order.
 4. If both metrics tie, the rule that appears later in the composed rule list
    wins.
 
+For Bash rules, command-pattern specificity decides first. Between rules whose
+command patterns tie, one with a `cwd` beats one without, and a more specific
+`cwd` beats a broader one, before order is consulted.
+
 `*`, `**`, and `?` contribute nothing to specificity, so `*` is a true
 fallback: it only decides when no other rule matches. Order matters only as a
 final tiebreak, which makes composition order-insensitive for rules of
@@ -775,6 +779,19 @@ optional protected-path-rule array. Resolution is specificity-first; order only
 breaks ties.
 
 - `tools.bash` patterns match normalized shell command segments.
+- A Bash rule can set `cwd`, a path pattern with path-rule syntax, to apply
+  only where the command runs in a matching directory. The directory comes from
+  the session's directory and the command's static `cd`s, resolved through
+  links. Where Guard cannot determine it (for example `cd "$DIR"`), a `cwd`
+  rule can still deny or ask, but never allows.
+- A Bash rule can set `sandbox: "off"` to run its command outside the kernel
+  sandbox, for tools the sandbox cannot support, such as `hdiutil` or GUI test
+  runners. It requires a `cwd` and an exact pattern with no `*` or `?`. It takes
+  effect only when such a rule decides every segment of a cleanly parsed
+  command apart from `cd`s, is rechecked at execution, never applies to a
+  subagent with a write scope, and labels the command's output. It removes the
+  kernel boundary for that command and anything it runs, including scripts and
+  build files in the repository, so scope it to trusted, exact commands.
 - Other `tools.<name>` entries configure custom tools by matching glob patterns
   against named input properties. The built-in path tools cannot be configured
   here; they use the path arrays below.
