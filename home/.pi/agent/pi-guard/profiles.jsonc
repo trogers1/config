@@ -751,7 +751,6 @@
         "customruleset:infra-mutation-deny",
         "gitlab-skills",
         "customruleset:flow-review",
-        "ruleset:xcode-development",
       ],
       "sandbox": {
         "network": "allow",
@@ -1243,6 +1242,46 @@
           "contexts": ["edit", "write"]
         }
       ]
+    },
+    "config-maintenance-git-full": {
+      "description": "Git full perms for the config profile",
+      "emoji": "🔥",
+      "extends": [
+        "config-maintenance",
+        "builtin:git-full"
+      ],
+      "color": "red"
+    },
+    "writer-audio-notes": {
+      "description": "writer-audio-notes: runs the disk-image and native E2E tests outside the kernel sandbox",
+      "emoji": "🎙️",
+      "extends": ["mcp", "ruleset:xcode-development", "ruleset:maestro-deps"],
+      "directoryGlobs": ["~/code/writer-audio-notes"],
+      "color": "magenta",
+      "tools": {
+        "bash": [
+          // hdiutil needs IOKit and mounts, which the kernel sandbox can't grant.
+          {
+            "pattern": "cargo test --all-features --test case_sensitive_volume --test publication",
+            "cwd": "~/code/writer-audio-notes/audio-create",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "cargo test --all-features --no-fail-fast --test case_sensitive_volume --test publication",
+            "cwd": "~/code/writer-audio-notes/audio-create",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          // Tauri/WebKit launches GUI services the kernel sandbox can't reach.
+          {
+            "pattern": "npm run test:e2e",
+            "cwd": "~/code/writer-audio-notes/desktop",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+        ],
+      },
     },
   },
 }
