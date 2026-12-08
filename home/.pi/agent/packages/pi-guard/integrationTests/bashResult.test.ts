@@ -59,6 +59,40 @@ it.each([0, 7])(
   },
 );
 
+it("preserves truncated Bash output when Pi cannot save the full output", async () => {
+  const harness = createExtensionHarness({ contextCwd: root, hasUI: false });
+  await harness.start();
+  const missingTempDir = path.join(root, "missing-temp-dir");
+  vi.stubEnv("TMPDIR", missingTempDir);
+  const result = await harness.executeTool({
+    name: "bash",
+    params: {
+      command: "printf '%*s\\n%s\\n' 2000000 payload retained-tail",
+    },
+  });
+
+  expect(result).toMatchObject({
+    structuredContent: {
+      exit_code: 0,
+      truncated: true,
+    },
+  });
+  expect(result.structuredContent).toHaveProperty(
+    "output",
+    expect.stringContaining("retained-tail"),
+  );
+  expect(result.structuredContent).toHaveProperty(
+    "full_output_error",
+    expect.stringContaining(missingTempDir),
+  );
+  expect(result.details).toHaveProperty(
+    "fullOutputError",
+    expect.stringContaining(missingTempDir),
+  );
+  expect(result.structuredContent).not.toHaveProperty("full_output_path");
+  expect(result.isError ?? false).toBe(false);
+});
+
 it("forwards the tool context to Pi's Bash session environment", async () => {
   const harness = createExtensionHarness({ contextCwd: root, hasUI: false });
   await harness.start();

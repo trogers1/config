@@ -244,15 +244,22 @@ export default function webfetchExtension(pi: ExtensionAPI) {
 
           let output = truncation.content;
           if (truncation.truncated) {
-            const tempDir = await mkdtemp(join(tmpdir(), "pi-webfetch-"));
-            const tempFile = join(tempDir, "page.html");
-            await withFileMutationQueue(tempFile, async () => {
-              await writeFile(tempFile, body, "utf8");
-            });
-
             details.truncation = truncation;
-            details.fullOutputPath = tempFile;
-            output += `\n\n[Output truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines (${formatSize(truncation.outputBytes)} of ${formatSize(truncation.totalBytes)}). Full output saved to: ${tempFile}]`;
+            let fullOutputStatus: string;
+            try {
+              const tempDir = await mkdtemp(join(tmpdir(), "pi-webfetch-"));
+              const tempFile = join(tempDir, "page.html");
+              await withFileMutationQueue(tempFile, async () => {
+                await writeFile(tempFile, body, "utf8");
+              });
+              details.fullOutputPath = tempFile;
+              fullOutputStatus = `Full output saved to: ${tempFile}`;
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              details.fullOutputError = reason;
+              fullOutputStatus = `Could not save full output: ${reason}`;
+            }
+            output += `\n\n[Output truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines (${formatSize(truncation.outputBytes)} of ${formatSize(truncation.totalBytes)}). ${fullOutputStatus}]`;
           }
 
           await context.close();

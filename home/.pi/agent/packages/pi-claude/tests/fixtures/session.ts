@@ -114,7 +114,6 @@ export async function createTestSession({
       defaultProvider: CLAUDE_BRIDGE_PROVIDER,
       retry: { enabled: false },
       compaction: { enabled: false },
-      enableInstallTelemetry: false,
       ...settings,
     });
     settingsManager.setProjectTrusted(trusted);

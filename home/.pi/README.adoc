@@ -271,7 +271,7 @@ Explicit dependency bootstrap uses `npm ci --ignore-scripts --legacy-peer-deps`;
 Pi supplies host peers rather than installing a second Pi runtime. Refresh an
 outdated lockfile only with an explicitly authorized
 `npm install --ignore-scripts --legacy-peer-deps` in the package directory.
-Set `PI_TEST_AGENT_PACKAGE` to the absolute installed Pi 0.99.1 package directory
+Set `PI_TEST_AGENT_PACKAGE` to the absolute installed Pi host package directory
 before running `npm test` from `home/.pi/agent/packages/pi-claude`. Unset
 all four live opt-ins: `PI_CLAUDE_INIT_PROBE`, `PI_CLAUDE_INIT_DIAGNOSTIC`,
 `PI_CLAUDE_LIVE_SMOKE`, and `PI_CLAUDE_DIRECT_SDK` for offline verification. For example:

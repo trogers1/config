@@ -33,7 +33,6 @@ test("installed Pi discovers the relative local package and lists models without
         packages: ["./packages/pi-claude"],
         retry: { enabled: false },
         compaction: { enabled: false },
-        enableInstallTelemetry: false,
       }),
     );
     const cli = createFakeClaudeCli({ directory: join(temp, "cli") });

@@ -17,7 +17,7 @@
     "./packages/pi-guard-subagents",
     "./packages/pi-skill-toggle"
   ],
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.8.0",
   "theme": "dark",
   "enabledModels": []
 }

@@ -33,11 +33,13 @@ It does **not** contain Pi's in-process `read`, `write`, `edit`, `grep`,
 extensions. Those remain governed by the normal permission gate. For a whole
 agent boundary, run Pi itself in a container or VM.
 
-## Bash result contract (Pi 1.3)
+## Bash result contract
 
 Guard preserves Pi's Bash output schema and structured result fields, including
-`output`, `truncated`, `full_output_path`, `exit_code`, and
-`wall_time_seconds`. A nonzero command exit returns `isError: true` for the
+`output`, `truncated`, `full_output_path`, `full_output_error`, `exit_code`, and
+`wall_time_seconds`. When Pi cannot save truncated output, it reports the reason
+in `full_output_error` (and `details.fullOutputError`). A nonzero command exit
+returns `isError: true` for the
 model while retaining structured data for codemode callers. Guard also exposes
 `details.exitCode` for compatibility with existing consumers.
 

@@ -95,8 +95,6 @@ export function buildChildCommand({
 	if (loadout.model) args.push("--model", loadout.model);
 	if (loadout.thinking) args.push("--thinking", loadout.thinking);
 	if (loadout.systemPromptMode === "append" && loadout.identity) args.push("--append-system-prompt", loadout.identity);
-	// Current Pi resolves the agent directory from PI_CODING_AGENT_DIR/configuration;
-	// it does not expose an --agent-dir CLI option.
 	args.push(task);
 	const parentPath = process.env.PATH;
 	if (!parentPath) throw new Error("Cannot launch a child without the parent PATH");

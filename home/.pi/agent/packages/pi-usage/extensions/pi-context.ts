@@ -41,11 +41,13 @@ const storedCostSchema = Type.Object({
 	cacheRead: finiteNumber,
 	cacheWrite: finiteNumber,
 	total: finiteNumber,
+	totalFromProvider: Type.Optional(Type.Boolean()),
 } satisfies Record<keyof Usage['cost'], TSchema>);
 
 const usageSchema = Type.Object({
 	input: finiteNumber,
 	output: finiteNumber,
+	imageOutput: Type.Optional(finiteNumber),
 	cacheRead: finiteNumber,
 	cacheWrite: finiteNumber,
 	totalTokens: finiteNumber,

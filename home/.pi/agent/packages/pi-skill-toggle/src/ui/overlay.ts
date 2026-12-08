@@ -1,5 +1,11 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, type TUI } from "@earendil-works/pi-tui";
+import {
+  decodePrintableKey,
+  getKeybindings,
+  Key,
+  matchesKey,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import type {
   SkillInvocationMode,
   SkillRecord,
@@ -99,7 +105,7 @@ class SkillToggleOverlay {
       return;
     }
 
-    if (matchesKey(data, Key.backspace)) {
+    if (getKeybindings().matches(data, "tui.editor.deleteCharBackward")) {
       if (this.search.length > 0) {
         this.search = Array.from(this.search).slice(0, -1).join("");
         this.selectedIndex = 0;
@@ -108,8 +114,11 @@ class SkillToggleOverlay {
       return;
     }
 
-    if (isPrintableInput(data)) {
-      this.search += data;
+    const printable =
+      decodePrintableKey(data) ??
+      (isPrintableInput({ data }) ? data : undefined);
+    if (printable !== undefined) {
+      this.search += printable;
       this.selectedIndex = 0;
       this.tui.requestRender();
     }
@@ -346,7 +355,7 @@ class SkillToggleOverlay {
   }
 }
 
-function isPrintableInput(data: string): boolean {
+function isPrintableInput({ data }: { data: string }): boolean {
   return (
     data.length > 0 &&
     !data.includes("\x1b") &&

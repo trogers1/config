@@ -2,7 +2,6 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
@@ -123,7 +122,7 @@ const Params = Type.Object({
 			}),
 		),
 	),
-	agentScope: Type.Optional(StringEnum(AgentScopes)),
+	agentScope: Type.Optional(Type.Enum(AgentScopes)),
 	confirmProjectAgents: Type.Optional(Type.Boolean()),
 	cwd: Type.Optional(Type.String()),
 	writes: Type.Optional(Type.Array(Type.String())),
