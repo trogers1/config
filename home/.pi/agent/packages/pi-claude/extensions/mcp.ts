@@ -27,17 +27,23 @@ const ObjectSchema = Type.Object(
 );
 // CLI 2.1.332 emits these informational frames during guarded work/approval.
 // Strict shape excludes native task/subagent and REPL payloads, even if empty.
+const SDK_HEARTBEAT_FIELDS = {
+  type: Type.Literal("tool_progress"),
+  tool_use_id: Type.String(),
+  tool_name: Type.String(),
+  parent_tool_use_id: Type.String({ minLength: 1 }),
+  elapsed_time_seconds: Type.Integer({ minimum: 0 }),
+  heartbeat: Type.Literal(true),
+  session_id: Type.String({ minLength: 1 }),
+  uuid: Type.String({ minLength: 1 }),
+} satisfies { [Key in keyof SDKToolProgressMessage]?: TSchema };
 const HeartbeatSchema = Type.Object(
   {
-    type: Type.Literal("tool_progress"),
-    tool_use_id: Type.String(),
-    tool_name: Type.String(),
-    parent_tool_use_id: Type.String({ minLength: 1 }),
-    elapsed_time_seconds: Type.Integer({ minimum: 0 }),
-    heartbeat: Type.Literal(true),
-    session_id: Type.String({ minLength: 1 }),
-    uuid: Type.String({ minLength: 1 }),
-  } satisfies { [Key in keyof SDKToolProgressMessage]?: TSchema },
+    ...SDK_HEARTBEAT_FIELDS,
+    // CLI 2.1.339 adds this field, which SDK 0.3.293 does not declare. Its value
+    // type was not observable offline; accept only a bounded scalar timestamp.
+    written_at: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Number()])),
+  },
   { additionalProperties: false },
 );
 const TOOL_HOOK_EVENTS = new Set<string>([

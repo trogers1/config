@@ -135,7 +135,8 @@ validation; this is not a comprehensive sandbox or a zero-usage guarantee.
 CLI 2.1.332 emits synthetic `tool_progress` heartbeats with a non-null parent
 pointing to an existing tool call; this is not by itself native-subagent activity.
 The bridge accepts only the exact heartbeat record shape (`heartbeat: true`,
-nonnegative integer elapsed time, no extra payload), same session, and synthetic
+nonnegative integer elapsed time, an optional scalar `written_at` added by CLI
+2.1.339, no other payload), same session, and synthetic
 ID `<owned-call>-heartbeat-<counter>` with the owned wire tool name, or
 `hook-<hook-event>-<owned-call>-heartbeat-<counter>` for `PreToolUse`, `PostToolUse`
 and `PostToolUseFailure`. The parent must belong to the current Pi/MCP ownership

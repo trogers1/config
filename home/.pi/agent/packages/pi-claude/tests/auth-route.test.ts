@@ -534,6 +534,7 @@ test("reconstructed historical messages do not trigger model/tools before accoun
 
 for (const scenario of [
   "heartbeat-progress",
+  "timestamped-heartbeat-progress",
   "hook-heartbeat-progress",
   "post-hook-heartbeat-progress",
   "failed-hook-heartbeat-progress",
@@ -556,6 +557,7 @@ for (const scenario of [
   "subagent-progress",
   "foreign-heartbeat-progress",
   "forged-heartbeat-progress",
+  "malformed-timestamp-heartbeat-progress",
   "leading-zero-heartbeat-progress",
   "nonnumeric-heartbeat-progress",
   "empty-counter-heartbeat-progress",
@@ -587,6 +589,8 @@ for (const scenario of [
       ].includes(scenario)
     )
       expect(lastAssistant(active).errorMessage).toContain(MALFORMED_HEARTBEAT_ERROR);
+    if (scenario === "malformed-timestamp-heartbeat-progress")
+      expect(lastAssistant(active).errorMessage).toContain('"/written_at"');
     if (scenario === "subagent-progress") {
       const assistant = lastAssistant(active);
       expect(assistant.stopReason).toBe("error");

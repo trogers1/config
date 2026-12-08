@@ -72,6 +72,8 @@ export type Scenario =
   | "foreign-progress"
   | "subagent-progress"
   | "heartbeat-progress"
+  | "timestamped-heartbeat-progress"
+  | "malformed-timestamp-heartbeat-progress"
   | "hook-heartbeat-progress"
   | "post-hook-heartbeat-progress"
   | "failed-hook-heartbeat-progress"
@@ -592,6 +594,12 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                 ? "PostToolUse"
                 : (hookEvent ?? latestProgress.tool_name),
             ...(selected === "native-task-heartbeat-progress" ? { task_id: "" } : {}),
+            // CLI 2.1.339 field absent from the SDK type; the malformed case nests a payload.
+            ...(selected === "timestamped-heartbeat-progress"
+              ? { written_at: new Date(0).toISOString() }
+              : selected === "malformed-timestamp-heartbeat-progress"
+                ? { written_at: { payload: "nested" } }
+                : {}),
           };
         }
         if (!postResultHeartbeat) yield latestProgress;
