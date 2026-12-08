@@ -83,6 +83,7 @@ Initialization must advertise **no skills**. Plugins may be any combination
 - `cc-plugin-sec-default` / `cc-plugin-sec-default@builtin`
 - `cc-plugin-privacy` / `cc-plugin-privacy@builtin`
 - `cc-plugin-easel` / `cc-plugin-easel@builtin`
+- `cc-plugin-verbs` / `cc-plugin-verbs@builtin`
 
 Each requires path exactly `builtin` (the native registry sentinel, not a
 filesystem path). An optional version is bounded and informational only, never
@@ -102,6 +103,10 @@ claim that its hooks are Pi-guarded or a comprehensive audit. Its native chart
 tool remains outside the allowed tool surface and will cause rejection if
 advertised or invoked. This change does not enable native tools or loosen
 MCP, skill or permission gates.
+
+Taylor explicitly approved the exact `cc-plugin-verbs` component. Offline
+inspection of CLI 2.1.339 suggests it supplies spinner labels, but did not
+establish its full hook surface. Native tool, skill and MCP gates are unchanged.
 
 Invocation-scoped settings disable exactly these optional plugins:
 

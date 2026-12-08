@@ -38,6 +38,13 @@ export const EASEL_PLUGIN = Object.freeze({
   source: "cc-plugin-easel@builtin",
   path: NATIVE_REGISTRY_SENTINEL_PATH,
 });
+/** Explicitly approved for the exact native registry identity. CLI 2.1.339
+ * offline strings suggest spinner labels; its full hook surface is unverified. */
+export const VERBS_PLUGIN = Object.freeze({
+  name: "cc-plugin-verbs",
+  source: "cc-plugin-verbs@builtin",
+  path: NATIVE_REGISTRY_SENTINEL_PATH,
+});
 export const COMPONENT_LIMITS = {
   inventoryItems: 64,
   identityChars: IDENTITY_CHAR_LIMIT,
@@ -62,7 +69,12 @@ export const ComponentInventorySchema = Type.Object({
   ),
   skills: Type.Array(identity, { maxItems: COMPONENT_LIMITS.inventoryItems }),
 });
-const APPROVED_PLUGINS = [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN, EASEL_PLUGIN];
+const APPROVED_PLUGINS = [
+  SECURITY_DEFAULT_PLUGIN,
+  PRIVACY_DEFAULT_PLUGIN,
+  EASEL_PLUGIN,
+  VERBS_PLUGIN,
+];
 
 function approvedPluginSchema<const Identity extends (typeof APPROVED_PLUGINS)[number]>({
   identity,

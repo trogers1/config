@@ -8,6 +8,7 @@ import {
   SECURITY_DEFAULT_PLUGIN,
   PrivacyDefaultPluginSchema,
   SecurityDefaultPluginSchema,
+  VERBS_PLUGIN,
 } from "../../extensions/components.ts";
 import { parseOrThrow } from "../../extensions/validation.ts";
 
@@ -29,6 +30,7 @@ export const approvedInventories = [
     [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN],
     [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN, EASEL_PLUGIN],
     [EASEL_PLUGIN, PRIVACY_DEFAULT_PLUGIN, SECURITY_DEFAULT_PLUGIN],
+    [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN, VERBS_PLUGIN, EASEL_PLUGIN],
   ].map((plugins, index) => ({
     label: `approved combination ${index}`,
     rawInit: parseOrThrow({
@@ -110,6 +112,13 @@ export const rejectedInventories: { label: string; rawInit: Record<string, unkno
     rawInit: { plugins: [record] },
   })),
   { label: "duplicate singleton", rawInit: { plugins: [plugin, plugin] } },
+  {
+    label: "verbs with foreign source",
+    rawInit: {
+      plugins: [{ ...VERBS_PLUGIN, source: `${VERBS_PLUGIN.source}-foreign` }],
+      skills: [],
+    },
+  },
   { label: "duplicate easel", rawInit: { plugins: [EASEL_PLUGIN, EASEL_PLUGIN], skills: [] } },
   ...[
     { ...EASEL_PLUGIN, source: `${EASEL_PLUGIN.source}-foreign` },
