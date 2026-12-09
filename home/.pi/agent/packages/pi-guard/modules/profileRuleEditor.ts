@@ -111,7 +111,8 @@ function placeInputCursor({
   )
     throw new Error("Invalid embedded Input cursor");
   inputCursor({ input });
-  Reflect.set(input, "cursor", cursor);
+  if (!Reflect.set(input, "cursor", cursor))
+    throw new Error("pi-tui Input cursor is no longer writable");
 }
 
 /**
