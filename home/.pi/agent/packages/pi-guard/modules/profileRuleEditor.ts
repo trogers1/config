@@ -72,9 +72,11 @@ import {
 const embeddedInputOptions = { prompt: "" } as const;
 const emptyGlobMatcher = (): GlobMatcher => ({ kind: "glob", pattern: "" });
 
+/** A prefilled Input starts with its cursor before the value. */
 function newEmbeddedInput({ value }: { readonly value: string }): Input {
   const input = new Input(embeddedInputOptions);
   input.setValue(value);
+  placeInputCursor({ input, cursor: 0 });
   return input;
 }
 
@@ -92,10 +94,31 @@ function inputCursor({ input }: { readonly input: Input }): number {
 }
 
 /**
+ * pi-tui's `Input.setValue` puts the cursor after the value and Input exposes
+ * no cursor setter; check the private field `inputCursor` reads, then set it.
+ */
+function placeInputCursor({
+  input,
+  cursor,
+}: {
+  readonly input: Input;
+  readonly cursor: number;
+}): void {
+  if (
+    !Number.isInteger(cursor) ||
+    cursor < 0 ||
+    cursor > input.getValue().length
+  )
+    throw new Error("Invalid embedded Input cursor");
+  inputCursor({ input });
+  Reflect.set(input, "cursor", cursor);
+}
+
+/**
  * Draw an embedded Input with its value escaped for the terminal, since
  * values can come from model-controlled tool input. The raw cursor maps onto
- * the escaped prefix; a bracketed paste places the display Input's cursor
- * there before it draws the window.
+ * the escaped prefix, where the display Input's cursor is placed before it
+ * draws the window.
  */
 function renderTerminalSafeInput({
   input,
@@ -106,10 +129,12 @@ function renderTerminalSafeInput({
 }): string {
   const value = input.getValue();
   const display = new Input(embeddedInputOptions);
-  display.handleInput(
-    `\x1b[200~${terminalSafeText({ text: value.slice(0, inputCursor({ input })) })}\x1b[201~`,
-  );
   display.setValue(terminalSafeText({ text: value }));
+  placeInputCursor({
+    input: display,
+    cursor: terminalSafeText({ text: value.slice(0, inputCursor({ input })) })
+      .length,
+  });
   display.focused = input.focused;
   return display.render(width)[0] ?? "";
 }
