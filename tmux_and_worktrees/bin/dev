@@ -42,6 +42,8 @@ Commands:
                               Remove a worktree, its session, and local branch.
   merge [branch|path] [target] [--keep]
                               Merge a worktree branch and clean it up.
+  learn [--session-file PATH] Start a detached Pi retrospective for this dev
+                              session or a specific saved transcript.
   resume-all                 Recreate missing registered sessions detached,
                               resuming only their exact recorded agent chats.
   home                       Change this shell to the active session's root.
@@ -130,6 +132,10 @@ case "$command_name" in
     _record-agent)
         shift
         exec python3 "$SCRIPT_DIR/lib/dev_registry.py" bind "$@"
+        ;;
+    learn)
+        shift
+        exec python3 "$SCRIPT_DIR/lib/dev_registry.py" learn "$@"
         ;;
     resume-all)
         [ "$#" -eq 1 ] || { echo 'Usage: dev resume-all' >&2; exit 1; }

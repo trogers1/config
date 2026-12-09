@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Persistent dev intent and exact agent metadata. Never read transcript contents."""
+import argparse
 import contextlib
 import fcntl
 import json
@@ -7,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from dev_launch import STATE, pending_launch_command
 
@@ -201,6 +204,47 @@ def bind(*, agent):
                 record["conversation"] = metadata
                 save(data=data)
                 return
+
+
+def tracked_learning_source():
+    pane = os.environ.get("TMUX_PANE")
+    if not os.environ.get("TMUX") or not pane:
+        raise ValueError("Run dev learn from a pane in the source dev session")
+    source = identity(target=pane)
+    panes = tmux(args=["list-panes", "-s", "-t", source["pane"], "-F", "#{pane_id}"]).stdout.splitlines()
+    with locked(name="registry.lock"):
+        records = [record for record in load()["sessions"].values()
+                   if record["server"] == source["server"] and record["pane"] in panes]
+    if len(records) != 1:
+        raise ValueError("Could not identify one tracked agent pane in this dev session")
+    record = records[0]
+    metadata = conversation(value=record["conversation"])
+    if not metadata or not metadata["transcript_path"]:
+        raise ValueError("No readable saved transcript for this dev session. Start its tracked agent and complete a turn first")
+    return {**metadata, "source_worktree": record["path"]}
+
+
+def learn(*, session_file):
+    handoff = (tracked_learning_source() if session_file is None
+               else {"transcript_path": str(Path(session_file).expanduser().resolve())})
+    transcript = Path(handoff["transcript_path"])
+    if not transcript.is_file() or not os.access(transcript, os.R_OK) or transcript.stat().st_size == 0:
+        raise ValueError(f"No readable saved transcript at {transcript}")
+
+    pi = shutil.which("pi")
+    if not pi:
+        raise ValueError("dev learn needs Pi on PATH in the source pane")
+    config = LIB.parents[2]
+    prompt = "/skill:session-retrospective Review this source session. Handoff metadata: " + json.dumps(handoff)
+    name = f"learn-{uuid.uuid4().hex[:12]}"
+    try:
+        # Separate from managed checkout sessions: even a running config dev
+        # session must not be reused or receive the source metadata.
+        tmux(args=["new-session", "-d", "-s", name, "-c", str(config), pi, "--", prompt])
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Could not start learning session: {error.stderr.strip()}") from error
+    action = "switch-client" if os.environ.get("TMUX") else "attach-session"
+    print(f"Started {name}. Open it with: tmux {action} -t ={name}")
 
 
 def forget(*, path):
@@ -419,6 +463,10 @@ def main():
                 save(data=data)
     elif command == "bind":
         bind(agent=args[0])
+    elif command == "learn":
+        parser = argparse.ArgumentParser(prog="dev learn", description="Launch a retrospective for this dev session or a specified transcript.")
+        parser.add_argument("--session-file", metavar="PATH", help="Saved Pi or Claude transcript; defaults to the tracked dev session")
+        learn(session_file=parser.parse_args(args).session_file)
     elif command == "forget":
         forget(path=args[0])
     elif command == "list":

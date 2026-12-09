@@ -40,6 +40,7 @@ PI_EXTENSION_LINKS=(
 # Entries are repo source|home target|label.
 AGENT_LINKS=(
   'home/.agents/skills|.agents/skills|shared skills'
+  'home/.pi/agent/prompts/learn.md|.pi/agent/prompts/learn.md|Pi learn prompt'
   'home/.agents/snippets|.agents/snippets|shared prompt snippets'
   'home/.agents/model-profiles.json|.pi/agent/model-profiles.json|Pi model profiles'
   'home/.claude/skills|.claude/skills|Claude skills'
