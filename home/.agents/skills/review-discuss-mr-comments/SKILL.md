@@ -30,7 +30,8 @@ remote threads. Code fixes and posting are separate workflows.
    **never refresh or re-render it**: that would discard local discussion and
    approvals. Check its `Merge request:` link against any supplied URL; stop and
    ask on a mismatch or missing identity rather than replacing the file.
-3. Work in file order. An existing discussion needs attention when it has no
+3. Build the queue from every unapproved item (see "Order by type and
+   severity" for the order). An existing discussion needs attention when it has no
    `Reply — APPROVED`, `Reply — APPROVED, RESOLVE`, or `Reply — POSTED` block.
    A `Thread — DRAFT` block under `## New threads` is also a queue item;
    approved or posted Thread blocks are skipped. `address-comments` supplies
@@ -45,10 +46,43 @@ remote threads. Code fixes and posting are separate workflows.
 4. Do not use GitLab's resolved status, a Robot resolution note, or a `:robot:`
    reaction as an approval signal or a filter. A locally unapproved thread still
    needs discussion even if a previous agent considers the issue resolved.
-5. Briefly report the queue size and select the first unapproved item, unless
-   Taylor names another. On resume, trust the file's current state, not remembered
-   session progress. If structure or status headers are malformed or ambiguous,
+5. Briefly report the queue size and how many items are in each group, then
+   select the first unapproved item in that order, unless Taylor names another. Any question about
+   which item to take, skip, or defer follows "Self-contained questions" below.
+   On resume, trust the file's current state, not remembered session progress,
+   and rebuild the order from it. If structure or status headers are malformed or ambiguous,
    stop and ask rather than guessing or silently skipping them.
+
+### Order by type and severity
+
+Every item has a type:
+
+- **Finding:** a problem with the change. Findings also have a severity from
+  the reviewer scale: **Critical** (must fix), **Warning** (should fix), or
+  **Suggestion** (consider).
+- **Simplification:** an optional simplification opportunity, possibly in code
+  the MR does not change. It has no severity. It stays separate from findings,
+  and approving one for posting does not authorize implementing it; that still
+  needs Taylor's explicit go-ahead, as the review policy requires.
+- **Informational:** no change requested, such as a passed bot scan or an FYI.
+
+Discuss items in this order, not in file order: Critical findings, Warning
+findings, simplifications, Suggestion findings, then informational items.
+Within one group, keep file order.
+
+- Take the type and severity from the linked sidecar thread's private evidence
+  message (`Type:` and `Severity:` lines) when it has them. For existing
+  discussions and items without them, assess them yourself after reading the
+  comment and the code.
+- When sources disagree, use the higher one. This covers two reviewers who
+  rated it differently, a `Reviewers: disputed` finding, a recorded rating
+  that differs from your assessment, and a rating in Taylor's notes. A type
+  disagreement counts too: if one source calls it a finding and another a
+  simplification, treat it as a finding at the higher severity given.
+- If Taylor sets a type or severity during discussion, his rating wins. Reorder
+  the remaining queue if it changes.
+- State each item's type, severity, their source, and any disagreement in the
+  briefing.
 
 ### Sidecar-linked drafts
 
@@ -82,6 +116,30 @@ read-only scripts into a separate scratch file and compare it with the local
 thread. Never fetch over the working comments file, run raw GitLab CLI commands,
 use the write-capable posting script, or silently replace reviewer text. Surface
 new remote comments or changed context before seeking approval.
+
+## Self-contained questions
+
+Assume Taylor has not seen the comment, the code it points at, or anything
+earlier in the chat. Every question about an item must contain everything needed
+to decide from the question alone. This includes queue questions such as
+skipping a bot comment or choosing where to start. When using the question tool,
+put this context in `details` so it appears next to the options:
+
+- **Where and who:** the item's author (or bot), file and line, thread link,
+  type and severity (with their source and any disagreement).
+- **The comment:** the reviewer's or draft's text, quoted in full. For very long
+  bot output, quote the relevant part and say what was left out.
+- **The code:** a real snippet of the referenced code as it is on the branch now,
+  with path and line range.
+- **What each option would do:** the exact reply text, the proposed code change
+  as a diff, or pseudo-code when the change is not written yet. Label pseudo-code
+  as pseudo-code; never present it as actual code.
+- **Recommendation:** which option you recommend and why, in one or two
+  sentences.
+
+Option labels and descriptions name the concrete outcome, for example "No reply:
+leave it unapproved and report it as deferred", not a bare identifier such as a
+file and line. If an option leads to another item, summarize that item too.
 
 ## The per-thread loop
 
@@ -117,7 +175,8 @@ in this order. Do not lead with a long analysis before showing the draft.
    make the draft appropriately tentative instead of dressing uncertainty as proof.
 
 Then invite Taylor to question the proof and poke holes in the draft with
-**one focused question**, such as "What would you like to challenge or clarify
+**one focused question** that follows "Self-contained questions": include the
+briefing in the question itself, not only in earlier chat. Ask something such as "What would you like to challenge or clarify
 in this draft and its evidence?", and wait. Use the question interaction tool
 when available. Do not ask for approval yet, present the next thread, or dump
 proposed responses for the whole queue.
@@ -154,7 +213,8 @@ are still needed, say so honestly; do not implement them in this workflow.
 ### 3. Obtain explicit approval and save it
 
 Show the **exact final text** in chat and ask whether Taylor approves that text
-for this specific thread. Discussion, agreement that the issue is valid, a
+for this specific thread. The approval question also follows "Self-contained
+questions": restate the comment, the code, and the final text in it. Discussion, agreement that the issue is valid, a
 request to revise wording, or "next" is not approval of a reply. If the final
 text has not been shown, show it before asking for approval.
 
@@ -166,8 +226,8 @@ Only after explicit approval of that text:
   eventual remote resolution too. Never infer this from reply approval.
 - Preserve the approved body exactly. If Taylor later requests a substantive
   revision, return it to DRAFT and obtain approval of the revised text.
-- Confirm the save and the remaining count, then present the next unapproved
-  item's draft first and proof second, and pause for discussion. Do not require
+- Confirm the save and the remaining count, then present the next unapproved item
+  in queue order's draft first and proof second, and pause for discussion. Do not require
   a separate "next" after approval.
 
 If Taylor defers or skips an item, leave it unapproved and move on only at his

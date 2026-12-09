@@ -85,14 +85,17 @@ Ask each reviewer to report every finding with:
 - the source path and **current working-tree** line or line range,
 - a proposed comment for the MR author,
 - the evidence, with real code snippets and line references,
-- severity, and the assumptions that would weaken the finding.
+- its type (`Finding` or `Simplification`), a severity for findings
+  (`Critical`, `Warning`, or `Suggestion`), and the assumptions that would
+  weaken it.
 
 Reconcile the two reports as the review policy requires. Findings both
 reviewers agree on and unresolved disagreements both become threads. Mark the
 difference in the private evidence message (step 3) so Taylor can decide during
 discussion. Skip any finding already raised in an existing MR discussion; list
-it with its thread link in the final report instead. Report optional
-simplification opportunities in chat, not as threads, unless Taylor asks.
+it with its thread link in the final report instead. Optional simplification
+opportunities, reconciled the same way, also become threads (see step 3), so
+`review-discuss-mr-comments` can bring them up in a later session.
 
 ## 3. Write one sidecar thread per finding
 
@@ -114,7 +117,17 @@ Each thread is created on `<source path>.comments` with
 2. **Private evidence** for Taylor, never posted. Include the real code
    snippets with paths and lines, the reasoning, and either
    `Reviewers: agreed` or `Reviewers: disputed` with each reviewer's position.
-   Add severity and the assumptions or holes to poke.
+   Add a `Type: Finding` or `Type: Simplification` line, a `Severity:` line
+   for findings (`Critical`, `Warning`, or `Suggestion`), and the assumptions
+   or holes to poke. When the reviewers gave different types or severities,
+   record each one; discussion uses the higher.
+
+For a simplification opportunity, anchor the thread at its main location, even
+when that is in a file the MR does not change. Start the outbound comment with
+`Optional simplification:` and make clear it does not block the MR. In the
+private evidence message, use `Type: Simplification` with no severity, and
+include the concrete paths, expected benefit, risks, and bounded proposal that the review
+policy requires.
 
 Locations:
 
@@ -184,7 +197,7 @@ Summarize:
 - findings skipped because an MR discussion already covers them, with links,
 - the staging result: positional versus general drafts, and why any thread
   fell back to general,
-- optional simplification opportunities,
+- simplification threads created, listed separately from findings,
 - what was verified and what was not run. Review by inspection is not test
   execution.
 
