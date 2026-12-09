@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 Use this workflow to refresh unresolved GitLab MR comments for a supplied MR URL, take Taylor's requested first pass on Robot-marked discussions, and annotate `comments.md` with a `Robot` resolution note and a reviewer-facing `Reply — DRAFT` for **every processed discussion**. Drafting is part of this workflow; approval and posting are separate steps.
 
-GitLab data is fetched only through **read-only scripts** in this skill (`scripts/`). Do not run `glab api` or other GitLab CLI commands directly. The one write-capable script, `scripts/post-replies.sh`, belongs to the separate `post-mr-replies` skill; never run it from this workflow.
+GitLab data is fetched only through **read-only scripts** in this skill (`scripts/`). Do not run `glab api` or other GitLab CLI commands directly. The one write-capable script, `scripts/post-replies.sh`, belongs to the separate `review-post-mr-replies` skill; never run it from this workflow.
 
 ## Role and Goal
 
@@ -55,7 +55,7 @@ Given an MR URL:
 
 ## Refresh live context without losing local work
 
-Read `post-mr-replies` for the canonical Reply block syntax and approval rules.
+Read `review-post-mr-replies` for the canonical Reply block syntax and approval rules.
 
 - If the working comments file does not exist, create it with the refresh command below.
 - If it exists, read it completely and check that its `Merge request:` link matches the supplied MR URL. Stop and ask on a missing identity or mismatch.
@@ -239,9 +239,9 @@ Use `Robot — UNRESOLVED` for the cross-reference instead when the group remain
 - Preserve existing APPROVED replies exactly. If new changes or evidence make approved wording inaccurate, stop and reconcile with Taylor; substantive revisions must return to DRAFT and receive fresh approval. If an approved or posted reply already covers the unchanged outcome, do not create a redundant draft.
 - Write standalone GitLab Markdown for the reviewer: no Robot framing, local-only links, or references to another local Robot note. Grouped discussions still get meaningful individual replies, with GitLab thread links where useful.
 - Summarize the actual fix or answer and relevant verification. For unresolved discussions, state what remains blocked or needed next. Never claim changes were made or tests passed unless they actually did.
-- Only draft in this workflow; do not mark replies APPROVED or infer remote resolution from a `Robot — RESOLVED` note. Use `discuss-mr-comments` to scrutinize the evidence and obtain Taylor's explicit approval per reply. The `APPROVED, RESOLVE` tag additionally requires his explicit request to resolve remotely.
+- Only draft in this workflow; do not mark replies APPROVED or infer remote resolution from a `Robot — RESOLVED` note. Use `review-discuss-mr-comments` to scrutinize the evidence and obtain Taylor's explicit approval per reply. The `APPROVED, RESOLVE` tag additionally requires his explicit request to resolve remotely.
 - Run `bash ~/.agents/skills/address-comments/scripts/preview-replies.sh <mr-url> comments.md` to confirm the file parses. This is read-only and does not approve or post drafts.
-- Posting is a separate step: `post-mr-replies` shows a fresh preview and obtains separate explicit approval before any remote write. Never refresh over the working file to prepare that step.
+- Posting is a separate step: `review-post-mr-replies` shows a fresh preview and obtains separate explicit approval before any remote write. Never refresh over the working file to prepare that step.
 
 ## Final Checklist
 
@@ -257,10 +257,12 @@ Use `Robot — UNRESOLVED` for the cross-reference instead when the group remain
 
 ## Related skills
 
-Use `discuss-mr-comments` for an interactive, local-only walkthrough of each
+Use `review-discuss-mr-comments` for an interactive, local-only walkthrough of each
 unapproved thread: explain code context, discuss validity, and workshop and
 approve the exact reply with Taylor without implementing more fixes.
 
-Use `post-mr-replies` to preview and post approved `Reply` blocks to GitLab after Taylor's explicit approval.
+Use `review-post-mr-replies` to preview and post approved `Reply` blocks to GitLab after Taylor's explicit approval.
+
+Use `review-start-comments` to review an MR or local branch into sidecar comment threads; `scripts/stage-sidecar-threads.sh` stages those threads as Thread drafts.
 
 Use `export-mr-comments` and `refresh-all-comments-md.sh` for a full export of all human threads (resolved and unresolved).

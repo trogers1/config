@@ -80,7 +80,7 @@ grep -Fq 'pi-claude && npm ci --ignore-scripts --legacy-peer-deps)' <<<"$bootstr
 assert_equals "$(readlink "$HOME_DIR/.agents/skills")" "$REPO_DIR/home/.agents/skills"
 assert_equals "$(readlink "$HOME_DIR/.pi/agent/model-profiles.json")" "$REPO_DIR/home/.agents/model-profiles.json"
 assert_equals "$(readlink "$HOME_DIR/.claude/skills")" "$REPO_DIR/home/.claude/skills"
-assert_exists "$HOME_DIR/.claude/skills/flow-review/SKILL.md"
+assert_exists "$HOME_DIR/.claude/skills/review-flow/SKILL.md"
 assert_exists "$HOME_DIR/.claude/skills/code/SKILL.md"
 assert_exists "$HOME_DIR/.claude/agents/scout.md"
 assert_equals "$(readlink "$HOME_DIR/.pi/agent/extensions/dev-session.ts")" "$REPO_DIR/home/.pi/agent/extensions/dev-session.ts"

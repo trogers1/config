@@ -97,6 +97,16 @@ DO NOT MAKE CHANGES OUTSIDE OF THE COMMENTS FILES UNLESS SPECIFICALLY
 REQUESTED TO DO SO or the comment indicates that the thread is resolved and
 changes ought to be made.
 
+## Review threads and GitLab
+
+`review-start-comments` writes review findings as threads authored by an
+`agent` named `review`: the first message is the comment proposed for the MR,
+later messages are private evidence. `stage-sidecar-threads.sh` copies the first
+message of each thread into `comments.md` as a GitLab Thread draft, unless that
+message starts with `[local]`. After posting, `review-post-mr-replies` adds an `agent`
+message (`Posted to GitLab: ...`) carrying the note's GitLab metadata. Treat
+these like any other agent message.
+
 ## Rules
 
 - Only add messages. Never run `thread move`, `thread delete`,

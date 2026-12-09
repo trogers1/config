@@ -52,6 +52,8 @@ bash ~/.agents/skills/address-comments/scripts/refresh-all-comments-md.sh \
 
 Use `address-comments` to work unresolved `:robot:` threads and add both local Robot resolution notes and reviewer-facing `Reply — DRAFT` blocks by default.
 
-Use `discuss-mr-comments` to inspect evidence, refine drafts, and record Taylor's explicit local approval one thread at a time.
+Use `review-discuss-mr-comments` to inspect evidence, refine drafts, and record Taylor's explicit local approval one thread at a time.
 
-Use `post-mr-replies` to preview approved Reply and Thread blocks and publish only after separate explicit posting approval.
+Use `review-start-comments` to review an MR into sidecar comment threads and stage them as Thread drafts.
+
+Use `review-post-mr-replies` to preview approved Reply and Thread blocks and publish only after separate explicit posting approval.

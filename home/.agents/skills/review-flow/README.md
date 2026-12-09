@@ -37,7 +37,7 @@ The example writes `/tmp/float-comparisons.flow.html`. It is fictional, not evid
 from an actual MR. To invoke from a reviewed repository without changing directory:
 
 ```sh
-node ~/.agents/skills/flow-review/dist/scripts/render_flow_html.js flow.json flow.html
+node ~/.agents/skills/review-flow/dist/scripts/render_flow_html.js flow.json flow.html
 ```
 
 ## Authoring

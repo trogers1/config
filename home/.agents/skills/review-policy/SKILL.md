@@ -11,7 +11,7 @@ description: >-
 # Review policy
 
 This is the shared review policy for routine implementation reviews,
-`orchestrate`, and `flow-review`. It governs the parent coordinating the review;
+`orchestrate`, and `review-flow`. It governs the parent coordinating the review;
 each reviewer remains responsible for independently inspecting the change.
 
 ## Required reviewer guidance

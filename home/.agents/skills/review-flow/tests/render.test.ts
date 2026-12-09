@@ -15,7 +15,7 @@ function run({ args }: { args: string[] }) {
 }
 
 function workspace({ t }: { t: TestContext }) {
-  const directory = mkdtempSync(join(tmpdir(), 'flow-review-'));
+  const directory = mkdtempSync(join(tmpdir(), 'review-flow-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return { input: join(directory, 'flow.json'), output: join(directory, 'flow.html') };
 }

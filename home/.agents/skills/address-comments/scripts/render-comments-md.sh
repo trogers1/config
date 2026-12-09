@@ -2,10 +2,16 @@
 # Render discussions JSON to comments.md (robot filter or full export).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/gitlab-read.sh
+source "$SCRIPT_DIR/lib/gitlab-read.sh"
+
 mode="${1:?mode required: robot or all}"
 discussions_file="${2:?discussions json path required}"
 mr_url="${3:?merge request web_url required}"
 out_file="${4:-comments.md}"
+# Take the IID from the URL: an MR with no discussions yet has no note to read it from.
+mr_iid="$(gitlab_read_mr_iid_from_url "$mr_url")"
 
 if [[ "$mode" != "robot" && "$mode" != "all" ]]; then
   echo "mode must be 'robot' or 'all', got: $mode" >&2
@@ -27,11 +33,11 @@ jq_defs='
     "How to use this file:\n\n"
     + "- Never edit between the `reviewer-comments` markers; that text comes from GitLab and is rewritten on refresh.\n"
     + "- To discuss a thread with the agent, add your notes below its end marker and ask the agent to respond. It answers in `**Robot — RESOLVED**` or `**Robot — UNRESOLVED**` notes, which are never posted.\n"
-    + "- The `address-comments` workflow drafts `**Reply — DRAFT**` blocks by default alongside local Robot notes. Use `discuss-mr-comments` to inspect evidence, refine drafts, and approve one thread at a time; you can also write drafts yourself. Drafts are never posted.\n"
+    + "- The `address-comments` workflow drafts `**Reply — DRAFT**` blocks by default alongside local Robot notes. Use `review-discuss-mr-comments` to inspect evidence, refine drafts, and approve one thread at a time; you can also write drafts yourself. Drafts are never posted.\n"
     + "- To approve a draft, change its header to `**Reply — APPROVED**`, or `**Reply — APPROVED, RESOLVE**` to also resolve the thread. One approved reply per thread.\n"
     + "- A reply body ends at the next bare `---` line, the next discussion heading, or the end of the file.\n"
     + "- To start a new thread, add a `## New threads` heading at the end and draft `**Thread — DRAFT** general` or `**Thread — DRAFT** positional <path> L<start>-L<end>` blocks under it. Approve them the same way.\n"
-    + "- To post, ask the agent to run the `post-mr-replies` skill. It previews every approved reply and thread, posts them only after you say yes in chat, and marks each header POSTED.\n"
+    + "- To post, ask the agent to run the `review-post-mr-replies` skill. It previews every approved reply and thread, posts them only after you say yes in chat, and marks each header POSTED.\n"
     + "- Refreshing rewrites the destination file. When this working file already exists, fetch live context into a separate scratch file and reconcile it without discarding local notes, drafts, approvals, posted history, or new threads.\n\n";
   def reviewer_text:
     if contains("<!-- reviewer-comments:") then
@@ -40,9 +46,8 @@ jq_defs='
 '
 
 render_robot() {
-  jq -r --arg mr_url "$mr_url" "$jq_defs"'
+  jq -r --arg mr_url "$mr_url" --arg mr_iid "$mr_iid" "$jq_defs"'
     . as $all
-    | ($all[0].notes[0].noteable_iid | tostring) as $mr_iid
     | "# Merge Request Comments\n\n"
       + "Merge request: [!" + $mr_iid + "](" + $mr_url + ")\n\n"
       + "Only unresolved discussions with :robot: reaction\n\n"
@@ -103,9 +108,8 @@ render_robot() {
 }
 
 render_all() {
-  jq -r --arg mr_url "$mr_url" "$jq_defs"'
+  jq -r --arg mr_url "$mr_url" --arg mr_iid "$mr_iid" "$jq_defs"'
     . as $all
-    | ($all[0].notes[0].noteable_iid | tostring) as $mr_iid
     | "# Merge Request Comments\n\n"
       + "Merge request: [!" + $mr_iid + "](" + $mr_url + ")\n\n"
       + "All human discussions (resolved and unresolved)\n\n"

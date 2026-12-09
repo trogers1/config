@@ -1,5 +1,5 @@
 ---
-name: post-mr-replies
+name: review-post-mr-replies
 description: >-
   Preview and, only after Taylor's explicit approval in chat, post the
   `Reply — APPROVED` blocks from comments.md as replies to their GitLab MR
@@ -10,18 +10,18 @@ disable-model-invocation: true
 
 # Post MR Replies
 
-This is the final, **write-capable** step of the MR review loop (`export-mr-comments` / `address-comments` / `flow-review` → `discuss-mr-comments` in `comments.md` → this skill). It posts the replies Taylor approved in `comments.md` to their GitLab threads, and starts the new threads he approved.
+This is the final, **write-capable** step of the MR review loop (`export-mr-comments` / `address-comments` / `review-flow` / `review-start-comments` → `review-discuss-mr-comments` in `comments.md` → this skill). It posts the replies Taylor approved in `comments.md` to their GitLab threads, and starts the new threads he approved.
 
 `scripts/post-replies.sh` lives next to the read-only scripts, but it is the only one that writes. All writes go through `scripts/lib/gitlab-write.sh`, which allowlists exactly three endpoints: start a discussion, add a note to a discussion, and resolve a discussion. Preview with `scripts/preview-replies.sh`, a wrapper that rejects every flag and so can never write. Do not run `glab api` or other GitLab CLI commands directly.
 
-Use `discuss-mr-comments` before this step to walk through unapproved threads
+Use `review-discuss-mr-comments` before this step to walk through unapproved threads
 with Taylor, inspect code context, workshop wording, and record local approval
 one thread at a time. That approval does not replace the fresh posting approval
 required below.
 
 ## Reply blocks in `comments.md`
 
-Normal back-and-forth stays in `Robot — RESOLVED|UNRESOLVED` notes and is **never posted**. `address-comments` creates reviewer-facing Reply drafts by default alongside those notes; `discuss-mr-comments` creates or refines them while discussing each thread. `flow-review` drafts new Thread blocks for findings instead. These drafts require no separate drafting request, but none of these workflows may infer approval from a Robot resolution note. Use this Reply format in an existing discussion:
+Normal back-and-forth stays in `Robot — RESOLVED|UNRESOLVED` notes and is **never posted**. `address-comments` creates reviewer-facing Reply drafts by default alongside those notes; `review-discuss-mr-comments` creates or refines them while discussing each thread. `review-flow` drafts new Thread blocks for findings instead. These drafts require no separate drafting request, but none of these workflows may infer approval from a Robot resolution note. Use this Reply format in an existing discussion:
 
 ```md
 ---
@@ -80,6 +80,20 @@ Rules:
 - Every positional anchor is checked against the live MR diff while planning, so a line outside the diff aborts the run before any write.
 - A thread is skipped as already started when the MR has a discussion opened by the current glab user with the same body and anchor. Two identical approved threads in one file are refused.
 - Body, approval, and writing rules are the same as for Reply blocks. `Thread` blocks outside `## New threads`, and `Reply` blocks inside it, are errors.
+
+### Sidecar-linked threads
+
+`stage-sidecar-threads.sh` (used by `review-start-comments` and `review-discuss-mr-comments`) stages local sidecar threads as Thread drafts whose header ends with a reference to the source thread:
+
+```md
+**Thread — DRAFT** positional src/app.ts L12-L15 <!-- sidecar: src/app.ts.comments#01900000-0000-7000-8000-000000000001 head:<40-hex sha> -->
+```
+
+- The path is relative to the comments file's directory, which must be the repository root (posting checks this). It must stay inside the repository: no leading `/`, no `.` or `..` segments, no symlinked sidecar. The format is defined in `scripts/lib/comments-md.sh`. The reference is never posted, and approving the block keeps it in place.
+- Planning reads every referenced sidecar thread and aborts before any write if one is missing. Posting needs the `sidecar` CLI.
+- `head:<sha>` is the MR head the positional draft was staged against. If the MR head has moved since, planning refuses the thread before any write, because its lines may have shifted. Restage from an up-to-date checkout, or change the header to `general` with Taylor's agreement.
+- After a thread starts, the script appends an `agent` message named `review-post-mr-replies` to the sidecar thread: `Posted to GitLab: <mr-url>#note_<id>`, with the note's GitLab metadata (project, discussion, and note id). The `POSTED` header keeps the reference, so restaging skips the thread.
+- That message is written before the header becomes `POSTED`. If it fails, the header stays `APPROVED`; a rerun finds the started thread instead of posting it again, and records it. A note already recorded on the sidecar thread is not recorded twice.
 
 ## Workflow
 

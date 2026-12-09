@@ -1,5 +1,5 @@
 ---
-name: flow-review
+name: review-flow
 description: >-
   Review the current branch comprehensively and explain its changes through a
   conversational, theme-led HTML review with concrete examples and optional deep dives.
@@ -35,7 +35,9 @@ The description comes back as Atlassian Document Format JSON. Pipe it through `j
 
 ## GitLab merge requests
 
-When given a GitLab MR URL, use the `address-comments` skill scripts (installed at `~/.agents/skills/address-comments/scripts`) for all GitLab access. Do not run `glab` or other GitLab CLI commands directly, and never post anything: posting belongs to the `post-mr-replies` skill after Taylor approves it. Without an MR URL, skip this section.
+For a review that leaves findings as sidecar comment threads on the code instead of an HTML narrative, use `review-start-comments`.
+
+When given a GitLab MR URL, use the `address-comments` skill scripts (installed at `~/.agents/skills/address-comments/scripts`) for all GitLab access. Do not run `glab` or other GitLab CLI commands directly, and never post anything: posting belongs to the `review-post-mr-replies` skill after Taylor approves it. Without an MR URL, skip this section.
 
 ### Read existing review comments first
 
@@ -49,11 +51,11 @@ Never point a refresh at the repository's `comments.md`: a refresh rewrites the 
 
 ### Draft findings as new threads
 
-Use `discuss-mr-comments` after the review to discuss draft findings one at a
+Use `review-discuss-mr-comments` after the review to discuss draft findings one at a
 time with Taylor, inspect supporting snippets, refine wording, and record his
 explicit local approval before the separate posting workflow.
 
-After the review, draft each finding Taylor might want on the MR as a `Thread — DRAFT` block in the repository's `comments.md`, so `post-mr-replies` can post the ones he approves. Like the Reply drafts produced by `address-comments`, these are outbound drafts, not local Robot notes or approval. Read `post-mr-replies` for the canonical block syntax and approval rules:
+After the review, draft each finding Taylor might want on the MR as a `Thread — DRAFT` block in the repository's `comments.md`, so `review-post-mr-replies` can post the ones he approves. Like the Reply drafts produced by `address-comments`, these are outbound drafts, not local Robot notes or approval. Read `review-post-mr-replies` for the canonical block syntax and approval rules:
 
 - If `comments.md` does not exist, create it with `refresh-all-comments-md.sh <mr-url> comments.md`. If it exists, check that its `Merge request:` line is this MR and edit it in place; stop and ask if the identity is missing or for another MR. Preserve reviewer text, Robot notes, Reply blocks, unrelated drafts, approvals, and posted history. Revise an existing DRAFT for the same finding instead of duplicating it; do not overwrite approved or posted text.
 - Put every draft under the file's single `## New threads` heading (add it at the end if missing). Use `**Thread — DRAFT** positional <path> L<start>-L<end>` for findings on specific lines, with new-side line numbers of added or unchanged lines in the MR's diff (`L12-L12` for one line), and `**Thread — DRAFT** general` for broader findings. Separate blocks with a bare `---` line.
@@ -250,7 +252,7 @@ Run the installed renderer directly by absolute skill path so input/output remai
 in the reviewed repository. A different worktree does not need its own installation:
 
 ```sh
-node ~/.agents/skills/flow-review/dist/scripts/render_flow_html.js flow.json flow.html
+node ~/.agents/skills/review-flow/dist/scripts/render_flow_html.js flow.json flow.html
 ```
 
 If the command reports a missing build, missing dependency, or another installation
@@ -263,7 +265,7 @@ Do not edit compiled JavaScript. Source changes require a maintenance rebuild.
 Validate without generating HTML with:
 
 ```sh
-node ~/.agents/skills/flow-review/dist/scripts/render_flow_html.js --validate flow.json
+node ~/.agents/skills/review-flow/dist/scripts/render_flow_html.js --validate flow.json
 ```
 
 The renderer fails on malformed data and dangling references. Generation and the

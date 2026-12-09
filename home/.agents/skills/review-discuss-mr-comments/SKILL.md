@@ -1,5 +1,5 @@
 ---
-name: discuss-mr-comments
+name: review-discuss-mr-comments
 description: >-
   Walk through comments.md one unapproved MR thread at a time with Taylor:
   propose the exact draft comment first, then present code evidence and
@@ -10,17 +10,20 @@ disable-model-invocation: true
 # Discuss MR Comments
 
 Use this interactive, local-only step between `export-mr-comments`,
-`address-comments`, or `flow-review` and `post-mr-replies`. Discuss **one thread
-at a time** with Taylor, not a batch review or an autonomous fix pass.
+`address-comments`, `review-flow`, or `review-start-comments` and
+`review-post-mr-replies`. Discuss **one thread at a time** with Taylor, not a batch
+review or an autonomous fix pass.
 
-Only edit the selected local comments file (default: `comments.md`). Do not
-change implementation, tests, or other artifacts; commit; post to GitLab; or
-resolve remote threads. Code fixes and posting are separate workflows.
+Only edit the selected local comments file (default: `comments.md`) and, for
+sidecar-linked drafts, add messages to their sidecar threads or, after Taylor
+confirms a rejection, delete that thread. Do not change
+implementation, tests, or other artifacts; commit; post to GitLab; or resolve
+remote threads. Code fixes and posting are separate workflows.
 
 ## Open or resume the queue
 
 1. Read the entire comments file, including reviewer text, Robot notes, Reply
-   blocks, and `## New threads`. Read the `post-mr-replies` skill for the exact
+   blocks, and `## New threads`. Read the `review-post-mr-replies` skill for the exact
    block syntax and approval rules; reuse those formats, not a new status system.
 2. If the file is missing, ask for the MR URL if needed, then use the
    `export-mr-comments` read-only refresh script to create it. If it exists,
@@ -31,9 +34,14 @@ resolve remote threads. Code fixes and posting are separate workflows.
    `Reply — APPROVED`, `Reply — APPROVED, RESOLVE`, or `Reply — POSTED` block.
    A `Thread — DRAFT` block under `## New threads` is also a queue item;
    approved or posted Thread blocks are skipped. `address-comments` supplies
-   Reply drafts by default, and `flow-review` supplies new-thread drafts:
-   discuss their validity and outbound wording the same way. Neither a draft
-   nor a Robot resolution note is approval.
+   Reply drafts by default; `review-flow` and `review-start-comments` supply
+   new-thread drafts. Discuss their validity and outbound wording the same way.
+   Neither a draft nor a Robot resolution note is approval.
+   If the repository has `*.comments` sidecar files and the MR URL is known,
+   first run
+   `bash ~/.agents/skills/address-comments/scripts/stage-sidecar-threads.sh <mr-url> <comments-file>`
+   so new sidecar threads, including Taylor's own, join the queue. It only
+   appends drafts and never changes existing blocks.
 4. Do not use GitLab's resolved status, a Robot resolution note, or a `:robot:`
    reaction as an approval signal or a filter. A locally unapproved thread still
    needs discussion even if a previous agent considers the issue resolved.
@@ -41,6 +49,33 @@ resolve remote threads. Code fixes and posting are separate workflows.
    Taylor names another. On resume, trust the file's current state, not remembered
    session progress. If structure or status headers are malformed or ambiguous,
    stop and ask rather than guessing or silently skipping them.
+
+### Sidecar-linked drafts
+
+A Thread header ending in `<!-- sidecar: <path>.comments#<thread-id> … -->` was
+staged from that sidecar thread (the path is relative to the comments file).
+Keep the reference unchanged when editing the header or approving it; posting
+uses it to record the posted note on the thread. A positional header's
+`head:<sha>` is the MR head it was staged against; posting refuses it once the
+MR moves on.
+
+- If Taylor rejects a sidecar-linked draft, remove its block from `comments.md`
+  and delete the thread with
+  `sidecar thread delete --file <path>.comments --id <thread-id>`, so restaging
+  does not bring it back. Confirm with Taylor before deleting, since the thread's
+  later messages go with it.
+
+- Read the thread with
+  `sidecar --output json thread get --file <path>.comments --id <thread-id>`
+  as part of the evidence. Messages after the first may hold a reviewer's
+  private evidence, its agreed/disputed status, or Taylor's notes from Neovim.
+  Treat them as leads, as with Robot notes, and verify against the code.
+- Record the agreed reasoning and open questions as an `agent` message on that
+  sidecar thread instead of in chat, following `local-sidecar-comment-discussion`
+  (add messages only; use `--if-last-author-kind`). Never put local reasoning
+  inside the outbound Thread body.
+- The outbound text lives only in the comments-file draft. Revise it there;
+  do not edit the sidecar thread's first message to match.
 
 If current GitLab context is needed, fetch through the `address-comments`
 read-only scripts into a separate scratch file and compare it with the local
@@ -102,7 +137,8 @@ note format: `RESOLVED` only when the question is answered without code changes
 or the issue is demonstrably already addressed; `UNRESOLVED` when fixes,
 verification, or decisions are still outstanding. Approval of wording is not
 resolution of the underlying issue. For a new-thread draft, keep local reasoning
-in chat rather than inside its outbound body.
+out of its outbound body: record it on the linked sidecar thread when there is
+one, otherwise keep it in chat.
 
 Workshop the exact outbound text with Taylor. This skill invocation authorizes
 local drafting, so create or revise the discussion's `**Reply — DRAFT**` block;
@@ -156,6 +192,6 @@ force an approval just to finish the queue.
   and outstanding fixes. State explicitly that nothing was posted and no code
   was changed. `comments.md` remains an uncommitted local working file.
 
-Use `post-mr-replies` later to validate, preview, and publish approved blocks.
+Use `review-post-mr-replies` later to validate, preview, and publish approved blocks.
 Local approval here is **not** permission to post: that skill must show a fresh
 preview and obtain separate explicit approval in chat before any remote write.

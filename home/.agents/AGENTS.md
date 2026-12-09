@@ -2,7 +2,7 @@
 
 Always-on preferences for every repository. Project instructions take
 precedence. Detailed standards live in the `code`, `types`, `patterns`, and `tests`
-snippets; task workflows live in the `testing`, `review-policy`, and `flow-review`
+snippets; task workflows live in the `testing`, `review-policy`, and `review-flow`
 skills.
 
 ## Implementation

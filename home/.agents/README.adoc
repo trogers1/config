@@ -70,7 +70,7 @@ Claude, `/skill:name` in Pi). Reference bundled scripts through
 
 `review-policy` owns the shared code-review delegation and reconciliation rules,
 including two independent parallel reviewers. Global `AGENTS.md` and the Pi
-subagent tool description surface the default; `orchestrate` and `flow-review`
+subagent tool description surface the default; `orchestrate` and `review-flow`
 refer to the policy rather than maintaining separate copies. The policy applies
 to focused implementation reviews too, without requiring HTML artifacts.
 Both the shared reviewer prompt and review policy require reviewers to read
@@ -85,12 +85,22 @@ first and justified test doubles. The `testing` skill requires reading that snip
 and owns the dedicated suite-audit/refactor workflow, rather than duplicating the
 standards. The separate ids avoid a snippet/skill command-name collision.
 
-MR review loop: `export-mr-comments` / `address-comments` / `flow-review` →
-`discuss-mr-comments` (interactive, one thread at a time; local approval only) →
-`post-mr-replies` (preview and separately approve publishing).
+Review skills share the `review-` prefix: `review-policy` (delegation rules),
+`review-flow` (narrative HTML review), `review-start-comments` (review into
+sidecar comment threads), `review-discuss-mr-comments` (approval walk-through),
+and `review-post-mr-replies` (preview and post approved comments).
+
+MR review loop: `export-mr-comments` / `address-comments` / `review-flow` /
+`review-start-comments` →
+`review-discuss-mr-comments` (interactive, one thread at a time; local approval only) →
+`review-post-mr-replies` (preview and separately approve publishing).
 `export-mr-comments` creates a snapshot; `address-comments` adds local Robot
 resolution notes and reviewer-facing `Reply — DRAFT` blocks by default;
-`flow-review` drafts new findings as `Thread — DRAFT` blocks. Drafts are never
+`review-flow` drafts new findings as `Thread — DRAFT` blocks.
+`review-start-comments` writes findings as sidecar threads on the code, and
+`stage-sidecar-threads.sh` turns those, plus Taylor's own non-`[local]` sidecar
+comments, into `Thread — DRAFT` blocks that link back to their sidecar thread.
+Posting records the GitLab note on that sidecar thread. Drafts are never
 approval, and Robot resolution is not remote thread resolution. Refresh live
 context into a scratch file when `comments.md` already exists so local work
 and approvals survive.

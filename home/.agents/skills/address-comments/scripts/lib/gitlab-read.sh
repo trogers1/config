@@ -141,3 +141,136 @@ gitlab_read_get_all() {
     jq -s 'add' <<<"$(printf '%s\n' "${pages[@]}")"
   fi
 }
+
+gitlab_read_validate_line() {
+  local line="$1"
+  if [[ ! "$line" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid line number (expected a positive integer): $line" >&2
+    exit 1
+  fi
+}
+
+# Validate a diff-anchor path and new-side line range before any request.
+gitlab_read_validate_range() {
+  local path="$1"
+  local start_line="$2"
+  local end_line="$3"
+
+  if [[ -z "$path" || "$path" == *$'\n'* ]]; then
+    echo "Invalid path (expected a non-empty single-line file path): $path" >&2
+    exit 1
+  fi
+  gitlab_read_validate_line "$start_line"
+  gitlab_read_validate_line "$end_line"
+  if [[ "$start_line" -gt "$end_line" ]]; then
+    echo "Invalid line range: --start-line $start_line is after --end-line $end_line" >&2
+    exit 1
+  fi
+}
+
+# Print the GitLab diff position for new-side lines start_line..end_line of
+# path, given files holding the MR JSON and its merged diffs JSON (as fetched by
+# gitlab_read_diff_position). Every line in the range must be visible in the
+# diff as an added or unchanged line; removed lines cannot be targeted. Makes no
+# requests, so callers that check many ranges can fetch the MR and diffs once.
+#
+# Returns 3, with the reason on stderr, when the range cannot be anchored: the
+# file is not in the diff, is deleted, has no diff (too large or collapsed), or
+# a line is not an added or unchanged line. Any other non-zero status means the
+# MR or diff data is not what GitLab should return.
+gitlab_read_diff_position_in() {
+  local mr_file="$1"
+  local diffs_file="$2"
+  local path="$3"
+  local start_line="$4"
+  local end_line="$5"
+  local path_sha result reason status
+
+  gitlab_read_validate_range "$path" "$start_line" "$end_line"
+
+  # GitLab line codes are <sha1 of new_path>_<old line>_<new line>.
+  path_sha="$(printf '%s' "$path" | shasum -a 1 | cut -d ' ' -f 1)"
+
+  result="$(jq -c -n --slurpfile mr "$mr_file" --slurpfile diffs "$diffs_file" --arg path "$path" --arg path_sha "$path_sha" \
+    --argjson start "$start_line" --argjson end "$end_line" '
+    def fail($msg): error("\($msg)");
+    def cannot_anchor($msg): {cannot_anchor: $msg};
+    def sha: type == "string" and test("^[0-9a-f]{40}$");
+    # Walk the unified diff the way GitLab numbers it: an added line carries the
+    # current old-side counter, an unchanged line carries both.
+    def new_side_lines:
+      rtrimstr("\n") | split("\n")
+      | reduce .[] as $l ({old: null, new: null, lines: []};
+          if ($l | startswith("@@ ")) then
+            ($l | capture("^@@ -(?<o>[0-9]+)(,[0-9]+)? \\+(?<n>[0-9]+)(,[0-9]+)? @@")
+              // fail("unparseable hunk header in \($path): \($l)")) as $h
+            | .old = ($h.o | tonumber) | .new = ($h.n | tonumber)
+          elif .old == null then fail("diff for \($path) does not start with a hunk header")
+          elif ($l | startswith("+")) then .lines += [{type: "new", old: .old, new: .new}] | .new += 1
+          elif ($l | startswith("-")) then .old += 1
+          elif ($l | startswith(" ")) then .lines += [{type: null, old: .old, new: .new}] | .old += 1 | .new += 1
+          elif ($l | startswith("\\")) then .
+          else fail("unexpected diff line in \($path): \($l)")
+          end)
+      | .lines;
+    def range_end($l):
+      {line_code: "\($path_sha)_\($l.old)_\($l.new)", type: $l.type,
+       old_line: (if $l.type == "new" then null else $l.old end), new_line: $l.new};
+
+    ($mr[0].diff_refs // fail("merge request has no diff_refs")) as $refs
+    | if ($refs.base_sha | sha) and ($refs.start_sha | sha) and ($refs.head_sha | sha) then .
+      else fail("merge request diff_refs are not 40-hex SHAs") end
+    | [$diffs[0][] | select(.new_path == $path)] as $files
+    | if ($files | length) == 0 then cannot_anchor("\($path) is not changed in this MR")
+      elif ($files | length) > 1 then fail("\($path) appears \($files | length) times in the MR diff (expected once)")
+      elif $files[0].deleted_file then cannot_anchor("\($path) is deleted in this MR; it has no new-side lines")
+      elif ($files[0].diff // "") == "" then cannot_anchor("GitLab returned no diff for \($path) (too large or collapsed)")
+      else
+        $files[0] as $file
+        | ($file.diff | new_side_lines) as $lines
+        | ([range($start; $end + 1) as $n | select(all($lines[]; .new != $n)) | $n][0]) as $missing
+        | if $missing != null then cannot_anchor("line \($missing) of \($path) is not an added or unchanged line in the MR diff")
+          else
+            [range($start; $end + 1) as $n | [$lines[] | select(.new == $n)][0]] as $range
+            | {
+                position_type: "text",
+                base_sha: $refs.base_sha, start_sha: $refs.start_sha, head_sha: $refs.head_sha,
+                old_path: $file.old_path, new_path: $file.new_path,
+                new_line: $range[-1].new,
+                old_line: (if $range[-1].type == "new" then null else $range[-1].old end),
+                line_range: {start: range_end($range[0]), end: range_end($range[-1])}
+              }
+          end
+      end
+  ')" || { status="$?"; return "$((status == 3 ? 1 : status))"; }
+  # jq itself exits 3 on a compile error; only the sentinel below means 3.
+  reason="$(jq -r '.cannot_anchor // empty' <<<"$result")" || return 1
+  if [[ -n "$reason" ]]; then
+    echo "$reason" >&2
+    return 3
+  fi
+  printf '%s\n' "$result"
+}
+
+# Fetch the MR and its latest diffs, then print the diff position for new-side
+# lines start_line..end_line of path. Returns gitlab_read_diff_position_in's
+# status (3: the range cannot be anchored).
+gitlab_read_diff_position() {
+  local mr_iid="$1"
+  local path="$2"
+  local start_line="$3"
+  local end_line="$4"
+  local mr diffs tmp status=0
+
+  gitlab_read_validate_iid "$mr_iid"
+  gitlab_read_validate_range "$path" "$start_line" "$end_line"
+  # Fetch before creating the temp directory: a failed fetch exits the shell.
+  mr="$(gitlab_read_get "$(gitlab_read_project_endpoint "merge_requests/${mr_iid}")")"
+  diffs="$(gitlab_read_get_all "merge_requests/${mr_iid}/diffs")"
+  tmp="$(mktemp -d /tmp/gitlab-read-position.XXXXXX)"
+  printf '%s\n' "$mr" >"$tmp/mr.json"
+  printf '%s\n' "$diffs" >"$tmp/diffs.json"
+  gitlab_read_diff_position_in "$tmp/mr.json" "$tmp/diffs.json" "$path" "$start_line" "$end_line" || status="$?"
+  rm -rf "$tmp"
+  return "$status"
+}

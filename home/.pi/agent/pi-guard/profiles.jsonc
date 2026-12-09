@@ -2,16 +2,16 @@
   "$schema": "../../packages/pi-guard/schemas/profiles.schema.json",
   "defaultProfile": "mcp",
   "rulesets": {
-    "flow-review": {
+    "review-flow": {
       // Shared, preinstalled CLI only: rendering and --validate need no install.
       "tools": {
         "bash": [
           {
-            "pattern": "node ~/.agents/skills/flow-review/dist/scripts/render_flow_html.js *",
+            "pattern": "node ~/.agents/skills/review-flow/dist/scripts/render_flow_html.js *",
             "decision": "allow",
           },
           {
-            "pattern": "node /Users/*/.agents/skills/flow-review/dist/scripts/render_flow_html.js *",
+            "pattern": "node /Users/*/.agents/skills/review-flow/dist/scripts/render_flow_html.js *",
             "decision": "allow",
           },
         ],
@@ -19,7 +19,7 @@
       // Bash operands use absolute path rules; ~ is not expanded in patterns.
       "writePaths": [
         {
-          "pattern": "/Users/*/.agents/skills/flow-review/dist/scripts/render_flow_html.js",
+          "pattern": "/Users/*/.agents/skills/review-flow/dist/scripts/render_flow_html.js",
           "decision": "allow",
           "contexts": ["bash"],
         },
@@ -703,6 +703,16 @@
             "pattern": "bash ~/.agents/skills/address-comments/scripts/render-comments-md.sh *",
             "decision": "allow",
           },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/fetch-mr.sh *",
+            "decision": "allow",
+          },
+          // Reads GitLab; appends Thread drafts to comments.md and runs
+          // `sidecar sync`, both local writes under ordinary path permissions.
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/stage-sidecar-threads.sh *",
+            "decision": "allow",
+          },
           // preview-replies.sh rejects every flag after shell expansion, so it
           // can never write. Patterns match raw command text (`--po''st` would
           // slip past a `*--post*` rule), so the write-capable post-replies.sh
@@ -750,7 +760,7 @@
         "ruleset:vitest",
         "customruleset:infra-mutation-deny",
         "gitlab-skills",
-        "customruleset:flow-review",
+        "customruleset:review-flow",
       ],
       "sandbox": {
         "network": "allow",

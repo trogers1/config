@@ -42,89 +42,6 @@ gitlab_write_validate_endpoint() {
   fi
 }
 
-gitlab_write_validate_line() {
-  local line="$1"
-  if [[ ! "$line" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Invalid line number (expected a positive integer): $line" >&2
-    exit 1
-  fi
-}
-
-# Print the GitLab diff position for new-side lines start_line..end_line of
-# path in the MR's latest diff. Every line in the range must be visible in the
-# diff as an added or unchanged line; removed lines cannot be targeted.
-gitlab_write_build_position() {
-  local mr_iid="$1"
-  local path="$2"
-  local start_line="$3"
-  local end_line="$4"
-  local mr_endpoint mr diffs path_sha
-
-  if [[ -z "$path" || "$path" == *$'\n'* ]]; then
-    echo "Invalid path (expected a non-empty single-line file path): $path" >&2
-    exit 1
-  fi
-  gitlab_write_validate_line "$start_line"
-  gitlab_write_validate_line "$end_line"
-  if [[ "$start_line" -gt "$end_line" ]]; then
-    echo "Invalid line range: --start-line $start_line is after --end-line $end_line" >&2
-    exit 1
-  fi
-
-  mr_endpoint="$(gitlab_read_project_endpoint "merge_requests/${mr_iid}")"
-  mr="$(gitlab_read_get "$mr_endpoint")"
-  diffs="$(gitlab_read_get_all "merge_requests/${mr_iid}/diffs")"
-  # GitLab line codes are <sha1 of new_path>_<old line>_<new line>.
-  path_sha="$(printf '%s' "$path" | shasum -a 1 | cut -d ' ' -f 1)"
-
-  jq -n --argjson mr "$mr" --argjson diffs "$diffs" --arg path "$path" --arg path_sha "$path_sha" \
-    --argjson start "$start_line" --argjson end "$end_line" '
-    def fail($msg): error("\($msg)");
-    def sha: type == "string" and test("^[0-9a-f]{40}$");
-    # Walk the unified diff the way GitLab numbers it: an added line carries the
-    # current old-side counter, an unchanged line carries both.
-    def new_side_lines:
-      rtrimstr("\n") | split("\n")
-      | reduce .[] as $l ({old: null, new: null, lines: []};
-          if ($l | startswith("@@ ")) then
-            ($l | capture("^@@ -(?<o>[0-9]+)(,[0-9]+)? \\+(?<n>[0-9]+)(,[0-9]+)? @@")
-              // fail("unparseable hunk header in \($path): \($l)")) as $h
-            | .old = ($h.o | tonumber) | .new = ($h.n | tonumber)
-          elif .old == null then fail("diff for \($path) does not start with a hunk header")
-          elif ($l | startswith("+")) then .lines += [{type: "new", old: .old, new: .new}] | .new += 1
-          elif ($l | startswith("-")) then .old += 1
-          elif ($l | startswith(" ")) then .lines += [{type: null, old: .old, new: .new}] | .old += 1 | .new += 1
-          elif ($l | startswith("\\")) then .
-          else fail("unexpected diff line in \($path): \($l)")
-          end)
-      | .lines;
-    def range_end($l):
-      {line_code: "\($path_sha)_\($l.old)_\($l.new)", type: $l.type,
-       old_line: (if $l.type == "new" then null else $l.old end), new_line: $l.new};
-
-    ($mr.diff_refs // fail("merge request has no diff_refs")) as $refs
-    | if ($refs.base_sha | sha) and ($refs.start_sha | sha) and ($refs.head_sha | sha) then .
-      else fail("merge request diff_refs are not 40-hex SHAs") end
-    | [$diffs[] | select(.new_path == $path)] as $files
-    | if ($files | length) != 1 then fail("\($path) appears \($files | length) times in the MR diff (expected once)") else . end
-    | $files[0] as $file
-    | if $file.deleted_file then fail("\($path) is deleted in this MR; it has no new-side lines") else . end
-    | if ($file.diff // "") == "" then fail("GitLab returned no diff for \($path) (too large or collapsed)") else . end
-    | ($file.diff | new_side_lines) as $lines
-    | [range($start; $end + 1) as $n
-        | ([$lines[] | select(.new == $n)][0] // fail("line \($n) of \($path) is not an added or unchanged line in the MR diff"))
-      ] as $range
-    | {
-        position_type: "text",
-        base_sha: $refs.base_sha, start_sha: $refs.start_sha, head_sha: $refs.head_sha,
-        old_path: $file.old_path, new_path: $file.new_path,
-        new_line: $range[-1].new,
-        old_line: (if $range[-1].type == "new" then null else $range[-1].old end),
-        line_range: {start: range_end($range[0]), end: range_end($range[-1])}
-      }
-  '
-}
-
 # Start a new discussion on the MR. --type is required and decides the rest:
 #   --type general <mr_iid> <body_file>
 #   --type positional --path <file> --start-line <n> --end-line <n> <mr_iid> <body_file>
@@ -207,7 +124,7 @@ gitlab_write_start_thread() {
       payload="$(jq -Rs '{body: .}' <"$body_file")"
       ;;
     positional)
-      position="$(gitlab_write_build_position "$mr_iid" "$path" "$start_line" "$end_line")"
+      position="$(gitlab_read_diff_position "$mr_iid" "$path" "$start_line" "$end_line")"
       payload="$(jq -n --rawfile body "$body_file" --argjson position "$position" '{body: $body, position: $position}')"
       ;;
   esac

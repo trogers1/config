@@ -17,6 +17,14 @@
 # block header is rewritten to
 # `**Reply — POSTED** [note_<id>](<mr-url>#note_<id>) <timestamp>` or
 # `**Thread — POSTED** [note_<id>](<mr-url>#note_<id>) <timestamp>`.
+#
+# A Thread header may end with a sidecar reference (written by
+# stage-sidecar-threads.sh; format in lib/comments-md.sh). The reference is
+# never posted. A comments file with sidecar references must sit at the
+# repository root. A positional sidecar-linked thread must record the MR head it
+# was staged against, and is refused once the MR head moves. After the thread
+# starts, an agent message carrying the GitLab note metadata is appended to that
+# sidecar thread, and the POSTED header keeps the reference.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,10 +32,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/gitlab-read.sh"
 # shellcheck source=lib/gitlab-write.sh
 source "$SCRIPT_DIR/lib/gitlab-write.sh"
+# shellcheck source=lib/comments-md.sh
+source "$SCRIPT_DIR/lib/comments-md.sh"
 
-# Field separator for the manifest and plan files. Unlike tab, a non-whitespace
-# IFS character never collapses empty fields in `read`.
-US=$'\x1f'
+US="$COMMENTS_MD_US"
 
 post=0
 resolve=0
@@ -62,149 +70,12 @@ GITLAB_READ_PROJECT_ID="$(gitlab_read_project_id_from_url "$mr_url")"
 export GITLAB_READ_PROJECT_ID
 mr_url="$(gitlab_read_normalize_mr_url "$mr_url")"
 
+comments_dir="$(cd "$(dirname "$comments_file")" && pwd -P)"
 work_dir="$(mktemp -d /tmp/post-replies.XXXXXX)"
 trap 'rm -rf "$work_dir"' EXIT
 
-# Extract APPROVED blocks. render-comments-md.sh wraps each discussion's
-# reviewer notes in `<!-- reviewer-comments:begin/end -->` and refuses notes
-# containing those markers, so everything between them is reviewer text and is
-# never parsed as structure. A discussion is a `## ` heading whose first
-# non-blank line is its `Thread:` link; Reply blocks count only after that
-# discussion's end marker. A block's body runs from the line after its header
-# to the next bare `---` outside a code fence, the next `## ` heading, or EOF.
-# New threads are `**Thread — …**` blocks under a single `## New threads`
-# heading, which has no Thread: link and holds no Reply blocks.
-# Manifest fields: seq, kind (reply or thread), heading, thread note id, header
-# line number, header text, resolve, thread type, path, start line, end line.
 manifest="$work_dir/manifest"
-awk -v work_dir="$work_dir" -v us="$US" '
-  function fail(msg) { print FILENAME ":" NR ": " msg > "/dev/stderr"; failed = 1; exit 2 }
-  function close_block() {
-    if (!in_block) return
-    in_block = 0
-    if (body_lines == 0) fail("empty Reply body for " heading)
-    close(body_file)
-  }
-  function fence_of(line) {
-    if (match(line, /^ *(```+|~~~+)/)) { s = substr(line, RSTART, RLENGTH); sub(/^ +/, "", s); return s }
-    return ""
-  }
-  BEGIN {
-    seq = 0; in_block = 0; fence = ""; heading = ""; note_id = ""; mr_line = ""
-    begin_marker = "<!-- reviewer-comments:begin -->"
-    end_marker = "<!-- reviewer-comments:end -->"
-    # preamble: before the first heading; head: awaiting the Thread: line;
-    # pre: between Thread: and the begin marker; comments: reviewer text;
-    # local: after the end marker; orphan: a heading with no Thread: line;
-    # new: the `## New threads` section.
-    phase = "preamble"
-  }
-  {
-    line = $0
-    if (index(line, us)) fail("unexpected control character (0x1f)")
-    if (phase == "comments") {
-      if (line == end_marker) phase = "local"
-      else if (line == begin_marker) fail("nested " begin_marker " in " heading)
-      next
-    }
-    if (phase == "head") {
-      if (line ~ /^[[:space:]]*$/) next
-      if (line ~ /^Thread: \[![0-9]+\]\([^)]*#note_[0-9]+\)$/) {
-        match(line, /#note_[0-9]+\)$/)
-        note_id = substr(line, RSTART + 6, RLENGTH - 7)
-        phase = "pre"
-        next
-      }
-      phase = "orphan"
-    }
-    f = fence_of(line)
-    if (fence != "") {
-      # Closing fence: same character, at least as long, nothing else after it.
-      if (f != "" && substr(f, 1, 1) == substr(fence, 1, 1) && length(f) >= length(fence) && line ~ /^ *(```+|~~~+) *$/) fence = ""
-    } else if (f != "") {
-      fence = f
-    } else {
-      if (line == "## New threads") {
-        close_block()
-        if (seen_new) fail("more than one ## New threads section")
-        seen_new = 1
-        heading = "New threads"; note_id = ""; phase = "new"
-        next
-      }
-      if (line ~ /^## /) {
-        close_block()
-        heading = substr(line, 4); note_id = ""; approved_here = 0; phase = "head"
-        next
-      }
-      if (phase == "preamble" && mr_line == "" && line ~ /^Merge request: \[![0-9]+\]\([^)]+\)$/) {
-        mr_line = line
-        sub(/^Merge request: \[![0-9]+\]\(/, "", mr_line); sub(/\)$/, "", mr_line)
-        next
-      }
-      if (line == begin_marker) {
-        if (phase != "pre") fail(begin_marker " outside a discussion header in " heading)
-        phase = "comments"
-        next
-      }
-      if (line == end_marker) fail(end_marker " without a matching begin marker in " heading)
-      if (line ~ /^---[[:space:]]*$/ && in_block) { close_block(); next }
-      if (line ~ /^\*\*Thread/) {
-        close_block()
-        if (phase != "new") fail("Thread block outside the ## New threads section (under " heading ")")
-        if (line ~ /^\*\*Thread — (DRAFT|POSTED)\*\*/) next
-        n = split(line, parts, " ")
-        if (line ~ /^\*\*Thread — APPROVED\*\* general[[:space:]]*$/) {
-          thread_type = "general"; path = ""; start_line = ""; end_line = ""
-        } else if (line ~ /^\*\*Thread — APPROVED\*\* positional [^ ]+ L[0-9]+-L[0-9]+[[:space:]]*$/) {
-          thread_type = "positional"; path = parts[5]
-          range = parts[6]; sub(/^L/, "", range); split(range, ends, "-L")
-          start_line = ends[1]; end_line = ends[2]
-        } else {
-          fail("unrecognized Thread header (expected DRAFT, POSTED, `APPROVED** general`, or `APPROVED** positional <path> L<start>-L<end>`): " line)
-        }
-        seq++
-        in_block = 1; body_lines = 0; pending_blank = 0
-        body_file = work_dir "/body." seq
-        printf "" > body_file
-        printf "%d%sthread%s%s%s%s%d%s%s%s0%s%s%s%s%s%s%s%s\n", seq, us, us, heading, us, us, NR, us, line, us, us, thread_type, us, path, us, start_line, us, end_line > (work_dir "/manifest")
-        next
-      }
-      if (line ~ /^\*\*Reply/) {
-        close_block()
-        if (phase == "new") fail("Reply block in ## New threads; replies go under their discussion")
-        if (phase == "pre") fail("Reply block before the reviewer comments of " heading " (comments.md predates the reviewer-comments markers; re-render it)")
-        if (line ~ /^\*\*Reply — (DRAFT|POSTED)\*\*/) next
-        if (line ~ /^\*\*Reply — APPROVED(, RESOLVE)?\*\*[[:space:]]*$/) {
-          if (note_id == "") fail("APPROVED Reply outside a discussion with a Thread: link")
-          if (approved_here) fail("more than one APPROVED Reply in " heading)
-          approved_here = 1
-          seq++
-          in_block = 1; body_lines = 0; pending_blank = 0
-          body_file = work_dir "/body." seq
-          printf "" > body_file
-          printf "%d%sreply%s%s%s%s%s%d%s%s%s%d%s%s%s%s\n", seq, us, us, heading, us, note_id, us, NR, us, line, us, (line ~ /RESOLVE/), us, us, us, us > (work_dir "/manifest")
-          next
-        }
-        fail("unrecognized Reply header (expected DRAFT, APPROVED, APPROVED, RESOLVE, or POSTED): " line)
-      }
-    }
-    if (in_block) {
-      # Drop leading blank lines; buffer interior ones so trailing blanks are trimmed.
-      if (line ~ /^[[:space:]]*$/) { if (body_lines > 0) pending_blank++; next }
-      while (pending_blank > 0) { print "" > body_file; pending_blank--; body_lines++ }
-      print line > body_file
-      body_lines++
-    }
-  }
-  END {
-    if (failed) exit 2
-    close_block()
-    if (fence != "") { print FILENAME ": unterminated code fence" > "/dev/stderr"; exit 2 }
-    if (phase == "comments") { print FILENAME ": unterminated reviewer comments in " heading > "/dev/stderr"; exit 2 }
-    if (mr_line == "") { print FILENAME ": no `Merge request: [!<iid>](<url>)` line before the first discussion" > "/dev/stderr"; exit 2 }
-    print mr_line > (work_dir "/file_mr_url")
-  }
-' "$comments_file"
+comments_md_parse "$comments_file" "$work_dir"
 
 # Refuse to post a comments.md rendered for a different MR.
 file_mr_url="$(cat "$work_dir/file_mr_url")"
@@ -223,12 +94,65 @@ discussions_json="$work_dir/discussions.json"
 # Only the current user's own notes count as an earlier post of a reply.
 me="$(gitlab_read_get user | jq -er '.username')"
 
+# Sidecar-linked threads need the sidecar CLI, a comments file at the
+# repository root, the numeric project id for the note metadata written back to
+# the sidecar thread, and the MR head for staged positional anchors.
+project_id="" mr_head=""
+if cut -d "$US" -f 12 "$manifest" | grep -q .; then
+  command -v sidecar >/dev/null || {
+    echo "sidecar CLI not found; it is required for Thread blocks with a sidecar reference" >&2
+    exit 1
+  }
+  comments_md_require_repo_root "$comments_dir" "$comments_file"
+  gitlab_read_get "$(gitlab_read_project_endpoint "merge_requests/${mr_iid}")" >"$work_dir/mr.json"
+  project_id="$(jq -er '.project_id' "$work_dir/mr.json")"
+  mr_head="$(jq -er '.diff_refs.head_sha' "$work_dir/mr.json")"
+fi
+
+# Print the sidecar thread JSON for a `<path>.comments#<id>` reference, or fail.
+sidecar_thread() {
+  local ref="$1" file="${2:-}"
+  if [[ -z "$file" ]]; then file="$(comments_md_sidecar_file "$comments_dir" "$ref")"; fi
+  sidecar --output json thread get --file "$file" --id "${ref#*#}" | jq -e '.result.thread' || {
+    echo "sidecar thread $ref (relative to $comments_dir) could not be read" >&2
+    exit 1
+  }
+}
+
+# Append the posted note's metadata to the sidecar thread, unless an earlier run
+# already did.
+sidecar_write_back() {
+  local ref="$1" note="$2" discussion="$3" file thread_json recorded=0
+  file="$(comments_md_sidecar_file "$comments_dir" "$ref")"
+  # Read in this shell so a failed read stops the script instead of reading as
+  # "not recorded yet".
+  thread_json="$(sidecar_thread "$ref" "$file")"
+  jq -e --argjson n "$note" 'any(.messages[]; .gitlab.kind == "note" and .gitlab.note_id == $n)' <<<"$thread_json" >/dev/null || recorded="$?"
+  case "$recorded" in
+    0)
+      echo "  sidecar: $ref already records note_$note"
+      return
+      ;;
+    1) ;;
+    *)
+      echo "sidecar thread $ref: could not check for note_$note (jq exit $recorded)" >&2
+      exit 1
+      ;;
+  esac
+  jq -n --argjson p "$project_id" --arg d "$discussion" --argjson n "$note" \
+    '{kind: "note", project_id: $p, discussion_id: $d, note_id: $n}' >"$work_dir/gitlab.json"
+  printf 'Posted to GitLab: %s#note_%s\n' "$mr_url" "$note" |
+    sidecar --output none message add --file "$file" --thread "${ref#*#}" \
+      --author-kind agent --author-name "$COMMENTS_MD_SIDECAR_POST_AUTHOR" --gitlab-json "$work_dir/gitlab.json" --body-file -
+  echo "  sidecar: recorded note_$note on $ref"
+}
+
 # Plan every block against live GitLab before writing anything.
 plan="$work_dir/plan"
 : >"$plan"
 seen_discussions=" "
 seen_threads=" "
-while IFS="$US" read -r -u 3 seq kind heading note_id header_line header_text wants_resolve thread_type path start_line end_line; do
+while IFS="$US" read -r -u 3 seq kind heading note_id header_line header_text wants_resolve thread_type path start_line end_line sidecar_ref sidecar_head; do
   discussion_id="" resolvable="" state=""
   case "$kind" in
     reply)
@@ -256,9 +180,19 @@ while IFS="$US" read -r -u 3 seq kind heading note_id header_line header_text wa
       seen_discussions+="$discussion_id "
       ;;
     thread)
+      if [[ -n "$sidecar_ref" ]]; then
+        # A missing sidecar thread fails before any write.
+        sidecar_thread "$sidecar_ref" >/dev/null
+        # Sidecar lines are the working tree's lines at staging time; they
+        # match the MR diff only while the MR head has not moved.
+        if [[ "$thread_type" == positional && "$sidecar_head" != "$mr_head" ]]; then
+          echo "$comments_file:$header_line: positional thread for $sidecar_ref was staged against MR head ${sidecar_head:-(not recorded)}, but the MR head is now $mr_head; its lines may have moved. Restage it from an up-to-date checkout, or change the header to general." >&2
+          exit 1
+        fi
+      fi
       if [[ "$thread_type" == positional ]]; then
         # Builds the diff position now so a line outside the diff fails before any write.
-        gitlab_write_build_position "$mr_iid" "$path" "$start_line" "$end_line" >/dev/null
+        gitlab_read_diff_position "$mr_iid" "$path" "$start_line" "$end_line" >/dev/null
       fi
       thread_key="$thread_type:$path:$start_line:$end_line:$(shasum -a 1 <"$work_dir/body.$seq" | cut -d ' ' -f 1)"
       if [[ "$seen_threads" == *" $thread_key "* ]]; then
@@ -266,7 +200,7 @@ while IFS="$US" read -r -u 3 seq kind heading note_id header_line header_text wa
         exit 1
       fi
       seen_threads+="$thread_key "
-      existing_note="$(jq -er --arg me "$me" --arg type "$thread_type" --arg path "$path" \
+      existing="$(jq -er --arg me "$me" --arg type "$thread_type" --arg path "$path" --arg us "$US" \
         --arg start "$start_line" --arg end "$end_line" --rawfile body "$work_dir/body.$seq" '
         def norm: gsub("\r"; "") | sub("^\\s+"; "") | sub("\\s+$"; "");
         def anchored:
@@ -276,16 +210,19 @@ while IFS="$US" read -r -u 3 seq kind heading note_id header_line header_text wa
               and (($p.line_range.start.new_line // $p.new_line) == ($start | tonumber))
               and (($p.line_range.end.new_line // $p.new_line) == ($end | tonumber))
             end;
-        [.[] | .notes[0] | select(.system == false and .author.username == $me and (.body | norm) == ($body | norm) and anchored) | .id][0]
-        // "" | tostring
+        [.[] | select(.notes[0] | .system == false and .author.username == $me and (.body | norm) == ($body | norm) and anchored)
+          | "\(.notes[0].id)\($us)\(.id)"][0]
+        // $us
       ' "$discussions_json")"
+      existing_note="${existing%%"$US"*}"
+      discussion_id="${existing#*"$US"}"
       ;;
     *)
       echo "internal error: unknown manifest kind: $kind" >&2
       exit 1
       ;;
   esac
-  printf '%s\n' "$seq$US$kind$US$heading$US$note_id$US$header_line$US$header_text$US$wants_resolve$US$discussion_id$US$resolvable$US$state$US$existing_note$US$thread_type$US$path$US$start_line$US$end_line" >>"$plan"
+  printf '%s\n' "$seq$US$kind$US$heading$US$note_id$US$header_line$US$header_text$US$wants_resolve$US$discussion_id$US$resolvable$US$state$US$existing_note$US$thread_type$US$path$US$start_line$US$end_line$US$sidecar_ref$US$sidecar_head" >>"$plan"
 done 3<"$manifest"
 
 # Decide whether a block's thread should be resolved; prints the reason when not.
@@ -309,7 +246,7 @@ echo "Merge request: $mr_url"
 echo "Comments file: $comments_file"
 echo "Mode: $(if [[ "$post" -eq 1 ]]; then echo POST; else echo "DRY RUN"; fi)"
 echo
-while IFS="$US" read -r -u 3 seq kind heading note_id _ _ wants_resolve discussion_id resolvable state existing_note thread_type path start_line end_line; do
+while IFS="$US" read -r -u 3 seq kind heading note_id _ _ wants_resolve discussion_id resolvable state existing_note thread_type path start_line end_line sidecar_ref _; do
   if [[ "$kind" == thread ]]; then
     anchor="$thread_type"
     if [[ "$thread_type" == positional ]]; then anchor+=" $path L$start_line-L$end_line"; fi
@@ -318,6 +255,9 @@ while IFS="$US" read -r -u 3 seq kind heading note_id _ _ wants_resolve discussi
       echo "  thread: skip (already started as note_$existing_note)"
     else
       echo "  thread: start"
+    fi
+    if [[ -n "$sidecar_ref" ]]; then
+      echo "  sidecar: record the posted note on $sidecar_ref"
     fi
   else
     echo "[$seq/$total] $heading — $mr_url#note_$note_id"
@@ -364,7 +304,7 @@ rewrite_header() {
   mv "$tmp" "$comments_file"
 }
 
-while IFS="$US" read -r -u 3 seq kind _ _ header_line header_text wants_resolve discussion_id resolvable state existing_note thread_type path start_line end_line; do
+while IFS="$US" read -r -u 3 seq kind _ _ header_line header_text wants_resolve discussion_id resolvable state existing_note thread_type path start_line end_line sidecar_ref sidecar_head; do
   if [[ "$kind" == thread ]]; then
     if [[ -n "$existing_note" ]]; then
       posted_note="$existing_note"
@@ -374,11 +314,21 @@ while IFS="$US" read -r -u 3 seq kind _ _ header_line header_text wants_resolve 
       if [[ "$thread_type" == positional ]]; then
         thread_args+=(--path "$path" --start-line "$start_line" --end-line "$end_line")
       fi
-      posted_note="$(gitlab_write_start_thread "${thread_args[@]}" "$mr_iid" "$work_dir/body.$seq" | jq -r '.notes[0].id')"
+      gitlab_write_start_thread "${thread_args[@]}" "$mr_iid" "$work_dir/body.$seq" >"$work_dir/started.json"
+      posted_note="$(jq -r '.notes[0].id' "$work_dir/started.json")"
+      discussion_id="$(jq -r '.id' "$work_dir/started.json")"
       gitlab_read_validate_note_id "$posted_note"
       echo "[$seq/$total] started thread $mr_url#note_$posted_note"
     fi
-    rewrite_header "$header_line" "$header_text" "**Thread — POSTED** [note_$posted_note]($mr_url#note_$posted_note) $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    header="**Thread — POSTED** [note_$posted_note]($mr_url#note_$posted_note) $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # Record on the sidecar before marking POSTED: if that fails the header
+    # stays APPROVED, and a rerun finds the started thread and retries it.
+    if [[ -n "$sidecar_ref" ]]; then
+      gitlab_write_validate_discussion_id "$discussion_id"
+      sidecar_write_back "$sidecar_ref" "$posted_note" "$discussion_id"
+      header+=" <!-- sidecar: $sidecar_ref${sidecar_head:+ head:$sidecar_head} -->"
+    fi
+    rewrite_header "$header_line" "$header_text" "$header"
     continue
   fi
 
