@@ -16,10 +16,11 @@ workflow, not a separate set of testing standards.
 ## Required guidance
 
 Before inspecting or changing tests, read `~/.agents/snippets/tests.md` (Testing
-Standards) in full and apply it subject to repository instructions. Expand `~`
+Standards) and `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes)
+in full and apply them subject to repository instructions. Expand `~`
 to the current user's home directory for file tools; this canonical installed
 path does not depend on the skill's symlink location. Do not rely on snippet
-activation or inherited context. If it cannot be read, report the blocker rather
+activation or inherited context. If either cannot be read, report the blocker rather
 than completing the task without it.
 
 For delegated code review, also read and follow `../review-policy/SKILL.md`.

@@ -23,6 +23,7 @@ code, and apply them subject to repository instructions:
 - `~/.agents/snippets/types.md` (Typesafety and Casting)
 - `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse)
 - `~/.agents/snippets/tests.md` (Testing Standards)
+- `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes)
 
 Inspect the surrounding subsystem, including unchanged implementations and their
 call sites, for existing patterns before approving a new one. Require the reuse,
@@ -46,7 +47,8 @@ than separate agent definitions per theme. Assign one reviewer each emphasis
 below, and include its assignment explicitly in the delegated task:
 
 - **Correctness emphasis:** trace behavior, error paths, security boundaries,
-  subsystem integration, and regression coverage.
+  subsystem integration, and regression coverage, including justification for
+  every changed, removed, or loosened pre-existing test (see `testchanges.md`).
 - **Reuse emphasis:** independently discover existing subsystem patterns and
   inspect canonical definitions, configuration, schemas, type derivation, and
   code-style consistency. Check whether new code should reuse or extend an

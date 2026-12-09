@@ -75,7 +75,8 @@ refer to the policy rather than maintaining separate copies. The policy applies
 to focused implementation reviews too, without requiring HTML artifacts.
 Both the shared reviewer prompt and review policy require reviewers to read
 `~/.agents/snippets/code.md`, `~/.agents/snippets/types.md`,
-`~/.agents/snippets/patterns.md`, and `~/.agents/snippets/tests.md` before inspecting code. The patterns snippet
+`~/.agents/snippets/patterns.md`, `~/.agents/snippets/tests.md`, and
+`~/.agents/snippets/testchanges.md` before inspecting code. The patterns snippet
 requires subsystem-level discovery and reuse/extension evidence before accepting
 a new pattern, including unchanged code outside the diff. These canonical installed paths work across agents and symlink locations;
 reviewers do not depend on agent-specific snippet activation or inherited context.
@@ -84,6 +85,8 @@ The `tests` snippet owns the shared testing standards, including real dependenci
 first and justified test doubles. The `testing` skill requires reading that snippet
 and owns the dedicated suite-audit/refactor workflow, rather than duplicating the
 standards. The separate ids avoid a snippet/skill command-name collision.
+The `testchanges` snippet owns the red-flag rule for changed, removed, or loosened
+pre-existing tests; reviewers, the review policy, and the `testing` skill require it.
 
 Review skills share the `review-` prefix: `review-policy` (delegation rules),
 `review-flow` (narrative HTML review), `review-start-comments` (review into

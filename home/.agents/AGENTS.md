@@ -32,4 +32,7 @@ skills.
 - Before writing or reviewing tests, read `~/.agents/snippets/tests.md` in full.
   It owns the testing standards: behavioral public-entry tests, real dependencies
   first, justified test doubles, and explicit limits on what verification proves.
+- Before changing or removing a pre-existing test, read
+  `~/.agents/snippets/testchanges.md` in full. Every such change needs an obvious
+  reason and an answer to why a new test was not added instead.
 - Use the `testing` skill for dedicated suite audits and refactors.

@@ -6,8 +6,9 @@ description: >-
 ---
 
 
-Apply the canonical testing standards in `~/.agents/snippets/tests.md`; the shared
-review policy below requires every reviewer to read them in full. I also like
+Apply the canonical testing standards in `~/.agents/snippets/tests.md` and
+`~/.agents/snippets/testchanges.md`; the shared review policy below requires every
+reviewer to read them in full. I also like
 implementation to be as simple, extremely typesafe, config-derived and obvious as possible. Any hard-coding, redefining, or type casting are red-flags. So:
 
 - Typecasting outside of a typebox validation function (or similar) IS A RED FLAG
