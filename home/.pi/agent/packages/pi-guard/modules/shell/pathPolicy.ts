@@ -43,7 +43,7 @@ import {
   isRipgrepCommand,
   ripgrepSearchRoots,
 } from "./classify";
-import { hasShellWildcard } from "./parse";
+import { hasShellWildcard, hasUnquotedWildcard, isDynamicWord } from "./parse";
 
 export type PolicyDecision = {
   decision: Decision;
@@ -2561,7 +2561,7 @@ function findCdTarget(command: Command): PathToken | undefined {
   for (const word of command.suffix) {
     const value = staticWordValue(word);
     if (value === undefined) {
-      if (isDynamicWord(word)) {
+      if (isDynamicWord({ word })) {
         return {
           kind: "dynamic",
           value: word.text,
@@ -2971,7 +2971,7 @@ function isAbsoluteLike(value: string): boolean {
 }
 
 function staticWordValue(word: Word | undefined): string | undefined {
-  if (!word || isDynamicWord(word)) return undefined;
+  if (!word || isDynamicWord({ word })) return undefined;
   return word.value;
 }
 
@@ -2981,39 +2981,82 @@ function staticWordValue(word: Word | undefined): string | undefined {
  * glob matches). Such a target asks and leaves the cwd unknown.
  */
 function isRunTimeCdTarget({ word }: { readonly word: Word }): boolean {
-  return isDynamicWord(word) || hasUnquotedWildcard({ word });
-}
-
-/**
- * Whether the shell would expand a wildcard in `word`. A word without
- * parts is one unquoted literal; otherwise only its top-level literal parts
- * are unquoted. An escaped character (`aw\*`) is not distinguishable from
- * an unquoted one here, so it counts (an over-ask).
- */
-function hasUnquotedWildcard({ word }: { readonly word: Word }): boolean {
-  if (word.parts === undefined) return hasShellWildcard({ value: word.value });
-  return word.parts.some(
-    (part) =>
-      part.type === "Literal" && hasShellWildcard({ value: part.value }),
+  return (
+    isDynamicWord({ word }) ||
+    hasUnquotedWildcard({ word }) ||
+    isLiteralTildeTarget({ word }) ||
+    isAssignmentTildeTarget({ word }) ||
+    isUnparsedBraceTarget({ word }) ||
+    isCdpathTarget({ word })
   );
 }
 
-function isDynamicWord(word: Word): boolean {
-  return word.parts?.some(isDynamicPart) ?? false;
+/**
+ * The characters of `word` the shell sees unquoted: each quoted part and
+ * each backslash escape becomes `_`, so only syntax Bash would act on stays.
+ */
+function unquotedText({ word }: { readonly word: Word }): string {
+  const mask = ({ text }: { readonly text: string }) =>
+    text.replace(/\\./gs, "_");
+  if (word.parts === undefined) return mask({ text: word.text });
+  return word.parts
+    .map((part) => (part.type === "Literal" ? mask({ text: part.text }) : "_"))
+    .join("");
 }
 
-function isDynamicPart(part: WordPart): boolean {
-  switch (part.type) {
-    case "Literal":
-    case "SingleQuoted":
-    case "AnsiCQuoted":
-      return false;
-    case "DoubleQuoted":
-    case "LocaleString":
-      return part.parts.some(isDynamicPart);
-    default:
-      return true;
-  }
+/**
+ * Whether Bash tilde-expands `word` as an assignment-like argument.
+ * Outside POSIX mode Bash expands an unquoted `~` after the first `=` and
+ * after each `:` of such a word, so `cd x=~/..` enters `x=$HOME/..` while
+ * the value reads `x=~/..`.
+ */
+function isAssignmentTildeTarget({ word }: { readonly word: Word }): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=(?:.*:)?~/.test(unquotedText({ word }));
+}
+
+/**
+ * Whether `word` holds a brace expansion that unbash leaves as text. Its
+ * brace scanner gives up on any whitespace, quoted or not, so
+ * `{a,'b c'}` stays one word while Bash expands it. Bash pairs nested
+ * braces (`{a,'b c'{}}`), so any unquoted `{` followed by a `,` or `..`
+ * and then a `}` counts; a brace Bash would leave alone only over-asks.
+ */
+function isUnparsedBraceTarget({ word }: { readonly word: Word }): boolean {
+  return /\{.*(?:,|\.\.).*\}/s.test(unquotedText({ word }));
+}
+
+/**
+ * Whether `word` starts with a `~` that Bash leaves literal. Bash expands
+ * a leading `~` only when no character of its prefix (up to the first
+ * slash) is quoted, so `'~/x'`, `\~/x` and `~"/x"` name a directory called
+ * `~`; the value alone would read as home and credit the wrong cwd.
+ */
+function isLiteralTildeTarget({ word }: { readonly word: Word }): boolean {
+  return (
+    word.value.startsWith("~") &&
+    word.text !== "~" &&
+    !word.text.startsWith("~/") &&
+    // `~name` is another user's home; `namesOtherHome` handles it.
+    !/^~[^/"'\\]/.test(word.text)
+  );
+}
+
+/**
+ * Whether Bash may resolve `word` through `CDPATH`, which Guard does not
+ * model: a relative target whose first component is not `.` or `..`, while
+ * the inherited `CDPATH` is set. Read at call time, as `expandHome` reads
+ * `$HOME`, since Bash inherits this process's environment.
+ */
+function isCdpathTarget({ word }: { readonly word: Word }): boolean {
+  const [first] = word.value.split("/");
+  return (
+    Boolean(process.env.CDPATH) &&
+    !word.value.startsWith("/") &&
+    !word.value.startsWith("~") &&
+    first !== "." &&
+    first !== ".." &&
+    !word.value.startsWith("-")
+  );
 }
 
 function isCommandScriptPart(

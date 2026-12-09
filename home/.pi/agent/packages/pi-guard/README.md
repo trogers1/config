@@ -782,16 +782,29 @@ breaks ties.
 - A Bash rule can set `cwd`, a path pattern with path-rule syntax, to apply
   only where the command runs in a matching directory. The directory comes from
   the session's directory and the command's static `cd`s, resolved through
-  links. Where Guard cannot determine it (for example `cd "$DIR"`), a `cwd`
-  rule can still deny or ask, but never allows.
+  links. Where Guard cannot determine it (for example `cd "$DIR"`, a quoted or
+  escaped `~` that Bash leaves literal, an assignment-like target such as
+  `cd x=~/..`, a brace expansion with quoted whitespace such as
+  `cd {a,'b c'}`, or a bare relative target such as `cd sub` while the
+  inherited `CDPATH` is set), a `cwd` rule can still deny or ask, but never
+  allows.
 - A Bash rule can set `sandbox: "off"` to run its command outside the kernel
   sandbox, for tools the sandbox cannot support, such as `hdiutil` or GUI test
-  runners. It requires a `cwd` and an exact pattern with no `*` or `?`. It takes
-  effect only when such a rule decides every segment of a cleanly parsed
-  command apart from `cd`s, is rechecked at execution, never applies to a
-  subagent with a write scope, and labels the command's output. It removes the
-  kernel boundary for that command and anything it runs, including scripts and
-  build files in the repository, so scope it to trusted, exact commands. If a
+  runners. It requires a `cwd` and an exact pattern that names a command, with
+  no `*` or `?` except a final ` -- *` for arguments after the program's own
+  options (`npm run e2e -- *`; the tail cannot reach npm's options, and the
+  bare command needs its own rule). The rule is compared with the parsed
+  call word by word: its assignments and words up to `--` must match
+  exactly, and the tail accepts any further literal words. It takes effect
+  only for a cleanly parsed call that is one literal command, optionally
+  after a single `cd <dir> &&` whose directory Guard can determine: no
+  redirects at any level (including on `cd` or a group), no expansions,
+  globs, `~` or `$'…'` escapes, no `env`/`exec`/`xargs`-style wrappers, no
+  groups, subshells, pipes, background jobs, or `;` sequencing. It is
+  rechecked at execution, never applies to a subagent with a write scope,
+  and labels the command's output. It removes the kernel boundary for that
+  command and anything it runs, including scripts and build files in the
+  repository, so scope it to trusted, exact commands. If a
   call mixes a matching command with other commands that require sandboxing,
   Guard blocks the whole call and shows how to retry the command separately.
 - Other `tools.<name>` entries configure custom tools by matching glob patterns

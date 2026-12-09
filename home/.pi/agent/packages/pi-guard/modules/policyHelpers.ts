@@ -1,4 +1,5 @@
 import { ownHomeOnlyPattern } from "./canonicalPath";
+import { splitUnsandboxedTail, unsandboxedPattern } from "./shell/parse";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { directoryGlobsSchema, type DirectoryGlobs } from "./directoryGlobs";
@@ -230,7 +231,7 @@ export const ruleSchema = Type.Object(
     sandbox: Type.Optional(
       Type.Literal("off", {
         description:
-          "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern.",
+          'Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact command pattern, optionally ending in " -- *" for literal trailing arguments. Applies only to a lone literal command, optionally after "cd <dir> &&": no redirects, expansions, globs, groups, wrappers, pipes, ";" sequencing or background jobs.',
       }),
     ),
     ...decisionRuleProperties,
@@ -711,9 +712,17 @@ function assertUnsandboxedBashRules({
       throw new Error(
         `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" without a cwd`,
       );
-    if (/[*?]/.test(rule.pattern))
+    // One exact command, optionally followed by " -- *" for arguments past
+    // the end of its options; no other wildcard can widen it to another
+    // command or let the tail reach the program's own options.
+    const { command } = splitUnsandboxedTail({ pattern: rule.pattern });
+    if (/[*?]/.test(command))
       throw new Error(
-        `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" but its pattern has a wildcard; name one exact command`,
+        `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" but its pattern has a wildcard other than a trailing " -- *"; name one exact command`,
+      );
+    if (!unsandboxedPattern({ pattern: rule.pattern }))
+      throw new Error(
+        `Invalid pi-guard profile: bash rule '${rule.pattern}' sets sandbox "off" but its pattern is not one literal command (no expansion, glob, tilde, wrapper, redirect or compound syntax)`,
       );
   }
 }

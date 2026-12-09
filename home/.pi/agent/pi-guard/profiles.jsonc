@@ -919,20 +919,23 @@
             "pattern": "sidecar *",
             "decision": "allow"
           },
-          // TEMPORARY (ADR-479): Chromium needs mach-register, which the kernel
-          // sandbox can't grant. Remove after adr-479-internal-admin-roles merges.
-          {
-            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- automaticInternalRole roles",
-            "cwd": "~/Code/mcp-worktrees/adr-479-internal-admin-roles-b5eb16",
-            "decision": "allow",
-            "sandbox": "off",
-          },
-          {
-            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- roles",
-            "cwd": "~/Code/mcp-worktrees/adr-479-internal-admin-roles-b5eb16",
-            "decision": "allow",
-            "sandbox": "off",
-          },
+          // Chromium needs mach-register, which the kernel sandbox can't grant.
+          // run-local.sh forwards arguments after "--" to the e2e runner, so each
+          // form is allowed bare and with literal runner arguments (" -- *"); the
+          // tail never reaches npm's own options. The
+          // ADR479_TENANT_ORG_ACCESS forms can go once ADR-479 merges.
+          { "pattern": "npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
         ],
       },
       "readPaths": [

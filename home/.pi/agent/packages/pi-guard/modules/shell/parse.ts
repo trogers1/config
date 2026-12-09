@@ -183,7 +183,7 @@ export function shellCommandWords(command: string): string[] {
   if (!isCommand(node)) return [];
   return [node.name, ...node.suffix]
     .filter((word): word is Word => word !== undefined)
-    .map((word) => (isDynamicWord(word) ? word.text : word.value));
+    .map((word) => (isDynamicWord({ word }) ? word.text : word.value));
 }
 
 export type ShellWords = readonly (string | undefined)[];
@@ -206,7 +206,7 @@ export function isDateDisplayArguments({
 }
 
 function staticLiteralShellWord({ word }: { word: Word }): string | undefined {
-  return isDynamicWord(word) ||
+  return isDynamicWord({ word }) ||
     (word.parts === undefined &&
       hasActivePathnamePattern({ text: word.text })) ||
     (word.parts ?? []).some(
@@ -429,7 +429,7 @@ function isEnvironmentAssignment({ value }: { value: string }): boolean {
 }
 
 function staticShellWord({ word }: { word: Word }): string | undefined {
-  return isDynamicWord(word) ? undefined : word.value;
+  return isDynamicWord({ word }) ? undefined : word.value;
 }
 
 export function normalizeCommandForDecision(command: string): string {
@@ -498,19 +498,208 @@ function isSelect(value: unknown): value is Select {
   return isRecord(value) && value.type === "Select";
 }
 
-function isDynamicWord(word: Word): boolean {
-  return word.parts?.some(isDynamicPart) ?? false;
+/** Whether the shell computes any part of `word` when it runs. */
+export function isDynamicWord({ word }: { readonly word: Word }): boolean {
+  return word.parts?.some((part) => isDynamicPart({ part })) ?? false;
 }
 
-function isDynamicPart(part: WordPart): boolean {
+/**
+ * Whether the shell would expand a wildcard in `word`. A word without
+ * parts is one unquoted literal; otherwise only its top-level literal parts
+ * are unquoted. An escaped character (`aw\*`) is not distinguishable from
+ * an unquoted one here, so it counts (an over-ask).
+ */
+export function hasUnquotedWildcard({
+  word,
+}: {
+  readonly word: Word;
+}): boolean {
+  if (word.parts === undefined) return hasShellWildcard({ value: word.value });
+  return word.parts.some(
+    (part) =>
+      part.type === "Literal" && hasShellWildcard({ value: part.value }),
+  );
+}
+
+/**
+ * A word the shell passes as exactly one fixed argument: no expansion, glob
+ * or tilde. Unbash has no tilde part, so any `~` fails closed.
+ */
+function isLiteralWord({ word }: { readonly word: Word }): boolean {
+  return (
+    !word.text.includes("~") &&
+    !isDynamicWord({ word }) &&
+    !hasUnquotedWildcard({ word })
+  );
+}
+
+/** A literal command's environment assignments and argv, as Bash passes them. */
+export type LiteralInvocation = {
+  readonly assignments: readonly string[];
+  readonly argv: readonly string[];
+};
+
+/**
+ * The invocation of a simple command whose every word is literal and that
+ * nothing wraps or redirects, or undefined for any other node.
+ */
+function literalInvocation({
+  node,
+}: {
+  readonly node: unknown;
+}): LiteralInvocation | undefined {
+  if (!isCommand(node) || !node.name || node.redirects.length > 0)
+    return undefined;
+  const assignments: string[] = [];
+  for (const { name, value, array, index, append } of node.prefix) {
+    if (
+      name === undefined ||
+      array !== undefined ||
+      index !== undefined ||
+      append ||
+      (value !== undefined && !isLiteralWord({ word: value }))
+    )
+      return undefined;
+    assignments.push(`${name}=${value?.value ?? ""}`);
+  }
+  const words = [node.name, ...node.suffix];
+  if (!words.every((word) => isLiteralWord({ word }))) return undefined;
+  const argv = words.map(({ value }) => value);
+  // A wrapper the decision matcher strips (env, exec, xargs, ...) would
+  // run a different program than the one a rule names.
+  const probe = `${argv[0]} _`;
+  return normalizeCommandForDecision(probe) === probe
+    ? { assignments, argv }
+    : undefined;
+}
+
+/** The one unredirected foreground command of a script, if it has one. */
+function soleCommand({ command }: { readonly command: string }) {
+  const script = parse(command);
+  const [statement, ...rest] = script.commands;
+  return script.errors?.length ||
+    !statement ||
+    rest.length > 0 ||
+    statement.background ||
+    statement.redirects.length > 0
+    ? undefined
+    : statement.command;
+}
+
+/**
+ * The invocation a call runs when its shape may run outside the kernel
+ * sandbox: a lone literal command, or `cd <one word> && <literal command>`.
+ * No redirects at any level, no background jobs, no groups or wrappers, and
+ * no sequencing that runs the command after `cd` fails. Where the `cd`
+ * lands is left to the shared cwd tracker and the rule's `cwd`: a target
+ * it cannot resolve leaves the cwd unknown, so no `cwd` rule allows.
+ * Undefined for any other call.
+ */
+export function unsandboxedInvocation({
+  command,
+}: {
+  readonly command: string;
+}): LiteralInvocation | undefined {
+  const node = soleCommand({ command });
+  if (node?.type === "Command") return literalInvocation({ node });
+  if (node?.type !== "AndOr" || node.operators.join() !== "&&")
+    return undefined;
+  const [cd, invocation] = node.commands;
+  return isCommand(cd) &&
+    cd.name?.value === "cd" &&
+    cd.prefix.length === 0 &&
+    cd.redirects.length === 0 &&
+    cd.suffix.length === 1
+    ? literalInvocation({ node: invocation })
+    : undefined;
+}
+
+/**
+ * A sandbox "off" rule pattern split into its fixed command and whether it
+ * ends in ` -- *`, which accepts any further arguments after `--`. The
+ * one definition of that tail, shared by the profile loader and matcher.
+ */
+export function splitUnsandboxedTail({
+  pattern,
+}: {
+  readonly pattern: string;
+}): { readonly command: string; readonly tail: boolean } {
+  const tail = /(?:^|\s)-- \*$/.test(pattern);
+  return { command: tail ? pattern.slice(0, -" *".length) : pattern, tail };
+}
+
+/**
+ * A sandbox "off" rule pattern as one literal invocation, optionally ending
+ * in a `--` argument followed by ` *` for any further arguments; undefined
+ * when the pattern is not that.
+ */
+export function unsandboxedPattern({
+  pattern,
+}: {
+  readonly pattern: string;
+}):
+  | { readonly invocation: LiteralInvocation; readonly tail: boolean }
+  | undefined {
+  const { command, tail } = splitUnsandboxedTail({ pattern });
+  const invocation = literalInvocation({ node: soleCommand({ command }) });
+  return invocation &&
+    !invocation.argv[0]?.startsWith("-") &&
+    (!tail || invocation.argv.at(-1) === "--")
+    ? { invocation, tail }
+    : undefined;
+}
+
+/**
+ * Whether `invocation` runs exactly what a sandbox "off" rule names,
+ * compared word by word rather than as normalized text: the same ordered
+ * assignments and argv, plus any arguments after the rule's `--`.
+ */
+export function matchesUnsandboxedPattern({
+  pattern,
+  invocation,
+}: {
+  readonly pattern: string;
+  readonly invocation: LiteralInvocation;
+}): boolean {
+  const rule = unsandboxedPattern({ pattern });
+  if (!rule)
+    throw new Error(
+      `pi-guard: sandbox "off" pattern '${pattern}' is not one literal command`,
+    );
+  const fixed = rule.invocation.argv;
+  return (
+    rule.invocation.assignments.join("\0") ===
+      invocation.assignments.join("\0") &&
+    (rule.tail
+      ? invocation.argv.length >= fixed.length
+      : invocation.argv.length === fixed.length) &&
+    fixed.every((word, index) => invocation.argv[index] === word)
+  );
+}
+
+/**
+ * A `$'…'` escape that unbash does not decode as Bash does. unbash's
+ * `readAnsiCQuoted` (unbash 4.0.3) decodes exactly `\n \t \r \\ \' \" \a \b
+ * \e \E \f \v` and keeps any other escape (`\x2f`, `\057`, `\cX`, `\u…`,
+ * `\?`) as raw text that Bash would decode to something else.
+ */
+const ansiCEscapeUnbashKeepsRaw = /\\[^ntr\\'"abeEfv]/;
+
+/**
+ * Whether the shell computes `part` when it runs. A `$'…'` part counts when
+ * it holds an escape unbash leaves undecoded, so its value would differ
+ * from Bash's.
+ */
+function isDynamicPart({ part }: { readonly part: WordPart }): boolean {
   switch (part.type) {
     case "Literal":
     case "SingleQuoted":
-    case "AnsiCQuoted":
       return false;
+    case "AnsiCQuoted":
+      return ansiCEscapeUnbashKeepsRaw.test(part.text);
     case "DoubleQuoted":
     case "LocaleString":
-      return part.parts.some(isDynamicPart);
+      return part.parts.some((inner) => isDynamicPart({ part: inner }));
     case "SimpleExpansion":
     case "ParameterExpansion":
     case "CommandExpansion":

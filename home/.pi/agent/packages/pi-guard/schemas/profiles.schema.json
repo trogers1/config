@@ -37,7 +37,7 @@
                       "sandbox": {
                         "type": "string",
                         "const": "off",
-                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern."
+                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact command pattern, optionally ending in \" -- *\" for literal trailing arguments. Applies only to a lone literal command, optionally after \"cd <dir> &&\": no redirects, expansions, globs, groups, wrappers, pipes, \";\" sequencing or background jobs."
                       },
                       "decision": {
                         "anyOf": [
@@ -253,7 +253,7 @@
                       "sandbox": {
                         "type": "string",
                         "const": "off",
-                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact pattern."
+                        "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact command pattern, optionally ending in \" -- *\" for literal trailing arguments. Applies only to a lone literal command, optionally after \"cd <dir> &&\": no redirects, expansions, globs, groups, wrappers, pipes, \";\" sequencing or background jobs."
                       },
                       "decision": {
                         "anyOf": [

@@ -2,9 +2,11 @@
 import {
   hasShellWildcard,
   matchesCommandPattern,
+  matchesUnsandboxedPattern,
   normalizeCommandForDecision,
   shellQuote,
   splitShellCommands,
+  unsandboxedInvocation,
 } from "../shell/parse";
 import { classifyShell } from "../shell/classify";
 import {
@@ -169,7 +171,9 @@ export type BashGateEvaluation = {
   commandDecisions: PolicyDecision[];
   /**
    * Whether the command runs outside the kernel sandbox: it parsed
-   * cleanly and a `sandbox: "off"` rule decided every segment but `cd`.
+   * cleanly into the one shape `unsandboxedInvocation` accepts, a
+   * `sandbox: "off"` rule decided every segment but `cd`, and that rule
+   * names the parsed invocation word for word.
    */
   unsandboxed: boolean;
 };
@@ -243,13 +247,25 @@ function evaluateBashGate(
           }),
         )
       : [evaluateBash({ segment: "", activePolicy })];
+  // The rule matcher sees normalized segment text, which can hide
+  // redirects, wrappers, expansions and word boundaries; only a literal
+  // command in the one supported shape, matched by its parsed words, runs
+  // as the rule names it.
+  const invocation =
+    parseErrors.length === 0 ? unsandboxedInvocation({ command }) : undefined;
+  const offRules = commandDecisions.flatMap(({ rule }) =>
+    rule?.sandbox === "off" ? [rule] : [],
+  );
   const unsandboxed =
-    parseErrors.length === 0 &&
-    commandDecisions.some(({ rule }) => rule?.sandbox === "off") &&
+    invocation !== undefined &&
+    offRules.length > 0 &&
     commandDecisions.every(
       ({ rule }, index) =>
         rule?.sandbox === "off" ||
         isCdCommand({ command: commands[index] ?? "" }),
+    ) &&
+    offRules.every(({ pattern }) =>
+      matchesUnsandboxedPattern({ pattern, invocation }),
     );
   // Keep the decision's short-circuit semantics, but collect the complete
   // concrete trace separately for the request-level ASK editor. This avoids

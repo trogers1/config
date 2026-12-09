@@ -136,6 +136,24 @@ async function decisionFor({
   return decision;
 }
 
+/** Whether `/permissions explain` reports `command` running unsandboxed. */
+async function unsandboxedFor({
+  harness,
+  command,
+}: {
+  readonly harness: ReturnType<typeof createExtensionHarness>;
+  readonly command: string;
+}): Promise<boolean> {
+  await harness.runCommand({
+    name: "permissions",
+    args: `explain bash ${command}`,
+  });
+  const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+  if (typeof report !== "string")
+    throw new Error(`no /permissions explain report for ${command}`);
+  return report.includes("Runs outside the kernel sandbox");
+}
+
 describe("Bash rules scoped to a working directory", () => {
   it("decide a command only where it runs in their directory", async () => {
     const { root, project, tool } = layout();
@@ -213,6 +231,38 @@ describe("Bash rules scoped to a working directory", () => {
     }
   });
 
+  it("treat a $'…' escape as unknown only where Bash would decode it differently", async () => {
+    const { root, project } = layout();
+    const harness = await startedHarness({
+      configPath: writeProfile({
+        root,
+        rules: [{ pattern: `${probe} *`, decision: "allow" }],
+      }),
+      cwd: project,
+    });
+    try {
+      // unbash decodes these exactly as Bash does.
+      for (const argument of ["$'a\\nb'", "$'\\t'", "$'it\\'s'"])
+        expect(
+          await decisionFor({ harness, command: `${probe} ${argument}` }),
+          argument,
+        ).toBe("allow");
+      // unbash keeps these as text that Bash decodes to something else.
+      for (const argument of [
+        "$'\\x2e'env",
+        "$'\\057etc'",
+        "$'\\cA'",
+        "$'\\?'",
+      ])
+        expect(
+          await decisionFor({ harness, command: `${probe} ${argument}` }),
+          argument,
+        ).toBe("ask");
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
   it("do not allow through a link that leads outside their directory", async () => {
     const { root, project } = layout();
     const harness = await startedHarness({
@@ -285,6 +335,131 @@ describe("Bash rules scoped to a working directory", () => {
       await harness.shutdown();
     }
   });
+
+  it("credit a cd only to the directory Bash enters", async () => {
+    const { root, tool } = layout();
+    const sub = path.join(tool, "sub");
+    fs.mkdirSync(sub);
+    const harness = await startedHarness({
+      configPath: writeProfile({
+        root,
+        rules: [
+          { pattern: probe, cwd: "~/**", decision: "allow", sandbox: "off" },
+          {
+            pattern: probe,
+            cwd: `${sub}/**`,
+            decision: "allow",
+            sandbox: "off",
+          },
+        ],
+      }),
+      cwd: tool,
+    });
+    const cdpath = process.env.CDPATH;
+    try {
+      delete process.env.CDPATH;
+      expect(
+        await unsandboxedFor({ harness, command: `cd ~ && ${probe}` }),
+      ).toBe(true);
+      expect(
+        await unsandboxedFor({ harness, command: `cd sub && ${probe}` }),
+      ).toBe(true);
+      // Bash leaves a quoted or escaped ~ literal: a directory named ~.
+      // Each read as an unquoted ~ would credit home, which `~/**` allows.
+      for (const target of ["'~'", "\\~", '~"/"'])
+        expect(
+          await unsandboxedFor({
+            harness,
+            command: `cd ${target} && ${probe}`,
+          }),
+          target,
+        ).toBe(false);
+      // Bash decodes $'sub/\x2e\x2e' to sub/.., outside sub; a directory
+      // literally named \x2e\x2e under sub must not be credited instead.
+      fs.mkdirSync(path.join(sub, "\\x2e\\x2e"));
+      expect(
+        await unsandboxedFor({
+          harness,
+          command: `cd $'sub/\\x2e\\x2e' && ${probe}`,
+        }),
+      ).toBe(false);
+      // With CDPATH set, Bash may enter some other sub.
+      process.env.CDPATH = root;
+      expect(
+        await unsandboxedFor({ harness, command: `cd sub && ${probe}` }),
+      ).toBe(false);
+      expect(
+        await unsandboxedFor({ harness, command: `cd ./sub && ${probe}` }),
+      ).toBe(true);
+    } finally {
+      if (cdpath === undefined) delete process.env.CDPATH;
+      else process.env.CDPATH = cdpath;
+      await harness.shutdown();
+    }
+  });
+
+  it("do not credit a cd that Bash expands but unbash reads as text", async () => {
+    const { root, tool } = layout();
+    const sub = path.join(tool, "sub");
+    // Directories named as Guard would read each target, inside the scope.
+    for (const name of ["x=~", "{..,b c}", "{..,b c{}}"])
+      fs.mkdirSync(path.join(sub, name), { recursive: true });
+    const plain = `${probe} plain`;
+    const harness = await startedHarness({
+      configPath: writeProfile({
+        root,
+        rules: [
+          { pattern: plain, cwd: `${sub}/**`, decision: "allow" },
+          {
+            pattern: probe,
+            cwd: `${sub}/**`,
+            decision: "allow",
+            sandbox: "off",
+          },
+        ],
+      }),
+      cwd: sub,
+    });
+    try {
+      // Bash's targets are sub/x=$HOME/.. and sub/.., neither the
+      // directory Guard would read each as.
+      for (const target of [
+        "x=~/..",
+        "{..,'b c'}",
+        "{'..',b\\ c}",
+        // Bash pairs the inner braces and still expands the outer ones.
+        "{..,'b c'{}}",
+      ]) {
+        expect(
+          await decisionFor({ harness, command: `cd ${target} && ${plain}` }),
+          target,
+        ).toBe("ask");
+        expect(
+          await unsandboxedFor({
+            harness,
+            command: `cd ${target} && ${probe}`,
+          }),
+          target,
+        ).toBe(false);
+      }
+      // Quoted, Bash enters the literal directory, which is credited.
+      for (const target of ["'x=~'", "x='~'", "'{..,b c}'", "\\{..,b\\ c\\}"]) {
+        expect(
+          await decisionFor({ harness, command: `cd ${target} && ${plain}` }),
+          target,
+        ).toBe("allow");
+        expect(
+          await unsandboxedFor({
+            harness,
+            command: `cd ${target} && ${probe}`,
+          }),
+          target,
+        ).toBe(true);
+      }
+    } finally {
+      await harness.shutdown();
+    }
+  });
 });
 
 describe('Bash rules with sandbox "off"', () => {
@@ -294,16 +469,44 @@ describe('Bash rules with sandbox "off"', () => {
       rule: { pattern: probe, decision: "allow", sandbox: "off" },
       message: 'sets sandbox "off" without a cwd',
     },
-    {
-      name: "with a wildcard pattern",
+    ...[
+      `${probe} * --last`,
+      `${probe}*`,
+      `${probe} ?`,
+      `${probe} *`,
+      `${probe} -- * *`,
+      `FOO=* ${probe} -- *`,
+    ].map((pattern) => ({
+      name: `with the wildcard pattern '${pattern}'`,
       rule: {
-        pattern: `${probe} *`,
+        pattern,
         cwd: "/",
         decision: "allow",
         sandbox: "off",
-      },
-      message: "its pattern has a wildcard",
-    },
+      } satisfies Rule,
+      message: 'its pattern has a wildcard other than a trailing " -- *"',
+    })),
+    ...[
+      "-- *",
+      "FOO=1 -- *",
+      "FOO=1",
+      'FOO="a b"',
+      `cd /tmp && ${probe}`,
+      // A wrapper runs a different program than the one the rule names.
+      `env ${probe}`,
+      `exec ${probe}`,
+      // The "--" before the tail must be its own word.
+      `${probe}\\ -- *`,
+    ].map((pattern) => ({
+      name: `with the command-less pattern '${pattern}'`,
+      rule: {
+        pattern,
+        cwd: "/",
+        decision: "allow",
+        sandbox: "off",
+      } satisfies Rule,
+      message: "its pattern is not one literal command",
+    })),
   ] satisfies ReadonlyArray<{
     name: string;
     rule: Rule;
@@ -376,6 +579,137 @@ describe('Bash rules with sandbox "off"', () => {
       const afterCd = await run({ harness, command: `cd . && ${command}` });
       expect(afterCd.exitCode, afterCd.output).toBe(0);
       expect(fs.existsSync(path.join(blocked, "unsandboxed"))).toBe(true);
+    } finally {
+      await harness.shutdown();
+    }
+  }, 40_000);
+
+  it("accept literal arguments after --, but only as one plain command", async () => {
+    const { root, project, blocked } = layout();
+    const command = "touch blocked/unsandboxed --";
+    const created = (name: string) => fs.existsSync(path.join(blocked, name));
+    const harness = await startedHarness({
+      configPath: writeProfile({
+        root,
+        rules: [
+          {
+            pattern: `${command} *`,
+            cwd: project,
+            decision: "allow",
+            sandbox: "off",
+          },
+          // Sandboxed allows, so only the kernel sandbox stops these.
+          { pattern: "touch blocked/substituted", decision: "allow" },
+          { pattern: `FOO=1 ${command} *`, decision: "allow" },
+          {
+            pattern: `BAR=1 ${command} *`,
+            cwd: project,
+            decision: "allow",
+            sandbox: "off",
+          },
+        ],
+        sandbox,
+      }),
+      cwd: project,
+    });
+    try {
+      const withArguments = await run({
+        harness,
+        command: `cd . && ${command} blocked/second 'blocked/third'`,
+      });
+      expect(withArguments.exitCode, withArguments.output).toBe(0);
+      expect(withArguments.output).toContain(unsandboxedNotice);
+      for (const name of ["unsandboxed", "second", "third"]) {
+        expect(created(name), name).toBe(true);
+        fs.rmSync(path.join(blocked, name));
+      }
+
+      // An exact assignment the rule names is part of the command.
+      const assigned = await run({
+        harness,
+        command: `BAR=1 ${command} blocked/second`,
+      });
+      expect(assigned.exitCode, assigned.output).toBe(0);
+      expect(assigned.output).toContain(unsandboxedNotice);
+      for (const name of ["unsandboxed", "second"]) {
+        expect(created(name), name).toBe(true);
+        fs.rmSync(path.join(blocked, name));
+      }
+
+      // The tail starts at a real "--" word, not text that looks like one,
+      // and an option before it is not a trailing argument.
+      for (const lookalike of [
+        `touch blocked/unsandboxed --\u00a0blocked/second`,
+        `touch blocked/unsandboxed "-- blocked/second"`,
+        `touch blocked/unsandboxed --no-create -- blocked/second`,
+        // Reads as the rule's BAR=1 as text, but Bash assigns "1" plus a
+        // non-breaking space.
+        `BAR=1${String.fromCharCode(0xa0)} ${command} blocked/second`,
+        // Reads as the rule's words, but Bash passes one word
+        // "blocked/unsandboxed<nbsp>--", which touch creates.
+        `touch blocked/unsandboxed${String.fromCharCode(0xa0)}-- blocked/second`,
+      ]) {
+        const gate = await harness.callTool(
+          harness.createToolCall({
+            toolName: "bash",
+            input: { command: lookalike, timeout: 10 },
+          }),
+        );
+        if (gate?.block !== true) {
+          const result = await run({ harness, command: lookalike });
+          expect(result.output, lookalike).not.toContain(unsandboxedNotice);
+        }
+        expect(fs.readdirSync(blocked), lookalike).toEqual([]);
+      }
+
+      // Each matches the rule's normalized text, but runs more than the
+      // literal command it names.
+      for (const bypass of [
+        `${command} blocked/second > blocked/log`,
+        `${command} blocked/second <<EOF\nx\nEOF`,
+        `{ ${command} blocked/second; } > blocked/log`,
+        `( ${command} blocked/second )`,
+        `cd . > blocked/log && ${command} blocked/second`,
+        `cd . & ${command} blocked/second`,
+        `${command} blocked/second &`,
+        `cd . ; ${command} blocked/second`,
+        `${command} $(touch blocked/substituted)`,
+        // The cd word is the one non-literal word the shape admits.
+        `cd "$(touch blocked/substituted)" && ${command} blocked/second`,
+        `${command} blocked/*`,
+        `${command} blocked/{second,log}`,
+        // Bash decodes the escape; unbash keeps it as text.
+        `${command} $'blocked\\x2fsecond'`,
+        `exec ${command} blocked/second`,
+        `env ${command} blocked/second`,
+      ]) {
+        const gate = await harness.callToolDecisivelyWithoutPrompt({
+          toolName: "bash",
+          input: { command: bypass },
+        });
+        expect(gate, bypass).toMatchObject({ block: true });
+        expect(gate?.reason, bypass).toContain("No command ran.");
+      }
+      const redirected = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "bash",
+        input: { command: `${command} blocked/second > blocked/log` },
+      });
+      expect(redirected?.reason).toContain(`\n  ${command} blocked/second`);
+      // No retry is offered when the isolated command still cannot qualify.
+      const globbed = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "bash",
+        input: { command: `${command} blocked/*` },
+      });
+      expect(globbed?.reason).not.toContain("Retry");
+
+      const prefixed = await run({
+        harness,
+        command: `FOO=1 ${command} blocked/second`,
+      });
+      expect(prefixed.exitCode, prefixed.output).not.toBe(0);
+      expect(prefixed.output).not.toContain(unsandboxedNotice);
+      for (const name of ["unsandboxed", "second", "log", "substituted"])
+        expect(created(name), name).toBe(false);
     } finally {
       await harness.shutdown();
     }

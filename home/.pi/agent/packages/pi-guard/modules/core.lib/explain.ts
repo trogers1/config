@@ -491,7 +491,7 @@ function explainBashPermission({
 
   if (allowUnsandboxed && resolution.kind !== "deny" && evaluation.unsandboxed)
     notes.push(
-      'Runs outside the kernel sandbox: a sandbox "off" rule decides every command but cd.',
+      'Runs outside the kernel sandbox: a sandbox "off" rule decides this lone literal command (after at most one cd &&), with no redirects, expansions or wrappers.',
     );
 
   if (resolution.kind === "ask" && resolution.decidedBy === "parse-error")

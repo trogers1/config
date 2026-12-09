@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isDateDisplayArguments } from "./parse";
+import { isDateDisplayArguments, isDynamicWord } from "./parse";
 import {
   parse,
   type Command,
@@ -519,7 +519,7 @@ function classifyArgument(
   word: Word,
   command: string | undefined,
 ): ClassifiedShellToken {
-  const dynamic = isDynamicWord(word);
+  const dynamic = isDynamicWord({ word });
   const value = dynamic ? word.text : word.value;
   if (value === "--") {
     return {
@@ -1257,7 +1257,7 @@ function classifyRedirect(
   if (redirect.operator === ">&" && value && /^&?(?:\d+|-)$/.test(value))
     return undefined;
 
-  const dynamic = isDynamicWord(redirect.target);
+  const dynamic = isDynamicWord({ word: redirect.target });
   return {
     kind: dynamic ? "dynamic" : "redirection-target",
     value: dynamic ? redirect.target.text : redirect.target.value,
@@ -1268,25 +1268,7 @@ function classifyRedirect(
 }
 
 function staticWordValue(word: Word | undefined): string | undefined {
-  return word && !isDynamicWord(word) ? word.value : undefined;
-}
-
-function isDynamicWord(word: Word): boolean {
-  return word.parts?.some(isDynamicPart) ?? false;
-}
-
-function isDynamicPart(part: WordPart): boolean {
-  switch (part.type) {
-    case "Literal":
-    case "SingleQuoted":
-    case "AnsiCQuoted":
-      return false;
-    case "DoubleQuoted":
-    case "LocaleString":
-      return part.parts.some(isDynamicPart);
-    default:
-      return true;
-  }
+  return word && !isDynamicWord({ word }) ? word.value : undefined;
 }
 
 function looksLikeGitObjectSpec(value: string): boolean {
