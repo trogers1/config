@@ -19,6 +19,12 @@ skills.
   argument with named properties (keyword-only arguments in Python).
 - Reuse and centralize existing logic rather than writing a parallel version.
 
+## Shell under pi-guard
+
+- Use `rg`, not `grep`; pass only paths that already exist (no unexpanded
+  globs). Avoid `for`/`while` loops and `echo`: run separate commands, and use
+  `printf` for separators. Inline values instead of `VAR=...; bash script $VAR`.
+
 ## Review delegation
 
 - Before delegating code review, read the `review-policy` skill. Default to two

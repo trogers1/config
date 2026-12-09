@@ -25,6 +25,9 @@ case "$method $endpoint" in
   "GET user")
     jq -n --arg user "$FAKE_GLAB_USER" '{id: 7, username: $user}'
     ;;
+  "GET projects/group%2Fproject/merge_requests?state=opened"*)
+    cat "$dir/open-mrs.json"
+    ;;
   "GET $prefix/discussions?per_page=100")
     cat "$dir/discussions.json"
     ;;

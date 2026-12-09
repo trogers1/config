@@ -36,8 +36,9 @@ review.
   tracking excerpts into messages. `sidecar --help` documents every command.
 - Access GitLab only through the read-only scripts in
   `~/.agents/skills/address-comments/scripts`. Do not run `glab` directly. The
-  scripts used here are `fetch-mr.sh`, `refresh-all-comments-md.sh`,
-  `stage-sidecar-threads.sh`, and `preview-replies.sh`. Never run
+  scripts used here are `fetch-mr.sh`, `list-mrs.sh`,
+  `refresh-all-comments-md.sh`, `stage-sidecar-threads.sh`, and
+  `preview-replies.sh`. Never run
   `post-replies.sh`.
 - Never refresh over an existing `comments.md`. Refreshing rewrites the whole
   file and drops Taylor's local notes, drafts, approvals, and posted history.
@@ -53,6 +54,17 @@ latest commit, plus any uncommitted changes Taylor asks to include.
 ```sh
 bash ~/.agents/skills/address-comments/scripts/fetch-mr.sh <mr-url>
 ```
+
+Check `state` first. If the MR is not `opened`, or its latest notes say it was
+replaced or superseded, stop and tell Taylor before reviewing. To find MRs by
+author or branch (for example, "all of Rudy's open MRs"), use
+`list-mrs.sh <any-project-url> --author <username>` instead of probing MR
+numbers.
+
+The review needs `git fetch` to compare against the MR head. If a fetch fails
+because the sandbox cannot write `.git` (for example `Operation not
+permitted` on `FETCH_HEAD`), stop and ask Taylor to switch to a Git-capable
+Guard profile instead of reviewing a stale checkout.
 
 Read the title, description, `source_branch`, `target_branch`, and
 `diff_refs`. Review the diff from `diff_refs.base_sha` to the local `HEAD`,
@@ -87,7 +99,12 @@ Ask each reviewer to report every finding with:
 - the evidence, with real code snippets and line references,
 - its type (`Finding` or `Simplification`), a severity for findings
   (`Critical`, `Warning`, or `Suggestion`), and the assumptions that would
-  weaken it.
+  weaken it,
+- whether the MR introduced the problem or it predates the MR (with the
+  `git blame` or base-diff evidence),
+- the standing convention it breaks, if any (Taylor's `AGENTS.md` defaults,
+  `~/.agents/snippets/tests.md`, or a repo doc), and whether other instances
+  of the same pattern exist outside the finding's anchor.
 
 Reconcile the two reports as the review policy requires. Findings both
 reviewers agree on and unresolved disagreements both become threads. Mark the
@@ -114,6 +131,16 @@ Each thread is created on `<source path>.comments` with
    code fences it must not contain a bare `---` line, a `## ` heading, or a
    line starting with `**Thread` or `**Reply`; staging refuses such bodies.
    Never start it with `[local]`.
+   - When the problem predates the MR, say so plainly ("This predates the
+     MR, but ...") so the author knows why it is being raised.
+   - When the finding breaks a standing convention, name the convention in
+     a sentence (for example, derive values from existing config and
+     constants instead of redefining them; prefer behavioral tests through
+     the public entry point). If other instances exist, add "This isn't the
+     only instance; I'd recommend a pass to look for others."
+   - Do not label comments as optional or non-blocking. Taylor marks one as a
+     `nit:` during approval in `review-discuss-mr-comments`; do not add it
+     here.
 2. **Private evidence** for Taylor, never posted. Include the real code
    snippets with paths and lines, the reasoning, and either
    `Reviewers: agreed` or `Reviewers: disputed` with each reviewer's position.
@@ -123,9 +150,9 @@ Each thread is created on `<source path>.comments` with
    record each one; discussion uses the higher.
 
 For a simplification opportunity, anchor the thread at its main location, even
-when that is in a file the MR does not change. Start the outbound comment with
-`Optional simplification:` and make clear it does not block the MR. In the
-private evidence message, use `Type: Simplification` with no severity, and
+when that is in a file the MR does not change. Write the outbound comment as a
+plain proposal, with no `Optional simplification:` prefix or "doesn't block
+the MR" disclaimer. In the private evidence message, use `Type: Simplification` with no severity, and
 include the concrete paths, expected benefit, risks, and bounded proposal that the review
 policy requires.
 

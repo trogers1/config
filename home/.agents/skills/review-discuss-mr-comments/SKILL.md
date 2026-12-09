@@ -63,7 +63,10 @@ Every item has a type:
 - **Simplification:** an optional simplification opportunity, possibly in code
   the MR does not change. It has no severity. It stays separate from findings,
   and approving one for posting does not authorize implementing it; that still
-  needs Taylor's explicit go-ahead, as the review policy requires.
+  needs Taylor's explicit go-ahead, as the review policy requires. Its
+  outbound text carries no "optional" or "doesn't block" label; if a draft
+  has one, remove it while workshopping. Taylor marks a comment as minor with
+  the **Approve as a `nit:`** option (step 3).
 - **Informational:** no change requested, such as a passed bot scan or an FYI.
 
 Discuss items in this order, not in file order: Critical findings, Warning
@@ -193,8 +196,12 @@ Then invite Taylor to question the proof and poke holes in the draft with
 is in the chat message, and the question's `details` is only a brief summary.
 Ask something such as "What would you like to challenge or clarify
 in this draft and its evidence?", and wait. Use the question interaction tool
-when available. Do not ask for approval yet, present the next thread, or dump
-proposed responses for the whole queue.
+when available. Because the exact draft is already in the chat, include
+**Approve this exact text** and **Approve as a `nit:`** as options alongside
+the revision options, so
+Taylor can approve an unchanged draft in one step (step 3 applies). Never offer
+an intermediate "looks right, move on to approving" option. Do not present the
+next thread or dump proposed responses for the whole queue.
 
 ### 2. Discuss validity and workshop a response
 
@@ -213,6 +220,11 @@ verification, or decisions are still outstanding. Approval of wording is not
 resolution of the underlying issue. For a new-thread draft, keep local reasoning
 out of its outbound body: record it on the linked sidecar thread when there is
 one, otherwise keep it in chat.
+
+Keep a running list of every change Taylor has requested for the item. Before
+showing a revised draft, check it against the whole list, not only the latest
+request, and never drop an earlier request without saying so. If the problem predates the
+MR and the draft does not say so, propose adding it.
 
 Workshop the exact outbound text with Taylor. This skill invocation authorizes
 local drafting, so create or revise the discussion's `**Reply — DRAFT**` block;
@@ -234,12 +246,19 @@ since the briefing, and `details` only summarizes. Discussion, agreement that th
 request to revise wording, or "next" is not approval of a reply. If the final
 text has not been shown, show it before asking for approval.
 
+Always offer two approval options: **Approve this exact text** and **Approve
+as a `nit:`**. The second approves the shown text with `nit: ` prepended to
+its first line and nothing else changed; it counts as explicit approval of
+that prefixed text. Omit it when the text already starts with `nit:`.
+
 Only after explicit approval of that text:
 
 - Change `**Reply — DRAFT**` to `**Reply — APPROVED**`, or
   `**Thread — DRAFT** <anchor>` to `**Thread — APPROVED** <anchor>`.
 - Use `**Reply — APPROVED, RESOLVE**` only when Taylor explicitly asks for the
   eventual remote resolution too. Never infer this from reply approval.
+- For **Approve as a `nit:`**, prepend `nit: ` to the body's first line in
+  the same edit, and show the saved first line when confirming.
 - Preserve the approved body exactly. If Taylor later requests a substantive
   revision, return it to DRAFT and obtain approval of the revised text.
 - Confirm the save and the remaining count, then present the next unapproved item

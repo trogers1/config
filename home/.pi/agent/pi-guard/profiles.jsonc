@@ -707,6 +707,10 @@
             "pattern": "bash ~/.agents/skills/address-comments/scripts/fetch-mr.sh *",
             "decision": "allow",
           },
+          {
+            "pattern": "bash ~/.agents/skills/address-comments/scripts/list-mrs.sh *",
+            "decision": "allow",
+          },
           // Reads GitLab; appends Thread drafts to comments.md and runs
           // `sidecar sync`, both local writes under ordinary path permissions.
           {
@@ -1203,6 +1207,10 @@
       "emoji": "🔥",
       "extends": ["mcp", "ruleset:git", "builtin:git-full"],
       "color": "red",
+      // `git worktree add ../<branch>` creates sibling worktrees.
+      "sandbox": {
+        "extraWritePaths": ["~/Code/mcp-worktrees"],
+      },
       "tools": {
         "bash": [
           {

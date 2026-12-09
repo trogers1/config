@@ -32,6 +32,31 @@ gitlab_read_project_id_from_url() {
   jq -rn --arg path "$project_path" '$path | @uri'
 }
 
+# Project ID from any URL inside the project: the project page, an MR, a
+# compare page, etc. GitLab puts project sub-pages after a `/-/` segment.
+gitlab_read_project_id_from_project_url() {
+  local url="$1"
+  local project_path
+  if [[ ! "$url" =~ ^https?://[^/]+/[^?#]+ ]]; then
+    echo "Invalid project URL: $url" >&2
+    exit 1
+  fi
+  project_path="$(sed -E 's|^https?://[^/]+/||; s|[?#].*$||; s|/-(/.*)?$||; s|/+$||' <<<"$url")"
+  if [[ -z "$project_path" || "$project_path" != */* ]]; then
+    echo "Invalid project URL (expected <host>/<group>/<project>): $url" >&2
+    exit 1
+  fi
+  jq -rn --arg path "$project_path" '$path | @uri'
+}
+
+gitlab_read_validate_username() {
+  local username="$1"
+  if [[ ! "$username" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Invalid GitLab username: $username" >&2
+    exit 1
+  fi
+}
+
 gitlab_read_mr_iid_from_url() {
   local url="$1"
   gitlab_read_validate_mr_url "$url"
@@ -65,6 +90,10 @@ gitlab_read_validate_endpoint() {
 
   # A glob would let `merge_requests/[0-9]*` match every MR sub-resource.
   if [[ "$endpoint" =~ ^projects/[^/]+/merge_requests/[0-9]+$ ]]; then
+    allowed=1
+  fi
+  # Open-MR listing, optionally filtered by author and (URL-encoded) branch.
+  if [[ "$endpoint" =~ ^projects/[^/]+/merge_requests\?state=opened(\&author_username=[A-Za-z0-9._-]+)?(\&source_branch=[A-Za-z0-9._~%-]+)?\&per_page=[0-9]+$ ]]; then
     allowed=1
   fi
 
