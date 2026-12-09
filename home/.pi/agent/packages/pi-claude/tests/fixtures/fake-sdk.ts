@@ -102,6 +102,7 @@ export type Scenario =
   | "skill-files"
   | "denied"
   | "cancel"
+  | "cancel-thinking"
   | "parked"
   | "quota"
   | "paid-overage"
@@ -309,14 +310,18 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     // The real observer must validate this unknown boundary, never trust types.
     yield Object.assign(init, rawInit);
     observation.initContinuationReached = true;
-    if (selected === "cancel") {
+    if (selected === "cancel" || selected === "cancel-thinking") {
       yield start({ id: randomUUID(), sessionId, model });
+      // Claude sends a thinking block's signature only just before its block stop.
       yield frame({
         sessionId,
         event: {
           type: "content_block_start",
           index: 0,
-          content_block: { type: "text", text: "", citations: null },
+          content_block:
+            selected === "cancel"
+              ? { type: "text", text: "", citations: null }
+              : { type: "thinking", thinking: "", signature: "" },
         },
       });
       yield frame({
@@ -324,7 +329,10 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         event: {
           type: "content_block_delta",
           index: 0,
-          delta: { type: "text_delta", text: IN_FLIGHT_TEXT },
+          delta:
+            selected === "cancel"
+              ? { type: "text_delta", text: IN_FLIGHT_TEXT }
+              : { type: "thinking_delta", thinking: IN_FLIGHT_TEXT, estimated_tokens: null },
         },
       });
       await stopped.promise;

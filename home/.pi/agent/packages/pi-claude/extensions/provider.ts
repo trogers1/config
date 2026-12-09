@@ -814,7 +814,7 @@ function reportRecovery({
 }) {
   for (const diagnostic of diagnostics) {
     binding.warn({
-      message: `pi-claude: recovery ${diagnostic.action} at history index ${diagnostic.messageIndex} (${diagnostic.stopReason}); excluded unresolved tools: ${diagnostic.excludedUnresolvedToolCalls}; retained tool results: ${diagnostic.retainedToolResults}`,
+      message: `pi-claude: recovery ${diagnostic.action} at history index ${diagnostic.messageIndex} (${diagnostic.stopReason}); excluded unresolved tools: ${diagnostic.excludedUnresolvedToolCalls}; retained tool results: ${diagnostic.retainedToolResults}; excluded incomplete thinking: ${diagnostic.excludedIncompleteThinking}`,
     });
   }
 }

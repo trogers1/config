@@ -1,4 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
+import { CLAUDE_BRIDGE_PROVIDER } from "../../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import { parseOrThrow, validateJsonObject } from "../validation.ts";
 import { assertToolPairing } from "./pairing.ts";
 import {
@@ -62,8 +63,27 @@ export function projectRecoveryHistory({
       }
       completed.add(result.toolCallId);
     }
+    // Claude sends a thinking signature just before that block stops, and the next
+    // block starts only after the stop. So an interrupted, unsigned fragment can only
+    // be this provider's last, non-redacted block (redacted data arrives at start).
+    // This relies on Claude's stream ordering; stream.ts does not enforce it.
+    // Any other unsigned thinking is kept and still fails reconstruction loudly.
+    const incompleteThinking = ({
+      block,
+      index,
+    }: {
+      block: (typeof message.content)[number];
+      index: number;
+    }) =>
+      message.provider === CLAUDE_BRIDGE_PROVIDER &&
+      index === message.content.length - 1 &&
+      block.type === "thinking" &&
+      !block.redacted &&
+      !block.thinkingSignature;
     const content = message.content.filter(
-      (block) => block.type !== "toolCall" || completed.has(block.id),
+      (block, index) =>
+        !incompleteThinking({ block, index }) &&
+        (block.type !== "toolCall" || completed.has(block.id)),
     );
     const diagnostic = parseOrThrow({
       schema: RecoveryDiagnosticSchema,
@@ -73,6 +93,9 @@ export function projectRecoveryHistory({
         action: content.length ? "preserved-interrupted-attempt" : "excluded-empty-attempt",
         excludedUnresolvedToolCalls: tools.size - completed.size,
         retainedToolResults: completed.size,
+        excludedIncompleteThinking: message.content.filter((block, index) =>
+          incompleteThinking({ block, index }),
+        ).length,
       },
       source: "recovery diagnostic",
     });

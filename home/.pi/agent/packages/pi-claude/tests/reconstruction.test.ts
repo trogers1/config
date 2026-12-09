@@ -14,7 +14,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ImageContent, Message, Usage } from "@earendil-works/pi-ai";
+import type {
+  ImageContent,
+  Message,
+  TextContent,
+  ThinkingContent,
+  Usage,
+} from "@earendil-works/pi-ai";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import {
   checkLatestClaudeSession,
@@ -626,6 +632,7 @@ describe("owned Claude session reconstruction", () => {
         action: "excluded-empty-attempt",
         excludedUnresolvedToolCalls: 0,
         retainedToolResults: 0,
+        excludedIncompleteThinking: 0,
       },
       {
         messageIndex: 2,
@@ -633,6 +640,7 @@ describe("owned Claude session reconstruction", () => {
         action: "excluded-empty-attempt",
         excludedUnresolvedToolCalls: 0,
         retainedToolResults: 0,
+        excludedIncompleteThinking: 0,
       },
     ]);
     expect(JSON.stringify(recovered.diagnostics)).not.toContain("PRIVATE_");
@@ -728,6 +736,7 @@ describe("owned Claude session reconstruction", () => {
         action: "preserved-interrupted-attempt",
         excludedUnresolvedToolCalls: 1,
         retainedToolResults: 1,
+        excludedIncompleteThinking: 0,
       },
     ]);
     const records = await readRecords(
@@ -841,11 +850,13 @@ describe("owned Claude session reconstruction", () => {
         },
       ]),
     ).toThrow("schema mismatch");
+    // This provider's own interrupted fragments are covered by the incomplete-thinking test.
     const unsupported = projectRecoveryHistory({
       messages: [
         user,
         {
           ...assistant,
+          provider: "foreign-provider",
           stopReason: "error",
           content: [{ type: "thinking", thinking: "Unsigned partial reasoning." }],
         },
@@ -854,6 +865,106 @@ describe("owned Claude session reconstruction", () => {
     await expect(
       reconstructSession({ ...options, messages: unsupported.messages }),
     ).rejects.toThrow("unsupported thinking");
+  });
+
+  it("excludes this provider's unsigned thinking from failed attempts, keeping signed thinking, text and successful turns", async () => {
+    const options = await setup();
+    const signed = {
+      type: "thinking",
+      thinking: "Complete signed reasoning.",
+      thinkingSignature: "sanitized-native-signature",
+    } satisfies ThinkingContent;
+    const unsigned = {
+      type: "thinking",
+      thinking: "Interrupted reasoning.",
+    } satisfies ThinkingContent;
+    const emptyUnsigned = {
+      type: "thinking",
+      thinking: "",
+      thinkingSignature: "",
+    } satisfies ThinkingContent;
+    const text = { type: "text", text: "Completed visible prefix." } satisfies TextContent;
+    const onlyFragment = {
+      ...assistant,
+      stopReason: "aborted",
+      content: [emptyUnsigned],
+    } satisfies ConversationMessage;
+    const mixed = {
+      ...assistant,
+      stopReason: "error",
+      content: [signed, text, unsigned],
+    } satisfies ConversationMessage;
+    const successfulUnsigned = {
+      ...assistant,
+      content: [unsigned, text],
+    } satisfies ConversationMessage;
+    const recovered = projectRecoveryHistory({
+      messages: validateMessages({
+        messages: [user, onlyFragment, user, mixed, user, assistant],
+      }),
+    });
+    expect(recovered.messages).toEqual([
+      user,
+      user,
+      { ...mixed, content: [signed, text] },
+      user,
+      assistant,
+    ]);
+    expect(recovered.diagnostics).toEqual([
+      {
+        messageIndex: 1,
+        stopReason: "aborted",
+        action: "excluded-empty-attempt",
+        excludedUnresolvedToolCalls: 0,
+        retainedToolResults: 0,
+        excludedIncompleteThinking: 1,
+      },
+      {
+        messageIndex: 3,
+        stopReason: "error",
+        action: "preserved-interrupted-attempt",
+        excludedUnresolvedToolCalls: 0,
+        retainedToolResults: 0,
+        excludedIncompleteThinking: 1,
+      },
+    ]);
+    const records = await readRecords(
+      await reconstructSession({ ...options, messages: recovered.messages }),
+    );
+    expect(JSON.stringify(records)).not.toContain(unsigned.thinking);
+    // Successful turns are never projected: unsigned thinking there still fails loudly.
+    const untouched = projectRecoveryHistory({
+      messages: validateMessages({ messages: [user, successfulUnsigned] }),
+    });
+    expect(untouched.diagnostics).toEqual([]);
+    await expect(reconstructSession({ ...options, messages: untouched.messages })).rejects.toThrow(
+      "thinking signature is missing",
+    );
+    // A stream cannot interrupt a non-final or redacted block, so these shapes are
+    // corrupted history: they are kept and must still fail reconstruction loudly.
+    for (const content of [
+      [unsigned, text],
+      [{ ...emptyUnsigned, redacted: true }],
+    ] satisfies Extract<ConversationMessage, { role: "assistant" }>["content"][]) {
+      const impossible = projectRecoveryHistory({
+        messages: validateMessages({
+          messages: [user, { ...assistant, stopReason: "error", content }],
+        }),
+      });
+      expect(impossible.diagnostics).toEqual([
+        {
+          messageIndex: 1,
+          stopReason: "error",
+          action: "preserved-interrupted-attempt",
+          excludedUnresolvedToolCalls: 0,
+          retainedToolResults: 0,
+          excludedIncompleteThinking: 0,
+        },
+      ]);
+      await expect(
+        reconstructSession({ ...options, messages: impossible.messages }),
+      ).rejects.toThrow("thinking signature is missing");
+    }
   });
 
   it("canonicalizes cwd and supports long paths without guessing native project hashes; rejects wrong paths and symlink destinations", async () => {

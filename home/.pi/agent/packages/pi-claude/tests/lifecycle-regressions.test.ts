@@ -128,6 +128,36 @@ for (const failure of ["eof", "throw", "auth"] satisfies Scenario[]) {
   });
 }
 
+async function raceToBoundary({
+  run,
+  pending,
+  entered,
+}: {
+  run: Awaited<ReturnType<typeof createTestSession>>;
+  pending: Promise<void>;
+  entered: Promise<void>;
+}) {
+  await Promise.race([
+    entered,
+    pending.then(() => {
+      throw new Error(`Run ended before cancellation boundary: ${lastAssistant(run).errorMessage}`);
+    }),
+  ]);
+}
+async function resumeAfterAbort({
+  run,
+  prompt,
+}: {
+  run: Awaited<ReturnType<typeof createTestSession>>;
+  prompt: string;
+}) {
+  configureFake({ next: "text", reset: false });
+  await run.session.prompt(prompt);
+  successful({ run });
+  expect(observations).toHaveLength(2);
+  return JSON.stringify(observations[1]?.resumedRecords);
+}
+
 for (const duringTools of [false, true]) {
   test(`abort ${duringTools ? "inside guarded tools" : "during output"} permits the next successful same-session prompt`, async () => {
     const entered = Promise.withResolvers<void>();
@@ -153,14 +183,7 @@ for (const duringTools of [false, true]) {
           entered.resolve();
       });
     const pending = run.session.prompt(PROMPT);
-    await Promise.race([
-      entered.promise,
-      pending.then(() => {
-        throw new Error(
-          `Run ended before cancellation boundary: ${lastAssistant(run).errorMessage}`,
-        );
-      }),
-    ]);
+    await raceToBoundary({ run, pending, entered: entered.promise });
     const aborted = run.session.abort();
     try {
       // A parked MCP query must close even while the real Pi tool hook is
@@ -176,11 +199,7 @@ for (const duringTools of [false, true]) {
     const completedResults = run.session.messages.filter(
       (message) => message.role === "toolResult",
     );
-    configureFake({ next: "text", reset: false });
-    await run.session.prompt("continue after cancellation");
-    successful({ run });
-    expect(observations).toHaveLength(2);
-    const recovered = JSON.stringify(observations[1]?.resumedRecords);
+    const recovered = await resumeAfterAbort({ run, prompt: "continue after cancellation" });
     expect(recovered).toContain(PROMPT);
     if (duringTools) {
       expect(completedResults.length).toBeGreaterThan(0);
@@ -188,6 +207,53 @@ for (const duringTools of [false, true]) {
     } else expect(recovered).toContain(IN_FLIGHT_TEXT);
   });
 }
+
+test("abort during thinking drops only the unsigned fragment so the next same-session prompt succeeds", async () => {
+  const notify = vi.fn();
+  const run = await setup({
+    scenario: "cancel-thinking",
+    extensions: [
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          vi.spyOn(ctx.ui, "notify").mockImplementation(notify);
+        });
+      },
+    ],
+  });
+  try {
+    const entered = Promise.withResolvers<void>();
+    run.session.subscribe((event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta")
+        entered.resolve();
+    });
+    const pending = run.session.prompt(PROMPT);
+    await raceToBoundary({ run, pending, entered: entered.promise });
+    await run.session.abort();
+    await pending;
+    const interrupted = lastAssistant(run);
+    expect(interrupted.stopReason).toBe("aborted");
+    expect(interrupted.content).toEqual([
+      { type: "thinking", thinking: IN_FLIGHT_TEXT, thinkingSignature: "" },
+    ]);
+    const recovered = await resumeAfterAbort({
+      run,
+      prompt: "continue after thinking cancellation",
+    });
+    expect(recovered).toContain(PROMPT);
+    expect(recovered).not.toContain(IN_FLIGHT_TEXT);
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringMatching(/excluded-empty-attempt.*excluded incomplete thinking: 1/),
+      "warning",
+    );
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(IN_FLIGHT_TEXT);
+    // Pi's own transcript keeps the interrupted fragment; only the outbound draft omits it.
+    expect(run.session.messages).toContainEqual(interrupted);
+    await run.session.prompt("a later prompt still replays cleanly");
+    successful({ run });
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 test("steering during a guarded tool rebuilds the paused query and completes the same Pi run", async () => {
   const entered = Promise.withResolvers<void>();

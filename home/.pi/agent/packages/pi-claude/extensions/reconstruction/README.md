@@ -44,7 +44,10 @@ Supported conversation content:
   history index, history provider, history/target models and a missing-signature
   reason, never thinking content or signatures — rather than being removed,
   flattened, or given a fake signature. History is preserved and re-attempted
-  only after the foreign thinking is gone; it is never silently discarded.
+  only after the foreign thinking is gone; it is never silently discarded. The
+  one exception is applied before reconstruction: `projectRecoveryHistory`
+  excludes, and counts, the interrupted fragment described under Explicit
+  recovery projection.
 
 Unsupported history fails before creating files: system records, text/tool
 signatures without a Claude representation, namespaced tools, deferred assistant
@@ -101,6 +104,15 @@ Only Pi's explicit `error` and `aborted` assistant attempts are projected:
 - Completed visible content and complete signed thinking remain verbatim.
   Their native assistant record has `stop_reason: null`, not a fake successful
   `end_turn`. Thinking still passes the same provenance/signature/model checks.
+- When this failed attempt comes from **this provider** and its **last** block
+  is non-redacted, unsigned thinking, that block is excluded and counted.
+  Claude sends a thinking signature just before the block stops, and the next
+  block starts only after the stop, so only the last block can be an
+  interrupted fragment. Redacted thinking arrives whole. This relies on
+  Claude's stream ordering; the stream parser does not enforce it. Any other
+  unsigned thinking (earlier in the attempt, redacted, from another provider,
+  or in a successful turn) is kept and still fails reconstruction loudly. If
+  nothing else remains, the attempt is reported as `excluded-empty-attempt`.
 - Tool calls with immediately following, matching recorded results remain in
   their original order, with those actual results and error flags unchanged.
 - Structurally valid unresolved calls belonging to that explicitly failed
@@ -112,12 +124,14 @@ Only Pi's explicit `error` and `aborted` assistant attempts are projected:
   cancellation/error tool results can always complete an otherwise valid pair.
 
 Diagnostics contain only zero-based message index, failed stop reason, action,
-excluded-unresolved-call count, and retained-result count. They do not contain
+excluded-unresolved-call count, retained-result count, and excluded
+incomplete-thinking count. They do not contain
 prompts, arguments, tool outputs, transport error text, or signatures. The
 `excluded-empty-attempt` action describes an empty **projected** attempt; its
 excluded-call count distinguishes a transport-only failure from unresolved calls.
 Malformed IDs/arguments, duplicate or contradictory results, unknown fragments,
-unsupported signatures, and foreign/unsigned thinking are not silently dropped.
+unsupported signatures, and foreign thinking are not silently dropped. Neither
+is unsigned thinking, other than the counted interrupted fragment above.
 
 ## Startup diagnostic
 

@@ -438,6 +438,7 @@ export const RecoveryDiagnosticSchema = Type.Object(
     ]),
     excludedUnresolvedToolCalls: Type.Integer({ minimum: 0 }),
     retainedToolResults: Type.Integer({ minimum: 0 }),
+    excludedIncompleteThinking: Type.Integer({ minimum: 0 }),
   },
   closed,
 );
