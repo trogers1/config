@@ -25,7 +25,7 @@ const validateName: ProfileGeneralNameValidator = ({ name }) => {
 function createDraft() {
   return {
     mode: "create" as const,
-    name: "work",
+    name: profileName,
     description: profileDescription,
     emoji: defaultCustomProfileEmoji,
     color: undefined,
@@ -68,7 +68,7 @@ describe("profile General editor", () => {
       ctx: harness.context,
       initial: {
         mode: "edit",
-        name: "work",
+        name: profileName,
         description: profileDescription,
         emoji: "🧪",
       },
@@ -88,7 +88,7 @@ describe("profile General editor", () => {
       action: "save",
       draft: {
         mode: "edit",
-        name: "work",
+        name: profileName,
         description: `${profileDescription} updated`,
         emoji: "🚀",
         color: "black",
@@ -163,7 +163,7 @@ describe("profile General editor", () => {
       ctx: harness.context,
       initial: {
         mode: "edit",
-        name: "work",
+        name: profileName,
         description: profileDescription,
         emoji: "",
       },

@@ -11,6 +11,7 @@ import { createProfileAuthoringFlow } from "./profileAuthoringFlow";
 import { decodeSandboxAuthoring } from "./profileAuthoring";
 
 const trustedStartupCwd = "/trusted/project";
+const writePath = "/workspace/write";
 
 describe("profile metadata section editors", () => {
   it("mounts one directory editor, preserves multirow focus, and saves rows", async () => {
@@ -21,7 +22,7 @@ describe("profile metadata section editors", () => {
     const pending = editDirectoryGlobs({
       ctx: harness.context,
       initial: undefined,
-      startupCwd: "/trusted/project",
+      startupCwd: trustedStartupCwd,
       title: metadataSectionPresentation.directoryGlobs.label,
     });
     const modal = await harness.ui.waitForCustomModal();
@@ -52,7 +53,7 @@ describe("profile metadata section editors", () => {
     modal.press("Enter");
     await expect(pending).resolves.toEqual({
       action: "save",
-      draft: { mode: "set", value: ["/trusted/project", "/trusted/other"] },
+      draft: { mode: "set", value: [trustedStartupCwd, "/trusted/other"] },
     });
   });
 
@@ -315,7 +316,6 @@ describe("profile metadata section editors", () => {
       interactiveUi: true,
       tuiMode: true,
     });
-    const writePath = "/workspace/write";
     const initial = decodeSandboxAuthoring({
       raw: { extraWritePaths: [writePath] },
     });
@@ -357,7 +357,7 @@ describe("profile metadata section editors", () => {
     expect(inputRow).toMatch(/^    → (?![→>])/u);
     expect(inputRow).not.toContain("> >");
 
-    modal.type("/workspace/write");
+    modal.type(writePath);
     modal.press("Backspace");
     modal.type("e");
     modal.press("Enter");
@@ -365,7 +365,7 @@ describe("profile metadata section editors", () => {
       action: "save",
       draft: {
         mode: "customize",
-        extraWritePaths: { mode: "append", value: ["/workspace/write"] },
+        extraWritePaths: { mode: "append", value: [writePath] },
       },
     });
   });

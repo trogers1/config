@@ -68,7 +68,13 @@ import {
   profileAuthoringUnselectedRowMarker,
   ruleSectionPresentation,
 } from "./profileAuthoringPresentation";
-import { clearUndoHistory, newEmbeddedInput } from "./embeddedComponents";
+import {
+  clearUndoHistory,
+  inputCursor,
+  newEmbeddedInput,
+  placeGuidanceCursor,
+  placeInputCursor,
+} from "./embeddedComponents";
 const emptyGlobMatcher = (): GlobMatcher => ({ kind: "glob", pattern: "" });
 
 /** A prefilled rule Input starts with its cursor before the value. */
@@ -76,41 +82,6 @@ function newRuleInput({ value }: { readonly value: string }): Input {
   const input = newEmbeddedInput({ value });
   placeInputCursor({ input, cursor: 0 });
   return input;
-}
-
-/** pi-tui keeps Input's cursor private; read it, or fail rather than guess. */
-function inputCursor({ input }: { readonly input: Input }): number {
-  const cursor: unknown = Reflect.get(input, "cursor");
-  if (
-    typeof cursor !== "number" ||
-    !Number.isInteger(cursor) ||
-    cursor < 0 ||
-    cursor > input.getValue().length
-  )
-    throw new Error("pi-tui Input no longer exposes a usable cursor");
-  return cursor;
-}
-
-/**
- * pi-tui's `Input.setValue` puts the cursor after the value and Input exposes
- * no cursor setter; check the private field `inputCursor` reads, then set it.
- */
-function placeInputCursor({
-  input,
-  cursor,
-}: {
-  readonly input: Input;
-  readonly cursor: number;
-}): void {
-  if (
-    !Number.isInteger(cursor) ||
-    cursor < 0 ||
-    cursor > input.getValue().length
-  )
-    throw new Error("Invalid embedded Input cursor");
-  inputCursor({ input });
-  if (!Reflect.set(input, "cursor", cursor))
-    throw new Error("pi-tui Input cursor is no longer writable");
 }
 
 /**
@@ -164,36 +135,6 @@ function renderTerminalSafeGuidance({
   });
   display.focused = editor.focused;
   return display.render(width);
-}
-
-/** The SDK exposes a cursor reader but no setter; validate its state boundary. */
-function placeGuidanceCursor({
-  editor,
-  line,
-  col,
-}: {
-  readonly editor: Editor;
-  readonly line: number;
-  readonly col: number;
-}): void {
-  const text = editor.getLines()[line];
-  if (
-    text === undefined ||
-    !Number.isInteger(col) ||
-    col < 0 ||
-    col > text.length
-  )
-    throw new Error("Invalid mapped guidance cursor");
-  const state: unknown = Reflect.get(editor, "state");
-  if (
-    typeof state !== "object" ||
-    state === null ||
-    typeof Reflect.get(state, "cursorLine") !== "number" ||
-    typeof Reflect.get(state, "cursorCol") !== "number"
-  )
-    throw new Error("pi-tui Editor no longer exposes a usable cursor state");
-  Reflect.set(state, "cursorLine", line);
-  Reflect.set(state, "cursorCol", col);
 }
 
 /** Snap a display cursor inside an escape to the nearest raw grapheme edge. */
