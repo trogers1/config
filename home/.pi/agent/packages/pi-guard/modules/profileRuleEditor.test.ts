@@ -843,7 +843,7 @@ describe("profile rule editor semantics", () => {
       },
     });
     const modal = await harness.ui.waitForRuleForm();
-    // One character is one undo step; the second undo has nothing to revert.
+    // Typing pushes one undo step; the second undo has nothing to revert.
     modal.type("x");
     modal.press("CtrlMinus");
     modal.press("CtrlMinus");
@@ -851,6 +851,40 @@ describe("profile rule editor semantics", () => {
     await expect(pending).resolves.toMatchObject({
       action: "save",
       rows: [{ pattern }],
+    });
+  });
+
+  it("undoes guidance edits back to prefilled guidance but never past it", async () => {
+    const harness = createExtensionHarness({ interactiveUi: true });
+    const guidance = "Ask before deploying";
+    const pending = editProfileRuleRows({
+      ctx: harness.context,
+      options: {
+        mode: "edit",
+        kind: "bash",
+        title: "Guidance undo history",
+        rows: [
+          {
+            id: "undo-guidance",
+            kind: "bash",
+            pattern: "deploy",
+            decision: "deny",
+            origin: "existing",
+            guidance,
+          },
+        ],
+      },
+    });
+    const modal = await harness.ui.waitForRuleForm();
+    modal.press("CtrlK");
+    // Typing pushes one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toMatchObject({
+      action: "save",
+      rows: [{ guidance }],
     });
   });
 

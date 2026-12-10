@@ -66,7 +66,7 @@ module.exports = {
         "The core must not reach adapter, UI, execution, or transport code: Pi's extension and its mapping, runtime discovery, prompt delivery, TUI editors, the sandbox executor, and any future daemon or adapter directory.",
       from: { path: "^modules/core\\.lib/" },
       to: {
-        path: "^(extensions/|daemon/|adapters/|modules/(piToolOperations|piRuntimeInputs|policy|permissionUi|promptSections|startupProfile|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
+        path: "^(extensions/|daemon/|adapters/|modules/(piToolOperations|piRuntimeInputs|policy|permissionUi|promptSections|startupProfile|embeddedComponents|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
         reachable: true,
       },
     },

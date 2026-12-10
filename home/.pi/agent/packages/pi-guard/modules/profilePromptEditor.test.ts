@@ -88,7 +88,7 @@ describe("profile Prompt editor", () => {
     });
   });
 
-  it("keeps a prefilled file path when undo has no edit to revert", async () => {
+  it("undoes file path edits back to the prefilled path but never past it", async () => {
     const harness = createExtensionHarness({ interactiveUi: true });
     const promptPath = temporaryPromptPath();
     const pending = edit({
@@ -96,6 +96,9 @@ describe("profile Prompt editor", () => {
       initial: { mode: "file", path: promptPath },
     });
     const modal = await harness.ui.waitForCustomModal();
+    // Typing pushes one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
     modal.press("CtrlMinus");
     modal.press("Enter");
     await expect(pending).resolves.toEqual({

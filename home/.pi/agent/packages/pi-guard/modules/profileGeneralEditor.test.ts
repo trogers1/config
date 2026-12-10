@@ -12,6 +12,7 @@ import {
   profileAuthoringSelectedRowMarker,
 } from "./profileAuthoringPresentation";
 
+const profileName = "work";
 const profileDescription = "Work profile";
 
 const validateName: ProfileGeneralNameValidator = ({ name }) => {
@@ -95,13 +96,13 @@ describe("profile General editor", () => {
     });
   });
 
-  it("keeps a prefilled EDIT description when undo has no edit to revert", async () => {
+  it("undoes EDIT description edits back to the prefilled value but never past it", async () => {
     const harness = createExtensionHarness({ interactiveUi: true });
     const pending = editProfileGeneral({
       ctx: harness.context,
       initial: {
         mode: "edit",
-        name: "work",
+        name: profileName,
         description: profileDescription,
         emoji: defaultCustomProfileEmoji,
       },
@@ -110,6 +111,9 @@ describe("profile General editor", () => {
     });
     const modal = await harness.ui.waitForCustomModal();
     modal.press("ArrowDown");
+    // Typing pushes one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
     modal.press("CtrlMinus");
     modal.press("Enter");
     await expect(pending).resolves.toMatchObject({

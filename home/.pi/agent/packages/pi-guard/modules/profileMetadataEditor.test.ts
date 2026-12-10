@@ -8,6 +8,9 @@ import {
 } from "./profileMetadataEditor";
 import { metadataSectionPresentation } from "./profileAuthoringPresentation";
 import { createProfileAuthoringFlow } from "./profileAuthoringFlow";
+import { decodeSandboxAuthoring } from "./profileAuthoring";
+
+const trustedStartupCwd = "/trusted/project";
 
 describe("profile metadata section editors", () => {
   it("mounts one directory editor, preserves multirow focus, and saves rows", async () => {
@@ -53,24 +56,26 @@ describe("profile metadata section editors", () => {
     });
   });
 
-  it("keeps a prefilled directory row when undo has no edit to revert", async () => {
+  it("undoes directory row edits back to the prefilled value but never past it", async () => {
     const harness = createExtensionHarness({
       interactiveUi: true,
       tuiMode: true,
     });
-    const startupCwd = "/trusted/project";
     const pending = editDirectoryGlobs({
       ctx: harness.context,
       initial: undefined,
-      startupCwd,
+      startupCwd: trustedStartupCwd,
       title: metadataSectionPresentation.directoryGlobs.label,
     });
     const modal = await harness.ui.waitForCustomModal();
+    // Typing pushes one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
     modal.press("CtrlMinus");
     modal.press("Enter");
     await expect(pending).resolves.toEqual({
       action: "save",
-      draft: { mode: "set", value: [startupCwd] },
+      draft: { mode: "set", value: [trustedStartupCwd] },
     });
   });
 
@@ -303,6 +308,31 @@ describe("profile metadata section editors", () => {
         extraWritePaths: { mode: "overwrite", value: [] },
       },
     });
+  });
+
+  it("undoes sandbox path row edits back to the prefilled value but never past it", async () => {
+    const harness = createExtensionHarness({
+      interactiveUi: true,
+      tuiMode: true,
+    });
+    const writePath = "/workspace/write";
+    const initial = decodeSandboxAuthoring({
+      raw: { extraWritePaths: [writePath] },
+    });
+    const pending = editSandboxDeclaration({
+      ctx: harness.context,
+      initial,
+      resolvedParent: { network: "allow" },
+      title: `${metadataSectionPresentation.sandbox.label} declaration`,
+    });
+    const modal = await harness.ui.waitForCustomModal();
+    for (let index = 0; index < 5; index++) modal.press("ArrowDown");
+    // Typing pushes one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toEqual({ action: "save", draft: initial });
   });
 
   it("renders one arrow for an empty sandbox path row added with Ctrl+N", async () => {

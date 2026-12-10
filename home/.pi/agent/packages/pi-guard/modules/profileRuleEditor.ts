@@ -68,7 +68,7 @@ import {
   profileAuthoringUnselectedRowMarker,
   ruleSectionPresentation,
 } from "./profileAuthoringPresentation";
-import { newEmbeddedInput } from "./embeddedInput";
+import { clearUndoHistory, newEmbeddedInput } from "./embeddedComponents";
 const emptyGlobMatcher = (): GlobMatcher => ({ kind: "glob", pattern: "" });
 
 /** A prefilled rule Input starts with its cursor before the value. */
@@ -362,6 +362,7 @@ export async function editRules({
           );
           const guidance = new Editor(tui, editorTheme);
           guidance.setText(editable.rule.guidance ?? "");
+          clearUndoHistory({ component: guidance });
           guidance.onChange = () =>
             dispatch({
               action: {

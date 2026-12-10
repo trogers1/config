@@ -5,7 +5,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { newEmbeddedInput } from "./embeddedInput";
+import { newEmbeddedInput } from "./embeddedComponents";
 import {
   isProfileAuthoringAbort,
   showProfileAuthoringCustom,

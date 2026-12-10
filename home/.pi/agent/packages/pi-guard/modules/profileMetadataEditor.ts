@@ -7,7 +7,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { validateDirectoryGlobs } from "./directoryGlobs";
-import { newEmbeddedInput } from "./embeddedInput";
+import { newEmbeddedInput } from "./embeddedComponents";
 import {
   isProfileAuthoringAbort,
   showProfileAuthoringCustom,
