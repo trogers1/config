@@ -95,6 +95,29 @@ describe("profile General editor", () => {
     });
   });
 
+  it("keeps a prefilled EDIT description when undo has no edit to revert", async () => {
+    const harness = createExtensionHarness({ interactiveUi: true });
+    const pending = editProfileGeneral({
+      ctx: harness.context,
+      initial: {
+        mode: "edit",
+        name: "work",
+        description: profileDescription,
+        emoji: defaultCustomProfileEmoji,
+      },
+      title: generalSectionPresentation.label,
+      validateName,
+    });
+    const modal = await harness.ui.waitForCustomModal();
+    modal.press("ArrowDown");
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toMatchObject({
+      action: "save",
+      draft: { description: profileDescription },
+    });
+  });
+
   it("requires CREATE name and description and delegates duplicate, reserved, and trim validation", async () => {
     const harness = createExtensionHarness({ interactiveUi: true });
     const pending = editProfileGeneral({

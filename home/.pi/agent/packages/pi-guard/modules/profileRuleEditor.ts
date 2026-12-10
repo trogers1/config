@@ -1,7 +1,7 @@
 import {
   Editor,
   type EditorTheme,
-  Input,
+  type Input,
   Key,
   matchesKey,
   wrapTextWithAnsi,
@@ -68,14 +68,12 @@ import {
   profileAuthoringUnselectedRowMarker,
   ruleSectionPresentation,
 } from "./profileAuthoringPresentation";
-/** Row labels own the selection indicator, so embedded Inputs need no prompt. */
-const embeddedInputOptions = { prompt: "" } as const;
+import { newEmbeddedInput } from "./embeddedInput";
 const emptyGlobMatcher = (): GlobMatcher => ({ kind: "glob", pattern: "" });
 
-/** A prefilled Input starts with its cursor before the value. */
-function newEmbeddedInput({ value }: { readonly value: string }): Input {
-  const input = new Input(embeddedInputOptions);
-  input.setValue(value);
+/** A prefilled rule Input starts with its cursor before the value. */
+function newRuleInput({ value }: { readonly value: string }): Input {
+  const input = newEmbeddedInput({ value });
   placeInputCursor({ input, cursor: 0 });
   return input;
 }
@@ -129,8 +127,9 @@ function renderTerminalSafeInput({
   readonly width: number;
 }): string {
   const value = input.getValue();
-  const display = new Input(embeddedInputOptions);
-  display.setValue(terminalSafeText({ text: value }));
+  const display = newEmbeddedInput({
+    value: terminalSafeText({ text: value }),
+  });
   placeInputCursor({
     input: display,
     cursor: terminalSafeText({ text: value.slice(0, inputCursor({ input })) })
@@ -350,15 +349,15 @@ export async function editRules({
         guidanceEditors.splice(0);
         guidanceDisplays.splice(0);
         state.rows.forEach((editable) => {
-          toolInputs.push(newEmbeddedInput({ value: editable.rule.toolName }));
+          toolInputs.push(newRuleInput({ value: editable.rule.toolName }));
           pathInputs.push(
             editable.rule.inputs.map((input) =>
-              newEmbeddedInput({ value: input.inputPath }),
+              newRuleInput({ value: input.inputPath }),
             ),
           );
           patternInputs.push(
             editable.rule.inputs.map((input) =>
-              newEmbeddedInput({ value: input.matcher.pattern }),
+              newRuleInput({ value: input.matcher.pattern }),
             ),
           );
           const guidance = new Editor(tui, editorTheme);

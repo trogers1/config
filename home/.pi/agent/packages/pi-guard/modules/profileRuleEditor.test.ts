@@ -822,6 +822,38 @@ describe("profile rule editor semantics", () => {
     });
   });
 
+  it("undoes edits back to a prefilled value but never past it", async () => {
+    const harness = createExtensionHarness({ interactiveUi: true });
+    const pattern = "echo prefilled";
+    const pending = editProfileRuleRows({
+      ctx: harness.context,
+      options: {
+        mode: "edit",
+        kind: "bash",
+        title: "Undo history",
+        rows: [
+          {
+            id: "undo-prefill",
+            kind: "bash",
+            pattern,
+            decision: "allow",
+            origin: "existing",
+          },
+        ],
+      },
+    });
+    const modal = await harness.ui.waitForRuleForm();
+    // One character is one undo step; the second undo has nothing to revert.
+    modal.type("x");
+    modal.press("CtrlMinus");
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toMatchObject({
+      action: "save",
+      rows: [{ pattern }],
+    });
+  });
+
   it("keeps one live cursor marker on the semantic built-in field", async () => {
     const harness = createExtensionHarness({ interactiveUi: true });
     const pending = editProfileRuleRows({

@@ -1,11 +1,11 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  Input,
   Key,
   matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { newEmbeddedInput } from "./embeddedInput";
 import {
   isProfileAuthoringAbort,
   showProfileAuthoringCustom,
@@ -36,7 +36,6 @@ const promptModeLabels = {
 } as const satisfies Record<PromptMode, string>;
 const promptControls =
   "Tab/←→ mode · Enter save · Esc back · Ctrl+U clear path";
-const embeddedInputOptions = { prompt: "" } as const;
 
 function nextMode({
   mode,
@@ -66,8 +65,9 @@ export async function editProfilePrompt({
   readonly custom?: ProfileAuthoringCustom;
 }): Promise<ProfilePromptEditorResult> {
   let mode = initial.mode;
-  const input = new Input(embeddedInputOptions);
-  input.setValue(initial.mode === "file" ? initial.path : "");
+  const input = newEmbeddedInput({
+    value: initial.mode === "file" ? initial.path : "",
+  });
   const snapshot = (): ProfilePromptAuthoring =>
     mode === "file" ? { mode, path: input.getValue() } : { mode };
 

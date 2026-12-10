@@ -53,6 +53,27 @@ describe("profile metadata section editors", () => {
     });
   });
 
+  it("keeps a prefilled directory row when undo has no edit to revert", async () => {
+    const harness = createExtensionHarness({
+      interactiveUi: true,
+      tuiMode: true,
+    });
+    const startupCwd = "/trusted/project";
+    const pending = editDirectoryGlobs({
+      ctx: harness.context,
+      initial: undefined,
+      startupCwd,
+      title: metadataSectionPresentation.directoryGlobs.label,
+    });
+    const modal = await harness.ui.waitForCustomModal();
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toEqual({
+      action: "save",
+      draft: { mode: "set", value: [startupCwd] },
+    });
+  });
+
   it("renders one arrow for an empty directory row added with Ctrl+N", async () => {
     const harness = createExtensionHarness({
       interactiveUi: true,

@@ -1,11 +1,12 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  Input,
+  type Input,
   Key,
   matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { newEmbeddedInput } from "./embeddedInput";
 import {
   isProfileAuthoringAbort,
   showProfileAuthoringCustom,
@@ -33,7 +34,6 @@ type EditorContext = {
   readonly ui: Pick<ExtensionContext["ui"], "custom">;
 };
 
-const embeddedInputOptions = { prompt: "" } as const;
 const generalControls =
   "↑↓ select · ←→ color · Enter save · Esc back · Ctrl+U clear";
 const generalFields = ["name", "description", "emoji", "color"] as const;
@@ -46,8 +46,7 @@ const generalFieldLabels = {
 } as const satisfies Record<GeneralField, string>;
 
 function newInput({ value }: { readonly value: string }): Input {
-  const input = new Input(embeddedInputOptions);
-  input.setValue(value);
+  const input = newEmbeddedInput({ value });
   input.handleInput("\u001b[F");
   return input;
 }

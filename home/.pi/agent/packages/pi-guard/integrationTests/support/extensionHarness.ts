@@ -641,6 +641,8 @@ export function createExtensionHarness(
       CtrlK: "\x0b",
       CtrlX: "\x18",
       CtrlU: "\x15",
+      // Pi's default undo binding, as a legacy terminal sends it.
+      CtrlMinus: "\x1f",
       Backspace: "\x7f",
     };
     sendTerminalInput({ data: keys[key] ?? key, component });

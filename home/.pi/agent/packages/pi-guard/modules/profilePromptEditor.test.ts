@@ -88,6 +88,22 @@ describe("profile Prompt editor", () => {
     });
   });
 
+  it("keeps a prefilled file path when undo has no edit to revert", async () => {
+    const harness = createExtensionHarness({ interactiveUi: true });
+    const promptPath = temporaryPromptPath();
+    const pending = edit({
+      harness,
+      initial: { mode: "file", path: promptPath },
+    });
+    const modal = await harness.ui.waitForCustomModal();
+    modal.press("CtrlMinus");
+    modal.press("Enter");
+    await expect(pending).resolves.toEqual({
+      action: "save",
+      draft: { mode: "file", path: promptPath },
+    });
+  });
+
   it("returns a retained file draft on Escape", async () => {
     const harness = createExtensionHarness({ interactiveUi: true });
     const original = temporaryPromptPath();

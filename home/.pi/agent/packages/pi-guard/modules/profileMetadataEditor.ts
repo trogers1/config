@@ -1,12 +1,13 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  Input,
+  type Input,
   Key,
   matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { validateDirectoryGlobs } from "./directoryGlobs";
+import { newEmbeddedInput } from "./embeddedInput";
 import {
   isProfileAuthoringAbort,
   showProfileAuthoringCustom,
@@ -64,8 +65,6 @@ const sandboxControls =
   "Tab cycles mode/value/path mode · ←→ changes scalar · Ctrl+N/Ctrl+D path row · ↑↓ select · Enter save · Esc back";
 const sandboxInheritanceContext =
   "Inheritance emits no local value. Append adds paths; overwrite replaces them.";
-/** Parent rows render the selection indicator, so embedded Inputs need none. */
-const embeddedInputOptions = { prompt: "" } as const;
 
 /** A section editor returns a retained draft; its caller owns navigation and persistence. */
 type MetadataEditorResult<T> = {
@@ -103,7 +102,7 @@ export async function editDirectoryGlobs({
     initial === undefined && isTrustedStartupCwd({ value: startupCwd })
       ? [startupCwd]
       : initialValues;
-  const inputs = values.map((value) => newInput({ value }));
+  const inputs = values.map((value) => newEmbeddedInput({ value }));
 
   const snapshot = (): DirectoryGlobsAuthoring => {
     const value = inputs.map((input) => input.getValue().trim());
@@ -136,7 +135,7 @@ export async function editDirectoryGlobs({
       };
       const add = () => {
         const index = Math.min(selected + 1, inputs.length);
-        inputs.splice(index, 0, newInput({ value: "" }));
+        inputs.splice(index, 0, newEmbeddedInput({ value: "" }));
         selected = index;
         focusSelected();
         error = undefined;
@@ -233,12 +232,6 @@ const scalarLabels: Record<ScalarName, string> = {
   allowAppleEvents: "Apple Events",
   onUnavailable: "When unavailable",
 };
-
-function newInput({ value }: { readonly value: string }): Input {
-  const input = new Input(embeddedInputOptions);
-  input.setValue(value);
-  return input;
-}
 
 function blankCustomize(): Customize {
   return {
@@ -398,7 +391,7 @@ export async function editSandboxDeclaration({
         name,
         setting.mode === "inherit"
           ? []
-          : setting.value.map((value) => newInput({ value })),
+          : setting.value.map((value) => newEmbeddedInput({ value })),
       );
       selectedRows.set(name, 0);
     }
@@ -442,7 +435,7 @@ export async function editSandboxDeclaration({
           name,
           next.mode === "inherit"
             ? []
-            : next.value.map((value) => newInput({ value })),
+            : next.value.map((value) => newEmbeddedInput({ value })),
         );
         selectedRows.set(name, 0);
       };
@@ -589,7 +582,7 @@ export async function editSandboxDeclaration({
                 collection.splice(
                   Math.min(row + 1, collection.length),
                   0,
-                  newInput({ value: "" }),
+                  newEmbeddedInput({ value: "" }),
                 );
                 row = Math.min(row + 1, collection.length - 1);
               } else if (
