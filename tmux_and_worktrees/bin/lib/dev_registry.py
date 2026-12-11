@@ -198,8 +198,11 @@ def bind(*, agent):
         if binding is None:
             return
         for record in data["sessions"].values():
-            if all(record[k] == binding[k] for k in ("pane", "server")) and record["agent"] == agent:
+            if all(record[k] == binding[k] for k in ("pane", "server")):
+                # The pane runs whichever agent was started in it, not
+                # necessarily the one it was created for; track that agent.
                 record["name"] = binding["name"]
+                record["agent"] = agent
                 record["conversation"] = metadata
                 save(data=data)
                 return

@@ -30,10 +30,11 @@ cat >"$SCRATCH/bin/pi" <<'EOF'
 import json, os, pathlib, subprocess, sys, time
 scratch = pathlib.Path(os.environ['DEV_TEST_SCRATCH'])
 if len(sys.argv) == 1:
+    checkout = pathlib.Path.cwd().name
     subprocess.run([os.environ['DEV_TEST_CLI'], '_record-agent', 'pi'], check=True,
-                   input=json.dumps({'agent': 'pi', 'session_id': 'source-id',
-                                     'transcript_path': str(scratch / 'source chat.jsonl')}), text=True)
-    (scratch / 'bound').touch()
+                   input=json.dumps({'agent': 'pi', 'session_id': f'{checkout}-id',
+                                     'transcript_path': str(scratch / f'{checkout} chat.jsonl')}), text=True)
+    (scratch / f'bound-{checkout}').touch()
 else:
     response = scratch / 'launched.tmp'
     assert len(sys.argv) == 2 and sys.argv[1].startswith('@'), sys.argv
@@ -42,7 +43,9 @@ else:
     response.rename(scratch / 'launched.json')
 time.sleep(60)
 EOF
-chmod +x "$SCRATCH/bin/tmux" "$SCRATCH/bin/pi"
+# A Claude stand-in that never records, like a pane where Claude was not started.
+printf '#!/bin/sh\nexec sleep 60\n' >"$SCRATCH/bin/claude"
+chmod +x "$SCRATCH/bin/tmux" "$SCRATCH/bin/pi" "$SCRATCH/bin/claude"
 
 if "$DEV" learn >"$SCRATCH/error" 2>&1; then printf 'Expected learn outside tmux to fail\n' >&2; exit 1; fi
 rg -q 'from a pane in the source dev session' "$SCRATCH/error"
@@ -56,7 +59,7 @@ wait_for_file() {
     printf 'Timed out waiting for %s\n' "$1" >&2
     return 1
 }
-wait_for_file "$SCRATCH/bound"
+wait_for_file "$SCRATCH/bound-source"
 registry="$XDG_STATE_HOME/dev/sessions.json"
 cp "$registry" "$SCRATCH/before.registry"
 source_pane="$(tmux display-message -p -t source-dev:shell '#{pane_id}')"
@@ -107,5 +110,28 @@ before, after, source = sys.argv[1:]
 previous, current = [json.loads(pathlib.Path(file).read_text())['sessions'] for file in (before, after)]
 assert previous[source] == current[source]
 assert {r['branch'].split('-')[0] for p, r in current.items() if p != source} == {'learn/source', 'learn/transcript'}
+PY
+# A session created for Claude whose agent pane runs Pi instead learns from
+# Pi's transcript.
+mkdir "$SCRATCH/mixed"
+printf '%s\n' '{"defaultAgent":"pi","agents":{"pi":"pi","claude":"claude"},"windows":[{"name":"agent","agent":true},{"name":"shell"}]}' >"$SCRATCH/mixed/devConfig.jsonc"
+printf '%s\n' '{"type":"session","id":"mixed-id"}' >"$SCRATCH/mixed chat.jsonl"
+"$DEV" new --no-attach --agent claude "$SCRATCH/mixed" >/dev/null
+mixed_agent="$(tmux display-message -p -t mixed-dev:agent '#{pane_id}')"
+tmux send-keys -t "$mixed_agent" C-c
+tmux send-keys -t "$mixed_agent" pi Enter
+wait_for_file "$SCRATCH/bound-mixed"
+mixed_pane="$(tmux display-message -p -t mixed-dev:shell '#{pane_id}')"
+rm "$SCRATCH/launched.json"
+result="$(TMUX="$source_server" TMUX_PANE="$mixed_pane" "$DEV" learn)"
+[[ "$result" == 'Started learn/mixed-'*'Open it with dev switch.' ]]
+wait_for_file "$SCRATCH/launched.json"
+python3 - "$SCRATCH/launched.json" "$SCRATCH/mixed" "$SCRATCH/mixed chat.jsonl" <<'PY'
+import json, pathlib, sys
+file, source, transcript = sys.argv[1:]
+launch = json.loads(pathlib.Path(file).read_text())
+assert json.loads(launch['prompt'].split('Handoff metadata: ', 1)[1]) == {
+    'agent': 'pi', 'session_id': 'mixed-id', 'source_worktree': source, 'transcript_path': transcript,
+}, launch
 PY
 printf 'real tmux dev learn tests passed\n'
