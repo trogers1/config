@@ -11,6 +11,7 @@ import { writeModelProfiles } from "./fixtures/model-profiles.ts";
 import {
 	DROP_TRANSIENT_COMMAND,
 	TRANSIENT_BASE_URL_ENV,
+	TRANSIENT_LATE_ENV,
 	TRANSIENT_MODEL_ID,
 	TRANSIENT_PROVIDER,
 } from "./fixtures/transient-provider.ts";
@@ -128,8 +129,20 @@ async function fixture() {
 	);
 	writeModelProfiles({ agentDir, profiles: PROFILES });
 
-	function launch({ args, cwd, env }: { args: string[]; cwd: string; env: Record<string, string | undefined> }) {
-		const child = spawn("pi", ["--no-extensions", "-e", join(process.cwd(), "extensions", "index.ts"), ...args], {
+	/** `before` lists extensions loaded ahead of this package, so their handlers run first. */
+	function launch({
+		args,
+		cwd,
+		env,
+		before = [],
+	}: {
+		args: string[];
+		cwd: string;
+		env: Record<string, string | undefined>;
+		before?: string[];
+	}) {
+		const extensions = [...before, join(process.cwd(), "extensions", "index.ts")].flatMap((file) => ["-e", file]);
+		const child = spawn("pi", ["--no-extensions", ...extensions, ...args], {
 			cwd,
 			env: { ...baseEnv, ...env },
 			stdio: ["pipe", "pipe", "pipe"],
@@ -157,13 +170,15 @@ async function fixture() {
 		args,
 		cwd = repo,
 		env = {},
+		before: extensions,
 	}: {
 		args: string[];
 		cwd?: string;
 		env?: Record<string, string | undefined>;
+		before?: string[];
 	}) {
 		const before = requests.length;
-		const run = launch({ args: ["--print", ...args], cwd, env });
+		const run = launch({ args: ["--print", ...args], cwd, env, before: extensions });
 		// Print mode reads piped stdin before prompting; close it so the prompt runs.
 		run.child.stdin.end();
 		const { code, stderr } = await run.exit;
@@ -171,21 +186,30 @@ async function fixture() {
 	}
 
 	/** An RPC process driven one command at a time, each awaiting its response. */
-	async function rpc({ args, env = {} }: { args: string[]; env?: Record<string, string | undefined> }) {
-		const run = launch({ args: ["--mode", "rpc", ...args], cwd: repo, env });
+	async function rpc({
+		args,
+		env = {},
+		before,
+	}: {
+		args: string[];
+		env?: Record<string, string | undefined>;
+		before?: string[];
+	}) {
+		const run = launch({ args: ["--mode", "rpc", ...args], cwd: repo, env, before });
 		// A command written after Pi shut itself down gets EPIPE; its missing response is the failure signal.
 		run.child.stdin.on("error", () => undefined);
 		let id = 0;
-		async function send({ command }: { command: Record<string, unknown> }): Promise<void> {
+		/** Send a command and return its RPC response line. */
+		async function send({ command }: { command: Record<string, unknown> }): Promise<string> {
 			const tag = `c${++id}`;
 			run.child.stdin.write(`${JSON.stringify({ ...command, id: tag })}\n`);
 			const deadline = Date.now() + 15_000;
-			while (
-				!run
+			for (;;) {
+				const response = run
 					.output()
 					.split("\n")
-					.some((line) => line.includes(`"id":"${tag}"`))
-			) {
+					.find((line) => line.includes(`"id":"${tag}"`));
+				if (response) return response;
 				if (Date.now() > deadline) throw new Error(`no RPC response to ${String(command.type)}`);
 				await new Promise((resolve) => setTimeout(resolve, 50));
 			}
@@ -317,6 +341,46 @@ describe("per-process model profiles", () => {
 		expect(resumed?.model).toBe(modelId({ model: first.main }));
 		expect(catalogModel({ request: resumed, agent: "reviewer" })).toBe(second.review);
 	}, 120_000);
+
+	it("keeps a resumed or forked conversation on its recorded model when Pi could not restore it, and gives an empty fork the profile's main model", async () => {
+		const { root, pi, rpc, baseUrl } = await fixture();
+		const transient = join(process.cwd(), "tests", "fixtures", "transient-provider.ts");
+		const file = join(root, "recorded.jsonl");
+		const {
+			requests: [recorded],
+		} = await pi({
+			args: ["-e", transient, "--model", `${TRANSIENT_PROVIDER}/${TRANSIENT_MODEL_ID}`, "--session", file, "hello"],
+			env: { [TRANSIENT_BASE_URL_ENV]: baseUrl },
+		});
+		expect(recorded?.model).toBe(TRANSIENT_MODEL_ID);
+
+		// Each runtime registers the provider only after Pi chose the session's model.
+		const late = { before: [transient], env: { [TRANSIENT_BASE_URL_ENV]: baseUrl, [TRANSIENT_LATE_ENV]: "1" } };
+		const {
+			requests: [resumed],
+		} = await pi({ ...late, args: ["--session", file, "again"] });
+		expect(resumed?.model).toBe(TRANSIENT_MODEL_ID);
+
+		const { send, prompt, close } = await rpc({ ...late, args: ["--session", file] });
+		const ForkMessages = Type.Object({
+			data: Type.Object({ messages: Type.Array(Type.Object({ entryId: Type.String(), text: Type.String() })) }),
+		});
+		const forkable = parseOrThrow(
+			ForkMessages,
+			JSON.parse(await send({ command: { type: "get_fork_messages" } })),
+			"fork messages",
+		).data.messages;
+		const entry = ({ text }: { text: string }) => {
+			const match = forkable.find((message) => message.text === text);
+			if (!match) throw new Error(`no forkable message ${text}`);
+			return match.entryId;
+		};
+		await send({ command: { type: "fork", entryId: entry({ text: "again" }) } });
+		expect((await prompt({ message: "forked" })).model).toBe(TRANSIENT_MODEL_ID);
+		await send({ command: { type: "fork", entryId: entry({ text: "hello" }) } });
+		expect((await prompt({ message: "fresh" })).model).toBe(modelId({ model: PROFILES.profiles.first.main }));
+		await close();
+	}, 90_000);
 
 	it("refuses prompts and overlapping switches while a profile switch is still applying", async () => {
 		const { rpc, requests } = await fixture();

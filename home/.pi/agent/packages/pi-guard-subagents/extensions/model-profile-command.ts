@@ -41,19 +41,30 @@ function requestedProfile({ flag }: { flag: boolean | string | undefined }): str
 }
 
 /**
- * Whether this session start should take the profile's main model. A fresh
- * session does; an opened one keeps what it recorded. Pi persists a session only
- * once it holds a conversation and restores its model under the same condition.
+ * The model this session start should run on: the profile's main model for a
+ * session without a conversation (new, an empty startup, or a fork before its
+ * first message), the model the current branch last recorded for one with a
+ * conversation, or none to keep Pi's choice. A reload keeps the live model.
  */
-function takesMainModel({ event, ctx }: { event: SessionStartEvent; ctx: ExtensionContext }): boolean {
-	if (explicitCliModel()) return false;
-	if (event.reason === "new") return true;
-	return (
-		event.reason === "startup" &&
-		!ctx.sessionManager
-			.getEntries()
-			.some((entry) => entry.type === "message" && ["user", "assistant"].includes(entry.message.role))
+function sessionModel({
+	event,
+	ctx,
+}: {
+	event: SessionStartEvent;
+	ctx: ExtensionContext;
+}): { kind: "main" } | { kind: "recorded"; provider: string; modelId: string } | undefined {
+	if (explicitCliModel() || event.reason === "reload") return undefined;
+	const branch = ctx.sessionManager.getBranch();
+	const conversation = branch.some(
+		(entry) => entry.type === "message" && ["user", "assistant"].includes(entry.message.role),
 	);
+	if (!conversation) return { kind: "main" };
+	// Pi restores the recorded model only once the provider reports configured
+	// auth, which a rebuilt runtime can still be checking; it then falls back to the
+	// settings default without recording a change. The latest model_change is the
+	// selection: responses can name another model after such a fallback or a virtual route.
+	const recorded = branch.filter((entry) => entry.type === "model_change").at(-1);
+	return recorded && { kind: "recorded", provider: recorded.provider, modelId: recorded.modelId };
 }
 
 function describe({ selection }: { selection: ProfileSelection }): string {
@@ -67,6 +78,29 @@ export function registerModelProfiles({ pi }: { pi: ExtensionAPI }): void {
 		description: "Model profile for this Pi process (switchable with /model-profile)",
 	});
 	const file = () => path.join(getAgentDir(), MODEL_PROFILES_FILE);
+
+	/** Put the session back on the model its branch recorded when Pi started it on another one. */
+	async function applyRecorded({
+		provider,
+		modelId,
+		ctx,
+	}: {
+		provider: string;
+		modelId: string;
+		ctx: ExtensionContext;
+	}): Promise<void> {
+		if (ctx.model?.provider === provider && ctx.model.id === modelId) return;
+		const recorded = `${provider}/${modelId}`;
+		const model = ctx.modelRegistry.find(provider, modelId);
+		const override = "; start Pi with --model to choose another";
+		if (!model) throw new Error(`This session's recorded model ${recorded} is not available${override}`);
+		const fallback = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
+		if (!(await pi.setModel(model))) throw new Error(`No credentials for this session's model ${recorded}${override}`);
+		ctx.ui.notify(
+			`Restored this session's model ${recorded}; Pi had started it on ${fallback ?? "no model"}`,
+			"warning",
+		);
+	}
 
 	async function applyMain({ selection, ctx }: { selection: ProfileSelection; ctx: ExtensionContext }) {
 		const main = selection.profile.main;
@@ -141,7 +175,9 @@ export function registerModelProfiles({ pi }: { pi: ExtensionAPI }): void {
 					requested: requestedProfile({ flag: pi.getFlag(MODEL_PROFILE_FLAG) }),
 					cwd: ctx.cwd,
 				});
-			if (takesMainModel({ event, ctx })) await applyMain({ selection, ctx });
+			const target = sessionModel({ event, ctx });
+			if (target?.kind === "main") await applyMain({ selection, ctx });
+			if (target?.kind === "recorded") await applyRecorded({ ...target, ctx });
 			activate({ selection, ctx });
 			ready = true;
 		} catch (error) {
