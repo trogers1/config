@@ -3,20 +3,28 @@
 # launch arguments and supplies hook metadata so no account or model is needed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEV="$ROOT/tmux_and_worktrees/bin/dev"
 REAL_TMUX="$(command -v tmux)"
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/dev-learn.XXXXXX")"
 SCRATCH="$(cd "$SCRATCH" && pwd -P)"
 SOCKET="dev-learn-test-$$"
 trap '"$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
 unset TMUX TMUX_PANE DEV_LIFECYCLE_LOCK_FD PI_SUBAGENT_DEPTH
+CONFIG="$SCRATCH/config"
+DEV="$CONFIG/tmux_and_worktrees/bin/dev"
 export HOME="$SCRATCH/home" XDG_STATE_HOME="$SCRATCH/state" DEV_TEST_SCRATCH="$SCRATCH" DEV_TEST_CLI="$DEV"
-mkdir -p "$HOME" "$SCRATCH/bin" "$SCRATCH/source"
+mkdir -p "$HOME" "$SCRATCH/bin" "$SCRATCH/source" "$CONFIG"
+# Run the real launcher from an isolated config repo so it can create real
+# branches/worktrees without mutating the checkout running the test.
+cp -R "$ROOT/tmux_and_worktrees" "$CONFIG/"
+git -C "$CONFIG" init -q
 export PATH="$SCRATCH/bin:$PATH"
 printf 'set-option -g default-shell /bin/bash\n' >"$SCRATCH/tmux.conf"
 printf '#!/bin/bash\nexec "%s" -L "%s" -f "%s" "$@"\n' "$REAL_TMUX" "$SOCKET" "$SCRATCH/tmux.conf" >"$SCRATCH/bin/tmux"
 printf 'export PATH=%q\n' "$PATH" >"$HOME/.bash_profile"
 printf '%s\n' '{"defaultAgent":"pi","agents":{"pi":"pi"},"windows":[{"name":"agent","agent":true},{"name":"shell"}]}' >"$SCRATCH/source/devConfig.jsonc"
+cp "$SCRATCH/source/devConfig.jsonc" "$CONFIG/devConfig.jsonc"
+git -C "$CONFIG" add devConfig.jsonc
+git -C "$CONFIG" -c user.name=Test -c user.email=test@example.com commit -qm 'Test config'
 cat >"$SCRATCH/bin/pi" <<'EOF'
 #!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
@@ -28,7 +36,9 @@ if len(sys.argv) == 1:
     (scratch / 'bound').touch()
 else:
     response = scratch / 'launched.tmp'
-    response.write_text(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:]}))
+    assert len(sys.argv) == 2 and sys.argv[1].startswith('@'), sys.argv
+    prompt = pathlib.Path(sys.argv[1][1:]).read_text()
+    response.write_text(json.dumps({'cwd': os.getcwd(), 'prompt': prompt}))
     response.rename(scratch / 'launched.json')
 time.sleep(60)
 EOF
@@ -57,20 +67,19 @@ if learn_from_source >"$SCRATCH/error" 2>&1; then printf 'Expected missing trans
 rg -q 'No readable saved transcript' "$SCRATCH/error"
 mv "$SCRATCH/moved.jsonl" "$transcript"
 result="$(learn_from_source)"
-name="${result#Started }"
-name="${name%%.*}"
-tmux has-session -t "=$name"
+[[ "$result" == 'Started learn/source-'*'Open it with dev switch.' ]]
 tmux has-session -t '=source-dev'
 wait_for_file "$SCRATCH/launched.json"
-python3 - "$SCRATCH/launched.json" "$ROOT" "$SCRATCH/source" "$transcript" <<'PY'
-import json, pathlib, sys
-file, root, source, transcript = sys.argv[1:]
+python3 - "$SCRATCH/launched.json" "$CONFIG" "$SCRATCH/source" "$transcript" <<'PY'
+import json, pathlib, subprocess, sys
+file, config, source, transcript = sys.argv[1:]
 launch = json.loads(pathlib.Path(file).read_text())
-assert launch['cwd'] == root, launch
+branch = subprocess.check_output(['git', '-C', launch['cwd'], 'branch', '--show-current'], text=True).strip()
+assert branch.startswith('learn/source-'), branch
+assert pathlib.Path(launch['cwd']) == pathlib.Path(config + '-worktrees') / branch, launch
 separator = 'Handoff metadata: '
-assert len(launch['args']) == 2 and launch['args'][0] == '--', launch
-prompt = launch['args'][1]
-assert prompt.startswith('/skill:session-retrospective '), launch
+prompt = launch['prompt']
+assert '~/.agents/skills/session-retrospective/SKILL.md' in prompt, launch
 assert 'do not send this transcript content' not in prompt, launch
 assert json.loads(prompt.split(separator, 1)[1]) == {
     'agent': 'pi', 'session_id': 'source-id', 'source_worktree': source, 'transcript_path': transcript,
@@ -78,14 +87,25 @@ assert json.loads(prompt.split(separator, 1)[1]) == {
 PY
 rm "$SCRATCH/launched.json"
 result="$("$DEV" learn --session-file "$transcript")"
-[[ "$result" == *'tmux attach-session'* ]]
+[[ "$result" == 'Started learn/transcript-'*'Open it with dev switch.' ]]
 wait_for_file "$SCRATCH/launched.json"
 python3 - "$SCRATCH/launched.json" "$transcript" <<'PY'
 import json, pathlib, sys
 file, transcript = sys.argv[1:]
 launch = json.loads(pathlib.Path(file).read_text())
-assert json.loads(launch['args'][1].split('Handoff metadata: ', 1)[1]) == {'transcript_path': transcript}, launch
+assert json.loads(launch['prompt'].split('Handoff metadata: ', 1)[1]) == {'transcript_path': transcript}, launch
 PY
 cmp "$SCRATCH/before.jsonl" "$transcript"
-cmp "$SCRATCH/before.registry" "$registry"
+# The managed inventory used by dev switch sees both worktrees from the
+# source pane's checkout, and registering them does not change the source.
+(cd "$SCRATCH/source" && "$DEV" --list) >"$SCRATCH/inventory"
+rg -q 'learn/source-' "$SCRATCH/inventory"
+rg -q 'learn/transcript-' "$SCRATCH/inventory"
+python3 - "$SCRATCH/before.registry" "$registry" "$SCRATCH/source" <<'PY'
+import json, pathlib, sys
+before, after, source = sys.argv[1:]
+previous, current = [json.loads(pathlib.Path(file).read_text())['sessions'] for file in (before, after)]
+assert previous[source] == current[source]
+assert {r['branch'].split('-')[0] for p, r in current.items() if p != source} == {'learn/source', 'learn/transcript'}
+PY
 printf 'real tmux dev learn tests passed\n'

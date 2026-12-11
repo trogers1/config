@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -231,20 +230,30 @@ def learn(*, session_file):
     if not transcript.is_file() or not os.access(transcript, os.R_OK) or transcript.stat().st_size == 0:
         raise ValueError(f"No readable saved transcript at {transcript}")
 
-    pi = shutil.which("pi")
-    if not pi:
-        raise ValueError("dev learn needs Pi on PATH in the source pane")
-    config = LIB.parents[2]
-    prompt = "/skill:session-retrospective Review this source session. Handoff metadata: " + json.dumps(handoff)
-    name = f"learn-{uuid.uuid4().hex[:12]}"
-    try:
-        # Separate from managed checkout sessions: even a running config dev
-        # session must not be reused or receive the source metadata.
-        tmux(args=["new-session", "-d", "-s", name, "-c", str(config), pi, "--", prompt])
-    except subprocess.CalledProcessError as error:
-        raise ValueError(f"Could not start learning session: {error.stderr.strip()}") from error
-    action = "switch-client" if os.environ.get("TMUX") else "attach-session"
-    print(f"Started {name}. Open it with: tmux {action} -t ={name}")
+    bin_dir = LIB.parent
+    config = bin_dir.parents[1]
+    label = Path(handoff.get("source_worktree", "transcript")).name.lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", label)[:32].strip("-") or "session"
+    branch = f"learn/{slug}-{uuid.uuid4().hex[:12]}"
+    # Pi's @file adapter wraps this text, so a leading slash command would
+    # not expand. Ask Pi to load the skill rather than duplicating its body.
+    prompt = (
+        "Read and follow ~/.agents/skills/session-retrospective/SKILL.md. "
+        "Review this source session. Handoff metadata: " + json.dumps(handoff)
+    )
+    with tempfile.TemporaryDirectory(prefix="dev-learn-") as temporary:
+        handoff_file = Path(temporary) / "handoff.md"
+        handoff_file.write_text(prompt, encoding="utf-8")
+        # dev tree snapshots the assignment before launching, so the temporary
+        # handoff can go away even if Pi has not yet read its startup prompt.
+        result = subprocess.run(
+            [str(bin_dir / "dev"), "tree", "--no-attach", "--agent", "pi", "--prompt-file",
+             str(handoff_file), "--", branch, "HEAD"],
+            cwd=config, text=True, stdout=subprocess.PIPE,
+        )
+        if result.returncode:
+            raise ValueError(f"Could not start learning worktree ({result.returncode}); see dev tree output above")
+    print(f"Started {branch} at {result.stdout.strip()}. Open it with dev switch.")
 
 
 def forget(*, path):

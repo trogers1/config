@@ -15,7 +15,7 @@ The `dev` CLI is the primary interface:
 * `dev merge [branch|path] [target] [--keep]` -> interactively choose merge target and clean up
 * `dev --list` -> list open/saved dev sessions and the current repository's Git worktrees
 * `dev switch` -> fuzzy-pick OPEN sessions; Ctrl+A toggles ALL sessions/worktrees (requires `fzf`)
-* `dev learn` -> start a separate Pi session in the config checkout to review this dev session (see <<learning-from-a-session>>)
+* `dev learn` -> start a managed Pi session on a config worktree to review this dev session (see <<learning-from-a-session>>)
 * `dev resume-all` -> recreate missing registered sessions detached, with their exact recorded agent conversations
 * `dev home` -> jump the current shell back to the root path for the active tmux dev session
 * `dev help` (or `dev --help`) -> display usage and command descriptions
@@ -263,10 +263,11 @@ behavior, not model compliance with skill documents.
 
 Type `/learn` in Pi or Claude, or run `dev learn` from a shell pane in a
 tracked dev session. The shortcut needs a saved conversation recorded by the
-session's agent integration. It starts a fresh, detached Pi session in the
-config checkout and prints the command to switch to it. The source session
-stays open and unchanged. The new tmux session is separate from managed
-checkouts; it does not replace an open config session or join `dev resume-all`.
+session's agent integration. It starts a fresh, detached Pi session on a
+`learn/<label>-<suffix>` worktree from the config repo's committed `HEAD`.
+Find it in `dev switch` like any other managed session. The source and any
+open config session stay unchanged. Approved edits stay on the learning
+branch until merged; use the normal dev workflow to close, merge, or remove it.
 
 The launcher passes the recorded transcript path, session ID, agent, and
 source checkout, not transcript contents. To use a specific Pi or Claude Code
@@ -278,8 +279,9 @@ any edits. To do the analysis in the current agent session instead, invoke
 with the saved transcript path.
 
 If `/learn` isn't available in Pi, rerun `setup.sh` to install the prompt and
-use `/reload` in the active session. If the shell tool is blocked, run
-`dev learn` yourself from the source session's shell pane.
+use `/reload` in the active session. If the agent profile blocks writes to
+the config repository or its sibling worktrees, run `dev learn` yourself
+from the source session's shell pane.
 
 == Finding and switching sessions
 
