@@ -99,6 +99,7 @@ export type Scenario =
   | "quota-after-tool"
   | "pipeline"
   | "parallel"
+  | "slow-batch"
   | "skill-files"
   | "denied"
   | "cancel"
@@ -132,6 +133,8 @@ export type Observation = {
   liveCancelledReplies: number;
   initContinuationReached: boolean;
 };
+/** Longer than the 10s MCP dispatch deadline in extensions/mcp.ts. */
+export const SLOW_BATCH_STREAM_MS = 10_500;
 export const INTERRUPT_FAILURE = "SDK interrupt control request failed";
 type InterruptBehavior = "ack" | "hang" | "reject";
 let interruptBehavior: InterruptBehavior = "ack";
@@ -421,7 +424,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                                   ]
                                 : selected === "quota-after-tool" || selected.endsWith("progress")
                                   ? [[write]]
-                                  : selected === "parallel"
+                                  : selected === "slow-batch"
                                     ? [
                                         [
                                           write,
@@ -430,16 +433,27 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                                             id: randomUUID(),
                                             arguments: { ...WRITE_ARGS, path: "sibling.txt" },
                                           },
-                                          protectedRead,
                                         ],
                                       ]
-                                    : selected === "denied"
-                                      ? [[protectedRead]]
-                                      : selected === "parked"
-                                        ? [[write]]
-                                        : selected === "missing-meta"
+                                    : selected === "parallel"
+                                      ? [
+                                          [
+                                            write,
+                                            {
+                                              ...write,
+                                              id: randomUUID(),
+                                              arguments: { ...WRITE_ARGS, path: "sibling.txt" },
+                                            },
+                                            protectedRead,
+                                          ],
+                                        ]
+                                      : selected === "denied"
+                                        ? [[protectedRead]]
+                                        : selected === "parked"
                                           ? [[write]]
-                                          : [];
+                                          : selected === "missing-meta"
+                                            ? [[write]]
+                                            : [];
     let latestProgress: Extract<SDKMessage, { type: "tool_progress" }> | undefined;
     for (const batch of batches) {
       observation.batches.push(structuredClone(batch));
@@ -473,8 +487,10 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         void reply.catch(() => undefined);
         replies.set(call.id, reply);
       };
-      const delayed = batch[0];
-      if (selected !== "serialized") {
+      // slow-batch dispatches each earlier call as its block stops, like the CLI, and
+      // delays the last one, whose input streams slowly.
+      const delayed = selected === "slow-batch" ? batch.at(-1) : batch[0];
+      if (selected !== "serialized" && selected !== "slow-batch") {
         for (const call of batch.toReversed().filter((entry) => entry !== delayed))
           dispatch({ call });
       }
@@ -491,6 +507,10 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
           sessionId,
           event: { type: "content_block_start", index, content_block: { ...block, input: {} } },
         });
+        // Claude streams a long tool input while an already-dispatched sibling waits,
+        // for longer than Pi's MCP dispatch deadline.
+        if (selected === "slow-batch" && index === batch.length - 1)
+          await new Promise<void>((resolve) => setTimeout(resolve, SLOW_BATCH_STREAM_MS));
         yield frame({
           sessionId,
           event: {
@@ -507,6 +527,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
           message: apiMessage({ id, model, content: [block] }),
         };
         yield frame({ sessionId, event: { type: "content_block_stop", index } });
+        if (selected === "slow-batch" && call !== delayed) dispatch({ call });
       }
       assert(delayed);
       // Dispatch asynchronously: real Claude MCP calls and model event delivery are independent.

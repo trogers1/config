@@ -318,6 +318,16 @@ test("delayed CLI evidence after guarded results succeeds, and slow guarded appr
   expect(observations[0]?.closed).toBe(true);
 });
 
+test("a tool dispatched while Claude is still streaming a long sibling call waits for the whole batch", async () => {
+  const run = await setup({ scenario: "slow-batch" });
+  await run.session.prompt(PROMPT);
+  expect(assistant(run).stopReason, assistant(run).errorMessage).toBe("stop");
+  expect(observations[0]?.results).toHaveLength(2);
+  expect(observations[0]?.results.every((reply) => !reply.result.isError)).toBe(true);
+  expect(readFileSync(join(run.cwd, "sibling.txt"), "utf8")).toBe(WRITE_ARGS.content);
+  expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
+});
+
 test("Pi-managed skill references load files only through guarded Pi reads", async () => {
   configureFake({ next: "skill-files" });
   const allowed = "Follow the permitted skill instructions.";

@@ -91,6 +91,9 @@ export function createRendezvous({
   // Retain names/IDs for only this batch, until the next assistant message.
   const progressOwnership = new Map<string, string>();
   let batch: Map<string, Entry> | undefined;
+  // Claude dispatches a tool as soon as its block streams, while later siblings
+  // may still be streaming; the batch is known only once the message stops.
+  let streaming = false;
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -148,7 +151,7 @@ export function createRendezvous({
           release();
         } else {
           early.set(id, call);
-          deadline();
+          if (!streaming) deadline();
         }
       });
     } catch (error) {
@@ -255,6 +258,12 @@ export function createRendezvous({
     },
     beginAssistantMessage() {
       progressOwnership.clear();
+      streaming = true;
+    },
+    /** The streamed batch is complete: early dispatch must now be matched within the deadline. */
+    endAssistantMessage() {
+      streaming = false;
+      if (early.size) deadline();
     },
     assertComplete() {
       if (batch || early.size)

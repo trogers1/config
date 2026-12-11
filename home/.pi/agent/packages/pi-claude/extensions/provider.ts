@@ -660,6 +660,7 @@ export function createSessionProvider({
           active.event({ event: event.event });
           if (active.message.responseModel) responseModel = active.message.responseModel;
           if (event.event.type === "message_stop") {
+            generation.rendezvous.endAssistantMessage();
             for (const [id, name] of active.rejected) {
               rejected.set(id, name);
               needsCorrection = true;
