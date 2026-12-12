@@ -75,8 +75,10 @@ refer to the policy rather than maintaining separate copies. The policy applies
 to focused implementation reviews too, without requiring HTML artifacts.
 Both the shared reviewer prompt and review policy require reviewers to read
 `~/.agents/snippets/code.md`, `~/.agents/snippets/types.md`,
-`~/.agents/snippets/patterns.md`, `~/.agents/snippets/tests.md`, and
-`~/.agents/snippets/testchanges.md` before inspecting code. The patterns snippet
+`~/.agents/snippets/patterns.md`, `~/.agents/snippets/tests.md`,
+`~/.agents/snippets/testchanges.md`, and `~/.agents/snippets/security.md` before
+inspecting code. The security snippet owns the repository-independent triggers
+for a third, security-emphasis reviewer and the checklist that reviewer applies. The patterns snippet
 requires subsystem-level discovery and reuse/extension evidence before accepting
 a new pattern, including unchanged code outside the diff. These canonical installed paths work across agents and symlink locations;
 reviewers do not depend on agent-specific snippet activation or inherited context.

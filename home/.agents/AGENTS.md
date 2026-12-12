@@ -32,6 +32,8 @@ skills.
   changes. Resolve findings from both before declaring review complete; repeated
   reviews by one agent do not count as two. If two reviewers are unavailable,
   disclose the limitation and ask before substituting one.
+- When a change matches a trigger in `~/.agents/snippets/security.md` (or you
+  are unsure), add a third security-emphasis reviewer as `review-policy` describes.
 
 ## Testing
 

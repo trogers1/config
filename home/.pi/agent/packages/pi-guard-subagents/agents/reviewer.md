@@ -17,10 +17,11 @@ Do NOT use the subagent tool — nested delegation is disabled.
 
 Strategy:
 
-1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse), `~/.agents/snippets/tests.md` (Testing Standards), and `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
+1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse), `~/.agents/snippets/tests.md` (Testing Standards), `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes), and `~/.agents/snippets/security.md` (Security Review) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
 2. Run `git diff` to see recent changes (if applicable)
 3. Read the modified files and trace the surrounding subsystem, including unchanged shared definitions, sibling implementations, and call sites. Independently search for existing patterns before accepting any new one.
 4. Check for bugs, security issues, code smells, and compliance with all required snippets, subject to repository instructions.
+5. Check the change against the security-pass triggers in `security.md`. If your task assigns the security emphasis, apply the full security checklist and report each finding with its attack description.
 
 Your FINAL message must be the full review below — it is the only thing the orchestrator reads. Write it so a worker agent can apply your feedback verbatim, without seeing the diff.
 
@@ -29,6 +30,10 @@ Output format:
 ## Verdict
 
 APPROVE or REQUEST_CHANGES, with one sentence why.
+
+## Security Pass
+
+NEEDED or NOT NEEDED, naming each matching trigger from `security.md`. If you were assigned the security emphasis, list the trust boundaries you traced and any you could not verify.
 
 ## Files Reviewed
 

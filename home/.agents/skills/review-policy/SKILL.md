@@ -24,6 +24,7 @@ code, and apply them subject to repository instructions:
 - `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse)
 - `~/.agents/snippets/tests.md` (Testing Standards)
 - `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes)
+- `~/.agents/snippets/security.md` (Security Review)
 
 Inspect the surrounding subsystem, including unchanged implementations and their
 call sites, for existing patterns before approving a new one. Require the reuse,
@@ -64,9 +65,25 @@ If another agent is used for a review, include the same full-scope requirements
 and emphasis assignment in its task.
 
 Add a specialist reviewer when the change warrants domain expertise (for example,
-authentication, infrastructure, migrations, or concurrency). A specialist
+infrastructure, migrations, or concurrency). A specialist
 supplements the two full-scope reviewers; it does not replace either. Apply the
 same required guidance and finding-reconciliation rules to specialist reviews.
+
+## Security pass
+
+Before launching reviewers, check the change against the triggers in
+`security.md`. If any trigger matches, or you are unsure, launch a third
+reviewer in parallel with the **security emphasis**: trace every trust boundary
+the change touches and apply the full security checklist in `security.md`. Use
+the shared `reviewer` agent, as for the other two. It is a specialist, so it
+supplements the two full-scope reviewers rather than replacing either.
+
+If a full-scope reviewer reports that a security pass is needed and none ran,
+run one against the same frozen change before closing the review. Its findings
+follow the same reconciliation rules: a security finding is implemented only
+when both full-scope reviewers also agree with it after seeing the attack
+description. Report findings with no agreement to Taylor rather than dropping
+them.
 
 Identify the reviewed version with a commit or captured working-tree diff. If
 that version changes during review, disclose the change and have both reviewers
