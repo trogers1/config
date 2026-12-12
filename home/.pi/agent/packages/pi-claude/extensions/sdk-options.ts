@@ -7,7 +7,24 @@ import {
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { parseOrThrow } from "./validation.ts";
+import { UuidSchema } from "./reconstruction/schema.ts";
 import { DISABLED_PLUGINS, DISABLED_SKILLS } from "./components.ts";
+
+/** Claude CLI flag (CLI 2.1.341 --help): re-emit stdin user messages as
+ * `isReplay` acknowledgements when Claude takes them into a turn. */
+export const REPLAY_USER_MESSAGES = "replay-user-messages";
+/** Frame the CLI emits with that flag to track a uuid-stamped input message.
+ * Absent from the SDK message types; shape captured in a live probe (CLI 2.1.341,
+ * /tmp/pi-cache-audit/fold-probe2.json). */
+export const COMMAND_LIFECYCLE = "command_lifecycle";
+export const CommandLifecycleSchema = Type.Object({
+  type: Type.Literal(COMMAND_LIFECYCLE),
+  command_uuid: UuidSchema,
+  state: Type.Union([Type.Literal("queued"), Type.Literal("started"), Type.Literal("completed")]),
+  uuid: UuidSchema,
+  session_id: Type.String(),
+  written_at: Type.String(),
+});
 
 // Shared verbatim with metadata-only auth status, so both commands see the
 // same non-managed settings isolation. Managed policy remains trusted.
@@ -173,6 +190,9 @@ export function buildSdkOptions({
     includePartialMessages: true,
     verbatimPrompts: true,
     persistSession: true,
+    // Echo each input message as Claude takes it into a turn, so the provider
+    // can verify that steering joined the running turn.
+    extraArgs: { [REPLAY_USER_MESSAGES]: null },
     ...(resume
       ? {
           resume,

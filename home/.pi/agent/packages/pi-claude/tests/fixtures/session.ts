@@ -12,7 +12,7 @@ import {
   type ExtensionError,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import {
   profileConfigFileSchema,
@@ -38,6 +38,54 @@ export function lastAssistant({ session }: { session: AgentSession }): Assistant
   const message = session.messages.findLast((entry) => entry.role === "assistant");
   if (message?.role !== "assistant") throw new Error("Pi produced no assistant result");
   return message;
+}
+
+/** Holds the first guarded tool call so a test can queue steering for its batch. */
+export function toolGate() {
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  return {
+    extension: ((pi) => {
+      pi.on("tool_call", async () => {
+        entered.resolve();
+        await released.promise;
+      });
+    }) satisfies ExtensionFactory,
+    /** Prompt, queue steering while the tool is held, then let the run finish. */
+    async steer({
+      session,
+      prompt,
+      steering,
+      beforeSteer,
+      whileRunning,
+    }: {
+      session: AgentSession;
+      prompt: string;
+      steering: { text: string; images?: ImageContent[] }[];
+      /** Runs once the tool is held, before the steering is queued. */
+      beforeSteer?: () => void;
+      /** Runs once the tool is released, while the run is still pending. */
+      whileRunning?: () => Promise<void>;
+    }) {
+      const pending = session.prompt(prompt);
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error(
+              `Run ended before steering: ${lastAssistant({ session }).errorMessage}`,
+            );
+          }),
+        ]);
+        beforeSteer?.();
+        for (const { text, images } of steering) await session.steer(text, images);
+      } finally {
+        released.resolve();
+      }
+      await whileRunning?.();
+      await pending;
+    },
+  };
 }
 
 /** A temporary session root. Pi, guard policy and child CLI assertions share one

@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Type } from "typebox";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Usage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import { DeliverySchema, PayloadSchema } from "../extensions/transcript.ts";
@@ -33,12 +33,14 @@ import {
   createTestSession,
   lastAssistant,
   sessionLayout,
+  toolGate,
 } from "./fixtures/session.ts";
 import {
   CHECKPOINT_ENTRY,
   CHECKPOINT_SOURCE,
   checkpointEntries,
   CheckpointSchema,
+  STEERING_NOT_TAKEN,
   type Checkpoint,
 } from "../extensions/provider.ts";
 import {
@@ -273,84 +275,183 @@ test("abort during thinking drops only the unsigned fragment so the next same-se
   }
 });
 
-test("steering during a guarded tool rebuilds the paused query and completes the same Pi run", async () => {
-  const entered = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  const steering = "Continue the review with the updated instructions.";
+const STEERING = "Continue the review with the updated instructions.";
+/** A one-pixel PNG. The provider folds only text steering into a running turn. */
+const STEERING_IMAGE = {
+  type: "image",
+  mimeType: "image/png",
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+} satisfies ImageContent;
+/** The shared tool gate with this file's prompt and steering; the fake answers
+ * the steered batch with `next`. */
+function steeringGate() {
+  const gate = toolGate();
+  return {
+    extension: gate.extension,
+    steer({
+      run,
+      prompt = PROMPT,
+      steering = [{ text: STEERING }],
+      next = "text",
+      whileRunning,
+    }: {
+      run: Awaited<ReturnType<typeof createTestSession>>;
+      prompt?: string;
+      steering?: { text: string; images?: ImageContent[] }[];
+      next?: Scenario;
+      whileRunning?: () => Promise<void>;
+    }) {
+      return gate.steer({
+        session: run.session,
+        prompt,
+        steering,
+        beforeSteer: () => configureFake({ next, reset: false }),
+        whileRunning,
+      });
+    },
+  };
+}
+const OutboundSchema = Type.Union([PayloadSchema, DeliverySchema]);
+/** A payload hook's view of the request: the complete payload or a tool delivery. */
+function outbound({ payload }: { payload: unknown }) {
+  return parseOrThrow({
+    value: payload,
+    schema: OutboundSchema,
+    source: "public outbound payload",
+  });
+}
+
+test("steering during a guarded tool joins the running Claude turn, which the next prompt resumes", async () => {
+  const gate = steeringGate();
+  const run = await setup({ scenario: "parked", extensions: [gate.extension] });
+  await gate.steer({ run });
+  successful({ run });
+  expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
+  expect(observations).toHaveLength(1);
+  const [turn] = observations;
+  expect(turn?.interrupted).toBe(false);
+  expect(turn?.inputs).toHaveLength(2);
+  expect(turn?.inputs[1]).toMatchObject({
+    priority: "next",
+    uuid: expect.any(String),
+    client_composed: true,
+    message: { role: "user", content: [{ type: "text", text: STEERING }] },
+  });
+  // Steering reaches Claude's queue before the tool result releases its next request.
+  expect(turn?.inputsAtDelivery).toBe(2);
+  await run.session.prompt("Continue after the steered run.");
+  successful({ run });
+  expect(observations).toHaveLength(2);
+  expect(observations[1]?.options.resume).toBe(turn?.sessionId);
+  expect(observations[1]?.resumedRecords).toEqual([]);
+});
+
+test("several steering messages queued during one tool batch all join the running turn", async () => {
+  const gate = steeringGate();
+  const run = await setup({
+    scenario: "parked",
+    extensions: [gate.extension],
+    settings: { steeringMode: "all" },
+  });
+  const steering = [{ text: STEERING }, { text: "Also keep the summary short." }];
+  await gate.steer({ run, steering });
+  successful({ run });
+  expect(observations).toHaveLength(1);
+  const sent = observations[0]?.inputs.slice(1) ?? [];
+  expect(sent.map((input) => input.message.content)).toEqual(
+    steering.map(({ text }) => [{ type: "text", text }]),
+  );
+  expect(new Set(sent.map((input) => input.uuid)).size).toBe(steering.length);
+});
+
+test("steering whose delivery rewrites the instructions rebuilds with the last steering as its prompt", async () => {
+  const gate = steeringGate();
   const run = await setup({
     scenario: "parked",
     extensions: [
+      gate.extension,
       (pi) => {
-        pi.on("tool_call", async () => {
-          entered.resolve();
-          await released.promise;
+        pi.on("before_provider_request", (event) => {
+          const payload = outbound({ payload: event.payload });
+          if (!("kind" in payload)) return;
+          return { ...payload, systemPrompt: `${payload.systemPrompt}\nSteered.` };
+        });
+      },
+    ],
+    settings: { steeringMode: "all" },
+  });
+  const earlier = "Check the earlier file first.";
+  await gate.steer({ run, steering: [{ text: earlier }, { text: STEERING }] });
+  successful({ run });
+  expect(observations).toHaveLength(2);
+  expect(observations[0]?.interrupted).toBe(true);
+  expect(observations[0]?.liveCancelledReplies).toBe(0);
+  const rebuilt = observations[1];
+  expect(rebuilt?.inputs).toHaveLength(1);
+  expect(JSON.stringify(rebuilt?.inputs[0]?.message)).toContain(STEERING);
+  const records = JSON.stringify(rebuilt?.resumedRecords);
+  expect(records).toContain(PROMPT);
+  expect(records).toContain(WRITE_ARGS.content);
+  expect(records).toContain(earlier);
+  expect(records).not.toContain(STEERING);
+});
+
+for (const scenario of ["unfolded-steering", "steering-ignored-result"] satisfies Scenario[]) {
+  test(`steering Claude does not take into its turn (${scenario}) fails the run, and the next prompt rebuilds with it`, async () => {
+    const gate = steeringGate();
+    const run = await setup({ scenario, extensions: [gate.extension] });
+    await gate.steer({ run });
+    expect(lastAssistant(run).stopReason).toBe("error");
+    expect(lastAssistant(run).errorMessage).toContain(STEERING_NOT_TAKEN);
+    await run.session.prompt("Continue after the lost steering.");
+    successful({ run });
+    expect(observations).toHaveLength(2);
+    expect(isAbsolute(observations[1]?.options.resume ?? "")).toBe(true);
+    expect(JSON.stringify(observations[1]?.resumedRecords)).toContain(STEERING);
+  });
+}
+
+test("aborting while steering waits to be sent closes the query, and the next prompt rebuilds", async () => {
+  const gate = steeringGate();
+  const delivering = Promise.withResolvers<void>();
+  const run = await setup({
+    scenario: "stalled-steering",
+    extensions: [
+      gate.extension,
+      (pi) => {
+        pi.on("before_provider_request", (event) => {
+          if ("kind" in outbound({ payload: event.payload })) delivering.resolve();
         });
       },
     ],
   });
-  const pending = run.session.prompt(PROMPT);
-  try {
-    await Promise.race([
-      entered.promise,
-      pending.then(() => {
-        throw new Error(`Run ended before steering: ${lastAssistant(run).errorMessage}`);
-      }),
-    ]);
-    configureFake({ next: "text", reset: false });
-    await run.session.steer(steering);
-  } finally {
-    released.resolve();
-  }
-  await pending;
-  successful({ run });
-  expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
-  expect(
-    run.session.messages.some(
-      (message) => message.role === "assistant" && message.stopReason === "error",
-    ),
-  ).toBe(false);
-  expect(observations).toHaveLength(2);
-  expect(observations[0]?.interrupted).toBe(true);
+  await gate.steer({
+    run,
+    whileRunning: async () => {
+      await delivering.promise;
+      await run.session.abort();
+    },
+  });
+  expect(lastAssistant(run).stopReason).toBe("aborted");
+  expect(observations[0]?.closed).toBe(true);
   expect(observations[0]?.liveCancelledReplies).toBe(0);
-  const reconstructed = JSON.stringify(observations.at(-1)?.resumedRecords);
-  expect(reconstructed).toContain(PROMPT);
-  expect(reconstructed).toContain(WRITE_ARGS.content);
-  expect(JSON.stringify(observations.at(-1)?.inputs)).toContain(steering);
-  await run.session.prompt("Continue after the steered run.");
+  await run.session.prompt("Continue after the aborted steering.");
   successful({ run });
+  expect(JSON.stringify(observations.at(-1)?.resumedRecords)).toContain(STEERING);
 });
 
 for (const interrupt of ["hang", "reject"] satisfies NonNullable<
   Parameters<typeof configureFake>[0]["interrupt"]
 >[]) {
   test(`steering cleanup remains bounded and drops cancelled replies when interrupt controls ${interrupt}`, async () => {
-    const entered = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const run = await setup({
-      extensions: [
-        (pi) => {
-          pi.on("tool_call", async () => {
-            entered.resolve();
-            await released.promise;
-          });
-        },
-      ],
-    });
+    const gate = steeringGate();
+    const run = await setup({ extensions: [gate.extension] });
     configureFake({ next: "parked", interrupt });
-    const pending = run.session.prompt(PROMPT);
-    try {
-      await Promise.race([
-        entered.promise,
-        pending.then(() => {
-          throw new Error(`Run ended before interrupt test: ${lastAssistant(run).errorMessage}`);
-        }),
-      ]);
-      configureFake({ next: "text", reset: false });
-      await run.session.steer("Continue after interrupted tool cleanup.");
-    } finally {
-      released.resolve();
-    }
-    await pending;
+    // Image steering cannot join the running turn, so the parked query is closed.
+    await gate.steer({
+      run,
+      steering: [{ text: "Continue after interrupted tool cleanup.", images: [STEERING_IMAGE] }],
+    });
     const closed = observations[0];
     expect(closed?.interrupted).toBe(true);
     expect(closed?.closed).toBe(true);
@@ -738,19 +839,17 @@ test("in one process, a different Claude config directory rebuilds instead of re
 
 for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
   test(`${mode} payload redaction survives ordinary native continuation and forced branch reconstruction`, async () => {
-    const OutboundSchema = Type.Union([PayloadSchema, DeliverySchema]);
     let redactedInputs = 0;
     let redactedResults = 0;
+    let redactedSteering = 0;
+    const gate = steeringGate();
     const run = await setup({
       scenario: "secret-tool",
       extensions: [
+        gate.extension,
         (pi) => {
           pi.on("before_provider_request", (event) => {
-            const payload = parseOrThrow({
-              value: event.payload,
-              schema: OutboundSchema,
-              source: "public outbound payload fixture",
-            });
+            const payload = outbound({ payload: event.payload });
             const replaced = parseJson({
               text: JSON.stringify(payload),
               schema: OutboundSchema,
@@ -762,6 +861,8 @@ for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
             if ("kind" in replaced) {
               const serialized = JSON.stringify(replaced.results);
               if (serialized.includes(PAYLOAD_SECRETS.tool)) redactedResults++;
+              const steering = JSON.stringify(replaced.steering);
+              if (steering.includes(PAYLOAD_SECRETS.user)) redactedSteering++;
               const delivery = parseJson({
                 text: JSON.stringify({
                   ...replaced,
@@ -769,6 +870,11 @@ for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
                     text: serialized.replaceAll(PAYLOAD_SECRETS.tool, PAYLOAD_SECRETS.redacted),
                     schema: DeliverySchema.properties.results,
                     source: "redacted result content",
+                  }),
+                  steering: parseJson({
+                    text: steering.replaceAll(PAYLOAD_SECRETS.user, PAYLOAD_SECRETS.redacted),
+                    schema: DeliverySchema.properties.steering,
+                    source: "redacted steering content",
                   }),
                 }),
                 schema: DeliverySchema,
@@ -804,10 +910,17 @@ for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
       ],
     });
     writeFileSync(join(run.cwd, WRITE_ARGS.path), PAYLOAD_SECRETS.tool);
-    await run.session.prompt(`${PROMPT} ${PAYLOAD_SECRETS.user}`);
+    // Steering during the tool joins the running turn through the same hook.
+    await gate.steer({
+      run,
+      prompt: `${PROMPT} ${PAYLOAD_SECRETS.user}`,
+      steering: [{ text: `${STEERING} ${PAYLOAD_SECRETS.user}` }],
+    });
     successful({ run });
+    expect(observations).toHaveLength(1);
     expect(redactedInputs).toBeGreaterThan(0);
     expect(redactedResults).toBeGreaterThan(0);
+    expect(redactedSteering).toBeGreaterThan(0);
     expect(JSON.stringify(run.session.messages)).toContain(PAYLOAD_SECRETS.user);
     expect(JSON.stringify(run.session.messages)).toContain(PAYLOAD_SECRETS.tool);
     const anchor = run.session.sessionManager
@@ -827,15 +940,17 @@ for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {
     expect(isAbsolute(branch?.options.resume ?? "")).toBe(true);
     expect(branch?.resumedRecords.length).toBeGreaterThan(0);
     for (const observed of observations) {
-      const outbound = JSON.stringify({
+      const sent = JSON.stringify({
         inputs: observed.inputs,
         records: observed.resumedRecords,
         replies: observed.results,
       });
-      expect(outbound).not.toContain(PAYLOAD_SECRETS.user);
-      expect(outbound).not.toContain(PAYLOAD_SECRETS.tool);
+      expect(sent).not.toContain(PAYLOAD_SECRETS.user);
+      expect(sent).not.toContain(PAYLOAD_SECRETS.tool);
     }
     expect(JSON.stringify(branch?.resumedRecords)).toContain(PAYLOAD_SECRETS.redacted);
+    // The rebuilt prefix carries the steering, still redacted.
+    expect(JSON.stringify(branch?.resumedRecords)).toContain(STEERING);
   });
 }
 

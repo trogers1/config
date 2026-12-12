@@ -63,6 +63,40 @@ the native session file contains. The fork point (the kept turn's last
 against the test double, not a live Claude runtime. If Claude rejects the fork
 point, that request fails and the next one rebuilds.
 
+## Steering during a tool batch
+
+When Claude calls Pi tools, its native query stays open until Pi returns the
+results. A non-empty, text-only message Pi queues meanwhile (steering) joins
+that running turn, the way a message typed mid-turn does in Claude Code. The
+provider validates the result batch, writes each steering message to the query
+as a uuid-stamped `priority: "next"` user message of text blocks, then delivers
+the results; Claude CLI adds the steering after the results, before its next
+model request. The prompt prefix stays cached instead of being rebuilt. Payload
+hooks see the steering in the `tool-results` payload's `steering` field and may
+redact it; only the hook's result is sent.
+
+The provider runs Claude CLI with `--replay-user-messages`, which echoes each
+message as Claude takes it into a turn and reports uuid-stamped messages in
+`command_lifecycle` frames (`queued`, `started`, `completed`). Lifecycle frames
+are validated and must name steering this query sent. If Claude starts its next
+response, or ends the turn, without echoing the steering, the request fails and
+leaves no checkpoint; the next request rebuilds from Pi history, which includes
+the steering. Steering with images, or a payload hook that rewrites earlier
+history or the instructions, closes the running query and rebuilds with the
+last steering message as the prompt.
+
+The native session keeps the steering as a `queued_command` attachment after
+the tool result, and Claude receives it inside that result as a
+`<system-reminder>`; Pi history keeps it as a separate user message. A later
+turn may still resume that session: it holds the same messages in the same
+order, in Claude Code's own form for mid-turn input, and a rebuild from Pi
+history (separate user message) is used whenever the native session cannot be
+resumed. Two live probes (CLI 2.1.341, SDK 0.3.293, the second with
+`client_composed` and the provider's input shape) confirmed the echo, the
+lifecycle frames and the fold. The test double reads input a macrotask after
+it is written, like the stdin pipe, so results released before the steering
+fail the turn there too.
+
 ## Tool names and CLI correction
 
 The owned MCP server already registers short Pi names (for example `bash`).
@@ -215,6 +249,10 @@ are **not** enabled by component-policy approval:
   acceptance.
 - `PI_CLAUDE_LIVE_SMOKE=1`: bounded guarded-write then protected-read acceptance;
   the protected read only runs if the write succeeds.
+- `PI_CLAUDE_LIVE_STEERING=1`: steering sent during a guarded write joins the
+  running turn (one query, echoed, `queued`/`started`/`completed`), and a
+  follow-up resumes that native session. Set at most one live flag; the live
+  test file rejects combinations.
 - `PI_CLAUDE_DIRECT_SDK=1`: separately authorized live direct-SDK diagnostic;
   sends a bounded prompt through the official SDK without Pi actions. This is
   diagnostic isolation, not bridge acceptance.

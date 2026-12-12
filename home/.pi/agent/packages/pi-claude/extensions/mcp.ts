@@ -185,7 +185,8 @@ export function createRendezvous({
       // Do not wait for handlers: Pi guards execute the complete model batch.
       // No deadline runs while legitimate tool execution/approval is pending.
     },
-    deliver({ results }: { results: ToolResultMessage[] }) {
+    /** Validate a complete result batch; `commit` then releases it to Claude. */
+    prepareDelivery({ results }: { results: ToolResultMessage[] }) {
       if (closed || !batch || results.length !== batch.size)
         throw new Error("pi-claude: incomplete Pi tool-result batch");
       const ids = new Set<string>();
@@ -210,9 +211,15 @@ export function createRendezvous({
         );
         return { entry, result: { content, isError: result.isError } satisfies CallToolResult };
       });
-      for (const delivery of deliveries) delivery.entry.result = delivery.result;
-      deadline();
-      release();
+      return {
+        commit() {
+          if (closed)
+            throw new Error("pi-claude: Claude query closed before tool results were delivered");
+          for (const delivery of deliveries) delivery.entry.result = delivery.result;
+          deadline();
+          release();
+        },
+      };
     },
     assertProgress({ event }: { event: SDKToolProgressMessage }) {
       let id = event.tool_use_id;

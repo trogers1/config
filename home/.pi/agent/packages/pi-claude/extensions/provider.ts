@@ -16,11 +16,12 @@ import {
 } from "@earendil-works/pi-ai";
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createOutput, type Output } from "./stream.ts";
 import { createRendezvous, MCP_NAME, sdkToolName } from "./mcp.ts";
-import { buildSdkOptions } from "./sdk-options.ts";
+import { buildSdkOptions, COMMAND_LIFECYCLE, CommandLifecycleSchema } from "./sdk-options.ts";
 import { nativeSystemPrompt, PROMPT_MODE } from "./prompt.ts";
 import { componentMismatchReason } from "./components.ts";
 import {
@@ -33,6 +34,7 @@ import {
   currentUser,
   deliveryResults,
   DeliverySchema,
+  deliverySteering,
   effectiveHistory,
   fingerprint,
   FingerprintSchema,
@@ -40,6 +42,9 @@ import {
   HistorySchema,
   PayloadSchema,
   prepareHistory,
+  steeringContent,
+  steeringMessages,
+  type Steering,
   userContent,
   type WireState,
 } from "./transcript.ts";
@@ -52,6 +57,8 @@ import {
 import { UuidSchema, type RecoveryDiagnostic } from "./reconstruction/schema.ts";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 
+export const STEERING_NOT_TAKEN =
+  "pi-claude: Claude continued without the steering sent during its tool batch";
 const unexpectedSurface =
   "pi-claude: SDK advertised an unexpected native tool, plugin, skill or MCP surface";
 
@@ -101,6 +108,12 @@ type Generation = {
   identity: string;
   parked: boolean;
   awaitingDispatch: boolean;
+  /** Steering sent to the running query that Claude has not yet taken into its turn. */
+  pendingSteering: Set<string>;
+  /** Every steering uuid sent to the running query. */
+  sentSteering: Set<string>;
+  /** Queue steering into the running query; resolves once it is written. */
+  steer: (options: { prompts: Steering }) => Promise<void>;
   closed: boolean;
   error: Error | undefined;
   detach: () => void;
@@ -245,17 +258,23 @@ export function createSessionProvider({
       const results = extension.filter(
         (message): message is ToolResultMessage => message.role === "toolResult",
       );
+      // Pi appends steering queued during the tool batch after the batch's results.
+      const queuedAfter = extension.slice(results.length);
+      const steering = steeringMessages({ messages: queuedAfter });
       const parkedPrefixMatches =
         existing &&
+        results.length > 0 &&
         existing.identity === identity &&
         historyIdentity({ messages: context.messages.slice(0, existing.baseline.length) }) ===
           historyIdentity({ messages: existing.baseline }) &&
-        results.length === extension.length;
+        extension.slice(0, results.length).every((message) => message.role === "toolResult") &&
+        steering.length === queuedAfter.length;
       if (existing && parkedPrefixMatches) {
         owned = existing;
         existing.parked = false; // reserve before awaiting an inspection hook
-        const prepared = prepareHistory({ templates: [...existing.wire, ...results] });
-        const prefixLength = prepared.messages.length - results.length;
+        const added = [...results, ...steering];
+        const prepared = prepareHistory({ templates: [...existing.wire, ...added] });
+        const prefixLength = prepared.messages.length - added.length;
         const priorHistory = prepared.messages.slice(0, prefixLength);
         reportRecovery({ binding, diagnostics: prepared.diagnostics });
         const envelope = parseOrThrow({
@@ -271,6 +290,7 @@ export function createSessionProvider({
               isError: result.isError,
               content: structuredClone(result.content),
             })),
+            steering: steering.map((message) => steeringContent({ message })),
           },
         });
         const replacement = await options.onPayload?.(envelope, model);
@@ -280,17 +300,20 @@ export function createSessionProvider({
           source: "complete tool-delivery payload",
         });
         const delivered = deliveryResults({ templates: results, results: payload.results });
+        const steered = deliverySteering({ templates: steering, steering: payload.steering });
         const complete = parseOrThrow({
           schema: HistorySchema,
-          value: [...payload.history, ...delivered],
+          value: [...payload.history, ...delivered, ...steered],
           source: "complete Pi tool delivery",
         });
         const { outbound, aligned } = prepared.apply({ history: complete });
         const transformed = outbound.slice(0, prefixLength);
-        history = outbound;
         wire = aligned;
         systemPrompt = payload.systemPrompt;
-        content = [
+        // A rebuild sends the last steering message as its prompt, like any user turn.
+        const prompt = payload.steering.at(-1);
+        history = prompt ? outbound.slice(0, -1) : outbound;
+        content = prompt ?? [
           {
             type: "text",
             text: "Continue after the completed Pi tool results in the restored conversation.",
@@ -311,7 +334,12 @@ export function createSessionProvider({
           existing.detach();
           existing.detach = attachAbort({ key, generation: existing, signal: options.signal });
           rememberWire({ key, generation: existing });
-          existing.rendezvous.deliver({ results: delivered });
+          // Validate the results before any steering reaches Claude's queue.
+          const delivery = existing.rendezvous.prepareDelivery({ results: delivered });
+          // Like a message typed mid-turn in Claude Code: queued before the results
+          // are delivered, Claude CLI folds it in before its next model request.
+          await existing.steer({ prompts: payload.steering });
+          delivery.commit();
           return;
         }
         await close({ id: key });
@@ -396,6 +424,8 @@ export function createSessionProvider({
         releaseInput = resolve;
       });
       const inputReady = Promise.withResolvers<void>();
+      const queued: { message: SDKUserMessage; written: PromiseWithResolvers<void> }[] = [];
+      let wake = Promise.withResolvers<void>();
       const rendezvous = createRendezvous({
         tools,
         fail: ({ error }) => failGeneration({ key, generation, error }),
@@ -411,6 +441,33 @@ export function createSessionProvider({
         identity,
         parked: false,
         awaitingDispatch: false,
+        pendingSteering: new Set(),
+        sentSteering: new Set(),
+        async steer({ prompts }) {
+          if (!prompts.length) return;
+          const writes = prompts.map((prompt) => {
+            const uuid = randomUUID();
+            generation.pendingSteering.add(uuid);
+            generation.sentSteering.add(uuid);
+            const written = Promise.withResolvers<void>();
+            queued.push({
+              message: {
+                type: "user",
+                uuid,
+                priority: "next",
+                message: { role: "user", content: prompt },
+                parent_tool_use_id: null,
+                client_composed: true,
+              },
+              written,
+            });
+            return written.promise;
+          });
+          wake.resolve();
+          await Promise.race([Promise.all(writes), inputClosed]);
+          if (generation.closed)
+            throw new Error("pi-claude: Claude query closed before steering was sent");
+        },
         closed: false,
         error: undefined,
         detach: () => {},
@@ -493,7 +550,17 @@ export function createSessionProvider({
           parent_tool_use_id: null,
           client_composed: true,
         } satisfies SDKUserMessage;
-        await inputClosed;
+        // The SDK writes each message before pulling the next one.
+        while (!generation.closed) {
+          const next = queued.shift();
+          if (!next) {
+            await Promise.race([wake.promise, inputClosed]);
+            wake = Promise.withResolvers<void>();
+            continue;
+          }
+          yield next.message;
+          next.written.resolve();
+        }
       }
       const sdkOptions = buildSdkOptions({
         cwd: binding.cwd,
@@ -664,6 +731,19 @@ export function createSessionProvider({
           throw new Error("pi-claude: SDK emitted content before session initialization");
         if ("session_id" in event && event.session_id !== sdkId)
           throw new Error("pi-claude: SDK changed session identity");
+        // Absent from the SDK message types. Steering is sent only after init, so a
+        // lifecycle frame before init stays rejected as unexpected content.
+        const kind: string = event.type;
+        if (kind === COMMAND_LIFECYCLE) {
+          const frame = parseOrThrow({
+            schema: CommandLifecycleSchema,
+            value: event,
+            source: "Claude CLI command lifecycle",
+          });
+          if (!generation.sentSteering.has(frame.command_uuid))
+            throw new Error("pi-claude: Claude reported a command the provider did not send");
+          continue; // Informational; the replay acknowledges that steering joined the turn.
+        }
         if (event.type === "tool_progress") {
           if (
             event.task_id !== undefined ||
@@ -697,6 +777,7 @@ export function createSessionProvider({
               throw new Error("pi-claude: Claude continued without rejecting unadvertised tools");
             if (generation.awaitingDispatch) {
               generation.rendezvous.assertComplete();
+              if (generation.pendingSteering.size) throw new Error(STEERING_NOT_TAKEN);
               generation.awaitingDispatch = false;
             }
             generation.rendezvous.beginAssistantMessage();
@@ -733,6 +814,11 @@ export function createSessionProvider({
             active.finish({ reason: "toolUse" });
           }
         } else if (event.type === "user") {
+          // Claude CLI echoes each input message as it takes it into a turn.
+          if ("isReplay" in event && event.isReplay === true) {
+            generation.pendingSteering.delete(event.uuid);
+            continue;
+          }
           if (Array.isArray(event.message.content)) {
             for (const block of event.message.content) {
               if (block.type !== "tool_result" || !rejected.has(block.tool_use_id)) continue;
@@ -754,6 +840,8 @@ export function createSessionProvider({
           if (event.is_error)
             throw new Error(`pi-claude: Claude returned an error: ${event.result}`);
           generation.rendezvous.assertComplete();
+          // Never checkpoint a native session that lacks steering Pi history has.
+          if (generation.pendingSteering.size) throw new Error(STEERING_NOT_TAKEN);
           if (rejected.size || needsCorrection)
             throw new Error(
               "pi-claude: unadvertised tool attempts ended without a corrected Pi call",

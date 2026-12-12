@@ -55,9 +55,48 @@ export const DeliverySchema = Type.Object(
     systemPrompt: Type.String(),
     history: HistorySchema,
     results: Type.Array(ResultSchema),
+    /** Text-only user messages Pi queued during the tool batch, in order. */
+    steering: Type.Array(Type.Array(TextSchema)),
   },
   { additionalProperties: false },
 );
+
+/** Steering in a tool-results delivery: one list of text blocks per message. */
+export type Steering = Static<typeof DeliverySchema>["steering"];
+/** The messages Claude CLI can fold into a running turn as steering: non-empty,
+ * text-only user messages. */
+export function steeringMessages({ messages }: { messages: Message[] }): UserMessage[] {
+  return messages.flatMap((message) =>
+    message.role === "user" &&
+    message.content.length > 0 &&
+    (typeof message.content === "string" || message.content.every((block) => block.type === "text"))
+      ? [message]
+      : [],
+  );
+}
+export function steeringContent({ message }: { message: UserMessage }): Steering[number] {
+  if (typeof message.content === "string") return [{ type: "text", text: message.content }];
+  return message.content.map((block) => {
+    if (block.type !== "text")
+      throw new Error("pi-claude: only text-only user messages can join a running Claude turn");
+    return { type: "text", text: block.text };
+  });
+}
+export function deliverySteering({
+  steering,
+  templates,
+}: {
+  steering: Steering;
+  templates: UserMessage[];
+}): UserMessage[] {
+  if (steering.length !== templates.length)
+    throw new Error("pi-claude: payload changed the steering message count");
+  return steering.map((content, index) => {
+    const source = templates[index];
+    if (!source) throw new Error("pi-claude: payload changed the steering message count");
+    return currentUser({ source, content });
+  });
+}
 
 export function userContent({
   message,

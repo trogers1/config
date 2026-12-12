@@ -249,7 +249,9 @@ consume disk; retention is not automatically managed by this package.
 
 Payload hooks receive the complete model-directed conversation: validated
 `{systemPrompt, history, content}` requests or
-`{kind: "tool-results", systemPrompt, history, results}` deliveries. Historical
+`{kind: "tool-results", systemPrompt, history, results, steering}` deliveries,
+where `steering` holds the text-only user messages queued during the tool batch
+(required; a replacement that omits it is rejected). Historical
 roles, provenance and identities cannot be forged; structured content can be
 redacted by in-place mutation or replacement. Only validated transformed history
 can enter a reconstruction file. The current extension instance retains its

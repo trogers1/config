@@ -12,13 +12,21 @@ import type {
   SDKControlGetUsageResponse,
   SDKSystemMessage,
   SDKUserMessage,
+  SDKUserMessageReplay,
   query,
 } from "@anthropic-ai/claude-agent-sdk";
+import type { Static } from "typebox";
+import { Value } from "typebox/value";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { CANCELLED_QUERY_TEXT, MCP_NAME, sdkToolName } from "../../extensions/mcp.ts";
 import { SDK_RUNTIME_METADATA } from "../../extensions/cli.ts";
+import {
+  COMMAND_LIFECYCLE,
+  CommandLifecycleSchema,
+  REPLAY_USER_MESSAGES,
+} from "../../extensions/sdk-options.ts";
 import { CLAUDE_PROJECTS_DIRECTORY } from "../../extensions/reconstruction/index.ts";
 import {
   NativeRecordSchema,
@@ -111,6 +119,9 @@ export type Scenario =
   | "cancel"
   | "cancel-thinking"
   | "parked"
+  | "unfolded-steering"
+  | "steering-ignored-result"
+  | "stalled-steering"
   | "quota"
   | "paid-overage"
   | "usage"
@@ -140,6 +151,8 @@ export type Observation = {
   interrupted: boolean;
   liveCancelledReplies: number;
   initContinuationReached: boolean;
+  /** How many inputs Claude had received when the first tool result arrived. */
+  inputsAtDelivery?: number;
 };
 /** Longer than the 10s MCP dispatch deadline in extensions/mcp.ts. */
 export const SLOW_BATCH_STREAM_MS = 10_500;
@@ -268,16 +281,98 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
   // The real SDK eagerly pulls async input independently of output consumption.
   // Metadata reads must resolve without that input, or the provider deadlocks.
   assert(typeof prompt !== "string", "owned provider must gate async input");
-  const firstInput = prompt[Symbol.asyncIterator]()
-    .next()
-    .then((first) => {
-      if (!first.done) {
-        assert(observation.accountChecked, "input reached SDK before account metadata validation");
-        observation.inputs.push(first.value);
-        observation.wireHistory.push(JSON.stringify(first.value.message));
+  const inputs = prompt[Symbol.asyncIterator]();
+  const firstInput = inputs.next().then((first) => {
+    if (!first.done) {
+      assert(observation.accountChecked, "input reached SDK before account metadata validation");
+      observation.inputs.push(first.value);
+      observation.wireHistory.push(JSON.stringify(first.value.message));
+    }
+    return first;
+  });
+  // Like the CLI, keep reading input written during the turn; a "next" message
+  // waits for the end of the current tool batch.
+  const queuedInputs: SDKUserMessage[] = [];
+  /** A broken input contract, thrown from the stream so the test that caused it fails. */
+  let inputViolation: Error | undefined;
+  /** Frames the CLI emits while a tool batch is pending; see untilSettled. */
+  const pendingFrames: SDKMessage[] = [];
+  let framesReady = Promise.withResolvers<void>();
+  void firstInput
+    .then(async (first) => {
+      // stalled-steering never reads mid-turn input, so a write waits until close.
+      if (first.done || selected === "stalled-steering") return;
+      for (let next = await inputs.next(); !next.done; next = await inputs.next()) {
+        // Like the stdin pipe, a written message is read a macrotask later, so
+        // a result released before the steering was written arrives first.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const { uuid } = next.value;
+        if (next.value.priority !== "next" || !uuid)
+          inputViolation = new Error("mid-turn input must be a uuid-stamped priority next message");
+        observation.inputs.push(next.value);
+        queuedInputs.push(next.value);
+        // The CLI reports a uuid-stamped input queued as soon as it reads it.
+        if (uuid) {
+          pendingFrames.push(lifecycle({ command: uuid, state: "queued" }));
+          framesReady.resolve();
+        }
       }
-      return first;
+    })
+    .catch((error: unknown) => {
+      inputViolation = new Error("fake SDK failed to read mid-turn input", { cause: error });
     });
+  const replays = options.extraArgs?.[REPLAY_USER_MESSAGES] === null;
+  /** Steering folded into this turn, for its completed lifecycle frames. */
+  const folded: string[] = [];
+  /** A command_lifecycle frame exactly as captured in
+   * /tmp/pi-cache-audit/fold-probe2.json (CLI 2.1.341): each uuid-stamped input
+   * is queued when read, started when folded and completed with the turn. */
+  function lifecycle({
+    command,
+    state,
+  }: {
+    command: string;
+    state: Static<typeof CommandLifecycleSchema>["state"];
+  }): SDKMessage {
+    const frame: unknown = {
+      type: COMMAND_LIFECYCLE,
+      command_uuid: command,
+      state,
+      uuid: randomUUID(),
+      session_id: sessionId,
+      written_at: new Date().toISOString(),
+    };
+    if (!isUnlistedCliFrame(frame)) throw new Error("fake CLI command lifecycle is malformed");
+    return frame;
+  }
+  /** The CLI emits command_lifecycle frames, but the SDK message types omit them:
+   * the one place such a frame enters the typed stream, only when it matches the
+   * captured schema. (Positional: a type predicate must name its parameter.) */
+  function isUnlistedCliFrame(value: unknown): value is SDKMessage {
+    return Value.Check(CommandLifecycleSchema, value);
+  }
+  /** Await a pending MCP reply while yielding frames the CLI emits meanwhile. */
+  async function* untilSettled<T>({ promise }: { promise: Promise<T> }) {
+    const settled = promise.then(
+      () => true,
+      () => true,
+    );
+    for (;;) {
+      yield* pendingFrames.splice(0);
+      if (await Promise.race([settled, framesReady.promise.then(() => false)])) break;
+      framesReady = Promise.withResolvers<void>();
+    }
+    yield* pendingFrames.splice(0);
+    return await promise;
+  }
+  function replay({ message }: { message: SDKUserMessage }) {
+    return {
+      ...message,
+      uuid: message.uuid ?? randomUUID(),
+      session_id: sessionId,
+      isReplay: true,
+    } satisfies SDKUserMessageReplay;
+  }
   const generator = (async function* (): AsyncGenerator<SDKMessage, void> {
     if (selected === "throw") throw new Error("SDK transport failure");
     // Consume precisely the first input: do not invent a second query at a Pi tool boundary.
@@ -340,6 +435,8 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     // The real observer must validate this unknown boundary, never trust types.
     yield Object.assign(init, rawInit);
     observation.initContinuationReached = true;
+    // The CLI acknowledges the prompt that starts the turn as well.
+    if (replays) yield replay({ message: first.value });
     if (selected === "cancel" || selected === "cancel-thinking") {
       yield start({ id: randomUUID(), sessionId, model });
       // Claude sends a thinking block's signature only just before its block stop.
@@ -476,7 +573,10 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                                         ]
                                       : selected === "denied"
                                         ? [[protectedRead]]
-                                        : selected === "parked"
+                                        : selected === "parked" ||
+                                            selected === "unfolded-steering" ||
+                                            selected === "steering-ignored-result" ||
+                                            selected === "stalled-steering"
                                           ? [[write]]
                                           : selected === "missing-meta"
                                             ? [[write]]
@@ -508,6 +608,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
             // MCP transport resolves independently of the paused SDK event
             // iterator (and of Pi's public provider-stream observers).
             observation.deliveredToolIds.push(call.id);
+            observation.inputsAtDelivery ??= observation.inputs.length;
             return result;
           });
         // A malformed dispatch may be rejected before stream normalization notices it.
@@ -666,7 +767,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         if (selected === "serialized" && call !== delayed) dispatch({ call });
         const reply = replies.get(call.id);
         assert(reply, "fake failed to dispatch its MCP request");
-        const received = await reply;
+        const received = yield* untilSettled({ promise: reply });
         observation.results.push({ id: call.id, result: received });
         observation.wireHistory.push(JSON.stringify(received));
       }
@@ -679,6 +780,28 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         yield latestProgress;
       }
       if (observation.closed) return;
+      if (inputViolation) throw inputViolation;
+      if (selected === "steering-ignored-result") {
+        // The CLI ends the turn after the results without taking the steering.
+        yield result({ sessionId });
+        return;
+      }
+      // The CLI folds queued messages in after the batch's results, before its
+      // next model request: the native session keeps each as a queued_command
+      // attachment after the last tool result, and Claude receives it inside that
+      // result (/tmp/pi-cache-audit/fold-probe2-native.jsonl).
+      if (selected !== "unfolded-steering") {
+        for (const message of queuedInputs.splice(0)) {
+          assert(message.uuid);
+          const toolResult = observation.wireHistory.pop();
+          observation.wireHistory.push(
+            JSON.stringify({ toolResult, queued_command: message.message.content }),
+          );
+          if (replays) yield replay({ message });
+          yield lifecycle({ command: message.uuid, state: "started" });
+          folded.push(message.uuid);
+        }
+      }
       if (selected === "mixed-delayed") {
         await new Promise<void>((resolve) => setTimeout(resolve, 50));
         const rejected = batch.find((call) => call.wireName);
@@ -845,6 +968,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
       const project = join(configDir, CLAUDE_PROJECTS_DIRECTORY, FAKE_PROJECT);
       mkdirSync(project, { recursive: true });
       writeFileSync(join(project, `${sessionId}.jsonl`), `${JSON.stringify(record)}\n`);
+      for (const command of folded) yield lifecycle({ command, state: "completed" });
       yield result({ sessionId });
     }
   })();
