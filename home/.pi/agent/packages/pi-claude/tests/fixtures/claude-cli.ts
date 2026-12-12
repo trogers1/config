@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
@@ -67,9 +67,7 @@ export function createFakeClaudeCli({
     "status",
     "--json",
   ];
-  writeFileSync(
-    executable,
-    `#!${process.execPath}
+  const script = `#!${process.execPath}
 const {readFileSync,writeFileSync,appendFileSync}=require("node:fs");
 if(process.argv.length===3&&process.argv[2]==="--version"){appendFileSync(${JSON.stringify(metadataRequests)},"version\\n");console.log(${JSON.stringify(versionOutput)});process.exit(0);}
 if(JSON.stringify(process.argv.slice(2))===${JSON.stringify(JSON.stringify(authArgs))}){
@@ -81,8 +79,11 @@ if(JSON.stringify(process.argv.slice(2))===${JSON.stringify(JSON.stringify(authA
   writeFileSync(${JSON.stringify(unexpectedExecution)},"No Claude runtime queries are allowed in deterministic tests");
   process.stderr.write("Fixture permits only version and isolated auth-status metadata requests\\n");process.exit(97);
 }
-`,
-  );
+`;
+  // A later session reusing the directory sees the same installed executable,
+  // as a later Pi process would: leave an identical file untouched.
+  if (!existsSync(executable) || readFileSync(executable, "utf8") !== script)
+    writeFileSync(executable, script);
   chmodSync(executable, 0o700);
   return { executable, unexpectedExecution, metadataRequests, authRequests, authResponse };
 }

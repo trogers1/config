@@ -8,7 +8,15 @@ import {
   approveProviderExtension,
   CLAUDE_BRIDGE_PROVIDER,
 } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
-import { createSessionProvider, type SessionBinding } from "./provider.ts";
+import {
+  CHECKPOINT_ENTRY,
+  CHECKPOINT_SOURCE,
+  checkpointEntries,
+  CheckpointSchema,
+  createSessionProvider,
+  type SessionBinding,
+} from "./provider.ts";
+import { parseOrThrow } from "./validation.ts";
 import { checkLatestClaudeSession } from "./reconstruction/index.ts";
 import { registerClaudeUsage } from "./usage.ts";
 
@@ -36,6 +44,19 @@ export default function piClaude(pi: ExtensionAPI) {
     // The checker returns metadata-only diagnostics. Never print transcript
     // lines, content, parsing errors containing source data, or credentials.
     if (result.status === "warning") ctx.ui.notify(result.warning, "warning");
+    // A later process (e.g. a resumed subagent) continues the native session
+    // instead of rebuilding Claude's prompt cache from scratch. Restored after
+    // the diagnostic, so a malformed entry cannot hide it.
+    const saved = checkpointEntries({ entries: ctx.sessionManager.getBranch() }).at(-1);
+    if (saved)
+      runtime.restore({
+        id: ctx.sessionManager.getSessionId(),
+        checkpoint: parseOrThrow({
+          schema: CheckpointSchema,
+          value: saved.data,
+          source: CHECKPOINT_SOURCE,
+        }),
+      });
   });
   pi.on("before_provider_request", (_event, ctx) => {
     remember({ ctx });
@@ -53,6 +74,11 @@ export default function piClaude(pi: ExtensionAPI) {
     await release({ id });
     await release({ id: `${id}:summary` });
   }
+  // Pi has saved the turn's messages by now, so the entry follows its reply.
+  pi.on("turn_end", (_event, ctx) => {
+    const checkpoint = runtime.takeUnsaved({ id: ctx.sessionManager.getSessionId() });
+    if (checkpoint) pi.appendEntry(CHECKPOINT_ENTRY, checkpoint);
+  });
   pi.on("agent_settled", (_event, ctx) => closeQueries({ id: ctx.sessionManager.getSessionId() }));
   async function closeSession({ ctx }: { ctx: ExtensionContext }) {
     const id = ctx.sessionManager.getSessionId();

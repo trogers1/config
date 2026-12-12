@@ -90,6 +90,10 @@ export function parseArguments({ text }: { text: string }): JsonObject {
   return validateJsonObject({ value, source: "tool arguments" });
 }
 
+export function isMissingFile({ error }: { error: unknown }) {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
 /** Boundary errors deliberately omit rejected values, which may contain prompts. */
 export function parseOrThrow<T extends TSchema>({
   schema,

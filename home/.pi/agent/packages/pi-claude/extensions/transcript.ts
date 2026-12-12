@@ -193,6 +193,8 @@ export function deliveryResults({
   });
 }
 
+/** A fingerprint() value: a hex SHA-256 digest. */
+export const FingerprintSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
 export function fingerprint({ value }: { value: unknown }) {
   function canonical({ item }: { item: unknown }): string {
     if (item === null || typeof item !== "object") return JSON.stringify(item) ?? "null";

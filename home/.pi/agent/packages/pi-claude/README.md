@@ -33,6 +33,36 @@ in checkpoint matching; changed instructions require reconstruction rather than
 reusing stale native context. Native preset/managed-instruction runtime fidelity
 still requires separately authorized live verification.
 
+## Native checkpoints across processes
+
+A completed turn leaves a native checkpoint: the native session, its last entry,
+and fingerprints of the Pi history, instructions and request settings it
+answered. The next request with the same history and settings resumes it, so
+Claude reuses its prompt cache instead of rebuilding the whole conversation.
+The settings are the workspace, model, tools, Claude executable, thinking,
+maximum output, per-request environment and Claude config directory. The
+process environment (not per-request environment) is not part of them, because
+it differs between processes and is passed to Claude unchanged. A
+process-environment change also does not restart a parked tool batch; the
+running Claude query keeps the environment it started with until that batch
+finishes. Fingerprints are unsalted SHA-256 hashes over these settings,
+including per-request environment values, and are stored in the Pi session file.
+
+Pi saves each checkpoint as a `pi-claude-checkpoint-v1` custom session entry,
+which is outside LLM context. When a later process opens the session, for
+example a resumed subagent, the latest checkpoint on the current branch is
+restored and validated like any other. A restored checkpoint is only resumed if
+Claude still keeps that native session, and then it is forked at the saved
+entry (`resumeSessionAt` with `forkSession`), so the original native session is
+never modified. Otherwise the provider rebuilds from Pi history, which stays
+authoritative.
+
+The saved fingerprints prove the Pi history matches what was recorded, not what
+the native session file contains. The fork point (the kept turn's last
+`SDKAssistantMessage.uuid`) and the project-directory lookup are verified only
+against the test double, not a live Claude runtime. If Claude rejects the fork
+point, that request fails and the next one rebuilds.
+
 ## Tool names and CLI correction
 
 The owned MCP server already registers short Pi names (for example `bash`).

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { Type } from "typebox";
-import { parseJson, parseOrThrow } from "./validation.ts";
+import { isMissingFile, parseJson, parseOrThrow } from "./validation.ts";
 
 export const CLAUDE_EXECUTABLE_ENV = "CLAUDE_BRIDGE_EXECUTABLE";
 const versionPattern = "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
@@ -43,9 +43,6 @@ function within({ root, path }: { root: string; path: string }) {
   const suffix = relative(root, path);
   return !suffix || (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix));
 }
-function missing({ error }: { error: unknown }) {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
 async function candidate({
   path,
   cwd,
@@ -64,7 +61,7 @@ async function candidate({
   try {
     canonical = await realpath(path);
   } catch (error) {
-    if (!explicit && missing({ error })) return undefined;
+    if (!explicit && isMissingFile({ error })) return undefined;
     throw new Error("pi-claude: cannot resolve the selected installed Claude executable", {
       cause: error,
     });

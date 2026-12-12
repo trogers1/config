@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
 import type {
   AccountInfo,
   HookEvent,
@@ -18,8 +19,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { CANCELLED_QUERY_TEXT, MCP_NAME, sdkToolName } from "../../extensions/mcp.ts";
 import { SDK_RUNTIME_METADATA } from "../../extensions/cli.ts";
-import { WrittenRecordSchema, type WrittenRecord } from "../../extensions/reconstruction/schema.ts";
-import { parseJson } from "../../extensions/validation.ts";
+import { CLAUDE_PROJECTS_DIRECTORY } from "../../extensions/reconstruction/index.ts";
+import {
+  NativeRecordSchema,
+  WrittenRecordSchema,
+  type WrittenRecord,
+} from "../../extensions/reconstruction/schema.ts";
+import { parseJson, parseOrThrow } from "../../extensions/validation.ts";
 import {
   apiMessage,
   IN_FLIGHT_TEXT,
@@ -123,6 +129,8 @@ export type Observation = {
   accountChecked: boolean;
   resumedRecords: WrittenRecord[];
   wireHistory: string[];
+  /** The completed turn's last native chain entry, if the turn completed. */
+  nativeLast?: string;
   results: { id: string; result: CallToolResult }[];
   deliveredToolIds: string[];
   batches: ToolRequest[][];
@@ -148,7 +156,20 @@ export const SDK_ACCOUNT_METADATA = {
 let accountMetadata: AccountInfo = SDK_ACCOUNT_METADATA;
 let accountFailure: "reject" | "pending" | undefined;
 let initOverrides: Record<string, unknown> = {};
-const nativeSessions = new Map<string, string[]>();
+/** A completed native turn: the wire history through it and its last chain entry. */
+type NativeTurn = { wire: string[]; last: string };
+/** Completed native sessions, as their ordered turns. */
+const nativeSessions = new Map<string, NativeTurn[]>();
+/** The completed turns the double keeps for a native session. */
+export function nativeSessionTurns({ sessionId }: { sessionId: string }): NativeTurn[] {
+  const turns = nativeSessions.get(sessionId);
+  assert(turns, "no completed native session with this ID");
+  return structuredClone(turns);
+}
+/** Where the double writes native sessions. Claude's real project-directory
+ * naming has not been verified against this; only the projects/<dir>/<id>.jsonl
+ * shape and a schema-valid record are modeled. */
+export const FAKE_PROJECT = "fake-project";
 export const observations: Observation[] = [];
 export const PAYLOAD_SECRETS = {
   user: "user-boundary-secret",
@@ -198,9 +219,8 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
   const failure = accountFailure;
   const rawInit = structuredClone(initOverrides);
   scenario = sequence.shift() ?? scenario;
-  const sessionId =
-    options.sessionId ??
-    (options.resume && !isAbsolute(options.resume) ? options.resume : randomUUID());
+  const native = options.resume && !isAbsolute(options.resume) ? options.resume : undefined;
+  const sessionId = options.sessionId ?? (native && !options.forkSession ? native : randomUUID());
   const resumedRecords =
     options.resume && isAbsolute(options.resume)
       ? readFileSync(options.resume, "utf8")
@@ -210,21 +230,28 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
             parseJson({ text, schema: WrittenRecordSchema, source: "SDK fake resume boundary" }),
           )
       : [];
-  if (options.resume && !isAbsolute(options.resume))
-    assert(
-      nativeSessions.has(options.resume),
-      "SDK resume ID must refer to a previously completed native session",
-    );
+  // The resumed native turns: a resumeSessionAt fork keeps those through the
+  // turn ending at that entry; any other entry is rejected.
+  let resumedTurns: NativeTurn[] = [];
+  if (native) {
+    const turns = nativeSessions.get(native);
+    assert(turns, "SDK resume ID must refer to a previously completed native session");
+    const end =
+      options.resumeSessionAt === undefined
+        ? turns.length
+        : turns.findIndex((turn) => turn.last === options.resumeSessionAt) + 1;
+    assert(end > 0, "resumeSessionAt must be a completed turn's last native entry");
+    resumedTurns = turns.slice(0, end);
+  } else assert.equal(options.resumeSessionAt, undefined);
   const observation: Observation = {
     options,
     sessionId,
     inputs: [],
     accountChecked: false,
     resumedRecords,
-    wireHistory:
-      options.resume && !isAbsolute(options.resume)
-        ? [...(nativeSessions.get(options.resume) ?? [])]
-        : resumedRecords.map((record) => JSON.stringify(record.message)),
+    wireHistory: native
+      ? [...(resumedTurns.at(-1)?.wire ?? [])]
+      : resumedRecords.map((record) => JSON.stringify(record.message)),
     results: [],
     deliveredToolIds: [],
     batches: [],
@@ -761,12 +788,14 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         uuid: randomUUID(),
         session_id: sessionId,
       } satisfies SDKMessage;
+    let final: Extract<SDKMessage, { type: "assistant" }> | undefined;
     for (const event of textEvents({
       sessionId,
       model,
       thinking: selected === "thinking",
       ...(selected === "empty" ? { text: "" } : {}),
     })) {
+      if (event.type === "assistant") final = event;
       yield event;
       if (
         (selected === "stale-progress" || selected === "stale-heartbeat-progress") &&
@@ -778,7 +807,44 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
       }
     }
     if (selected !== "eof") {
-      nativeSessions.set(sessionId, [...observation.wireHistory]);
+      assert(final, "fake completed a turn without a native assistant entry");
+      const last = final.uuid;
+      observation.nativeLast = last;
+      // A fork leaves the original's turns untouched; a plain resume extends them.
+      nativeSessions.set(sessionId, [
+        ...resumedTurns,
+        { wire: [...observation.wireHistory], last },
+      ]);
+      // Like the CLI, persist the session where Claude keeps runtime-written sessions,
+      // with a record the startup schema check accepts.
+      const record = parseOrThrow({
+        schema: NativeRecordSchema,
+        value: {
+          type: "assistant",
+          uuid: last,
+          parentUuid: null,
+          sessionId,
+          timestamp: new Date().toISOString(),
+          // Native records keep text blocks without the SDK event's citations field.
+          message: {
+            ...final.message,
+            content: final.message.content.map((block) =>
+              block.type === "text" ? { type: "text", text: block.text } : block,
+            ),
+          },
+        },
+        source: "SDK fake native session record",
+      });
+      // Like the CLI, default to ~/.claude when no config directory is passed.
+      const configDir = options.env?.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+      const outside = relative(realpathSync(tmpdir()), configDir);
+      assert(
+        outside && !outside.startsWith("..") && !isAbsolute(outside),
+        "SDK fake must write native sessions under a temporary test root",
+      );
+      const project = join(configDir, CLAUDE_PROJECTS_DIRECTORY, FAKE_PROJECT);
+      mkdirSync(project, { recursive: true });
+      writeFileSync(join(project, `${sessionId}.jsonl`), `${JSON.stringify(record)}\n`);
       yield result({ sessionId });
     }
   })();

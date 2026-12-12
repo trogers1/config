@@ -138,7 +138,8 @@ test("omitted ambient CLAUDE_CONFIG_DIR remains omitted through status, native c
   await active.session.prompt("continue with normal omitted config-directory environment");
   expect(lastAssistant(active).stopReason, lastAssistant(active).errorMessage).toBe("stop");
   expect(observations[1]?.options.resume).toBe(observations[0]?.sessionId);
-  process.env.BRIDGE_RECONSTRUCTION_FIXTURE = "force-default-storage-reconstruction";
+  // A thinking change invalidates the native checkpoint; environment does not.
+  active.session.setThinkingLevel("medium");
   await active.session.prompt("reconstruct using default storage without changing auth context");
   expect(lastAssistant(active).stopReason, lastAssistant(active).errorMessage).toBe("stop");
   expect(observations).toHaveLength(3);
@@ -517,7 +518,8 @@ test("reconstructed historical messages do not trigger model/tools before accoun
   active = await createTestSession();
   await active.session.prompt(PROMPT);
   expect(lastAssistant(active).stopReason, lastAssistant(active).errorMessage).toBe("stop");
-  process.env.BRIDGE_RECONSTRUCTION_FIXTURE = "force-fresh-query-identity";
+  // A thinking change invalidates the native checkpoint; environment does not.
+  active.session.setThinkingLevel("medium");
   configureFake({
     next: "pipeline",
     reset: false,

@@ -9,6 +9,7 @@ import {
   SettingsManager,
   type AgentSession,
   type AgentSessionEvent,
+  type ExtensionError,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -22,6 +23,7 @@ import piClaude from "../../extensions/index.ts";
 import { parseJson } from "../../extensions/validation.ts";
 import { createFakeClaudeCli } from "./claude-cli.ts";
 import { CLAUDE_EXECUTABLE_ENV } from "../../extensions/cli.ts";
+import { CLAUDE_PROJECTS_DIRECTORY } from "../../extensions/reconstruction/index.ts";
 import {
   PROTECTED_ARGS,
   PROTECTED_SKILL_ARGS,
@@ -38,6 +40,24 @@ export function lastAssistant({ session }: { session: AgentSession }): Assistant
   return message;
 }
 
+/** A temporary session root. Pi, guard policy and child CLI assertions share one
+ * filesystem identity: macOS may spell it /var or /private/var. */
+export function createSessionRoot() {
+  return realpathSync(mkdtempSync(join(tmpdir(), "owned-pi-claude-")));
+}
+/** Where a non-live test session keeps its workspace and Claude config. */
+export function sessionLayout({ root }: { root: string }) {
+  const claudeConfigDir = join(root, "claude");
+  return {
+    workspace: join(root, "workspace"),
+    agentDir: join(root, "agent"),
+    cli: join(root, "cli"),
+    sessions: join(root, "sessions"),
+    claudeConfigDir,
+    claudeProjects: join(claudeConfigDir, CLAUDE_PROJECTS_DIRECTORY),
+  };
+}
+
 export async function createTestSession({
   extensions = [],
   live = false,
@@ -45,6 +65,7 @@ export async function createTestSession({
   history,
   settings,
   thinkingLevel = "off",
+  root,
 }: {
   extensions?: ExtensionFactory[];
   live?: boolean;
@@ -52,10 +73,15 @@ export async function createTestSession({
   history?: SessionManager;
   settings?: Parameters<typeof SettingsManager.inMemory>[0];
   thinkingLevel?: NonNullable<Parameters<typeof createAgentSession>[0]>["thinkingLevel"];
+  /** A caller-owned root kept across sessions, like a later Pi process on the
+   * same machine and workspace. It is not removed on dispose. */
+  root?: string;
 } = {}) {
-  // Use one filesystem identity for Pi, guard policy, and child CLI assertions.
-  // macOS may spell the same temporary root as /var or /private/var.
-  const temp = realpathSync(mkdtempSync(join(tmpdir(), "owned-pi-claude-")));
+  const temp = root ?? createSessionRoot();
+  const layout = sessionLayout({ root: temp });
+  function removeRoot() {
+    if (!root) rmSync(temp, { recursive: true, force: true });
+  }
   const savedEnv = { ...process.env };
   const savedCwd = process.cwd();
   function restoreEnvironment() {
@@ -71,22 +97,22 @@ export async function createTestSession({
       }
       process.env.HOME = temp;
       process.env.USERPROFILE = temp;
-      process.env.CLAUDE_CONFIG_DIR = join(temp, "claude");
+      process.env.CLAUDE_CONFIG_DIR = layout.claudeConfigDir;
     }
     // Live opt-in keeps the operator's normal Claude auth/config context. Never
     // copy credentials: changing CLAUDE_CONFIG_DIR can select a different macOS
     // keychain service. Non-live sessions above always use disposable state.
-    const fakeCli = live ? undefined : createFakeClaudeCli({ directory: join(temp, "cli") });
+    const fakeCli = live ? undefined : createFakeClaudeCli({ directory: layout.cli });
     if (fakeCli) process.env[CLAUDE_EXECUTABLE_ENV] = fakeCli.executable;
-    process.env.PI_CODING_AGENT_DIR = join(temp, "agent");
+    process.env.PI_CODING_AGENT_DIR = layout.agentDir;
     process.env.PI_OFFLINE = "1";
-    const cwd = join(temp, "workspace");
-    const agentDir = join(temp, "agent");
-    mkdirSync(cwd);
+    const cwd = layout.workspace;
+    const agentDir = layout.agentDir;
+    mkdirSync(cwd, { recursive: !!root });
     // A real Pi CLI starts in its session workspace. Guard captures that process
     // directory when its extension factory runs, independently of session.cwd.
     process.chdir(cwd);
-    mkdirSync(agentDir);
+    mkdirSync(agentDir, { recursive: !!root });
     writeFileSync(join(cwd, PROTECTED_ARGS.path), PROTECTED_CONTENT);
     const profile = {
       defaultProfile: "provider-test",
@@ -147,7 +173,8 @@ export async function createTestSession({
       tools: [WRITE_DEFINITION.name, READ_DEFINITION.name],
       sessionManager: history ?? SessionManager.inMemory(cwd),
     });
-    await session.bindExtensions({});
+    const extensionErrors: ExtensionError[] = [];
+    await session.bindExtensions({ onError: (error) => extensionErrors.push(error) });
     const available = live
       ? await modelRuntime.getAvailable(CLAUDE_BRIDGE_PROVIDER)
       : modelRuntime.getModels(CLAUDE_BRIDGE_PROVIDER);
@@ -165,6 +192,7 @@ export async function createTestSession({
       session,
       modelRuntime,
       events,
+      extensionErrors,
       claudeExecutable: fakeCli?.executable,
       unexpectedClaudeExecution: fakeCli?.unexpectedExecution,
       cliMetadataRequests: fakeCli?.metadataRequests,
@@ -175,13 +203,13 @@ export async function createTestSession({
           session.dispose();
         } finally {
           restoreEnvironment();
-          rmSync(temp, { recursive: true, force: true });
+          removeRoot();
         }
       },
     };
   } catch (error) {
     restoreEnvironment();
-    rmSync(temp, { recursive: true, force: true });
+    removeRoot();
     throw error;
   }
 }

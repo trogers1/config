@@ -5,7 +5,12 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Value } from "typebox/value";
-import { boundedQuotedIdentity, parseOrThrow, validateJsonObject } from "../validation.ts";
+import {
+  boundedQuotedIdentity,
+  isMissingFile,
+  parseOrThrow,
+  validateJsonObject,
+} from "../validation.ts";
 export { projectRecoveryHistory } from "./recovery.ts";
 import { assertToolPairing } from "./pairing.ts";
 export type { ConversationMessage } from "./schema.ts";
@@ -332,6 +337,106 @@ export async function reconstructSession({
 
 const MAX_CHECK_BYTES = 8 * 1024 * 1024;
 const MAX_SCAN_ENTRIES = 20_000;
+const SCAN_LIMIT = "Claude session discovery exceeded metadata scan limit";
+const RELATIVE_CONFIG_DIR = "Claude config directory must be absolute";
+/** Where Claude keeps runtime-written sessions, under its config directory. */
+export const CLAUDE_PROJECTS_DIRECTORY = "projects";
+export const NATIVE_SESSION_CHECK_FAILED = "pi-claude: cannot check Claude's native sessions";
+class ClaudeScanLimitError extends Error {
+  constructor() {
+    super(`pi-claude: ${SCAN_LIMIT}`);
+  }
+}
+
+/** Claude's real projects/ directory, or undefined when Claude has none: it is
+ * missing, a symlink, or not a directory. Never follows a redirected projects/. */
+async function realProjectsDirectory({
+  claudeConfigDir,
+}: {
+  claudeConfigDir: string;
+}): Promise<string | undefined> {
+  if (!isAbsolute(claudeConfigDir)) throw new Error(`pi-claude: ${RELATIVE_CONFIG_DIR}`);
+  try {
+    const projects = join(await realpath(claudeConfigDir), CLAUDE_PROJECTS_DIRECTORY);
+    const info = await lstat(projects);
+    return info.isDirectory() && !info.isSymbolicLink() ? projects : undefined;
+  } catch (error) {
+    if (isMissingFile({ error })) return undefined;
+    throw error;
+  }
+}
+
+/** One scan's shared entry count; throws once it passes MAX_SCAN_ENTRIES. */
+function scanBudget() {
+  let scanned = 0;
+  return {
+    spend() {
+      if (++scanned > MAX_SCAN_ENTRIES) throw new ClaudeScanLimitError();
+    },
+  };
+}
+
+/** Each real (non-symlink) project directory under projects/, spending one
+ * budget entry per directory entry listed. */
+async function* projectDirectories({
+  projects,
+  budget,
+}: {
+  projects: string;
+  budget: ReturnType<typeof scanBudget>;
+}) {
+  for await (const project of await opendir(projects)) {
+    budget.spend();
+    if (project.isDirectory() && !project.isSymbolicLink()) yield join(projects, project.name);
+  }
+}
+
+/** Each runtime-written projects/<directory>/<UUID>.jsonl entry, bounded by
+ * MAX_SCAN_ENTRIES across project directories and their entries. */
+async function* nativeSessionFiles({ projects }: { projects: string }) {
+  const budget = scanBudget();
+  for await (const directory of projectDirectories({ projects, budget })) {
+    for await (const entry of await opendir(directory)) {
+      budget.spend();
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const sessionId = entry.name.slice(0, -6);
+      if (Value.Check(UuidSchema, sessionId))
+        yield { sessionId, filePath: join(directory, entry.name) };
+    }
+  }
+}
+
+/** Whether Claude still keeps a runtime-written session, in any project
+ * directory: its directory naming is internal to the Claude runtime. Looks the
+ * file up by name, so only project directories count toward the scan limit. The
+ * SDK's getSessionInfo is not used: it reads CLAUDE_CONFIG_DIR from process.env
+ * rather than the provider's resolved directory. */
+export async function nativeSessionExists({
+  claudeConfigDir,
+  sessionId,
+}: {
+  claudeConfigDir: string;
+  sessionId: string;
+}): Promise<boolean> {
+  // A UUID, so joining it as a file name cannot leave the project directory.
+  if (!Value.Check(UuidSchema, sessionId))
+    throw new Error("pi-claude: native session ID is not a UUID");
+  try {
+    const projects = await realProjectsDirectory({ claudeConfigDir });
+    if (!projects) return false;
+    for await (const directory of projectDirectories({ projects, budget: scanBudget() })) {
+      try {
+        const info = await lstat(join(directory, `${sessionId}.jsonl`));
+        if (info.isFile() && !info.isSymbolicLink()) return true;
+      } catch (error) {
+        if (!isMissingFile({ error })) throw error;
+      }
+    }
+    return false;
+  } catch (error) {
+    throw new Error(NATIVE_SESSION_CHECK_FAILED, { cause: error });
+  }
+}
 
 /** Read-only startup diagnostic. Never grants permissions or certifies resumability.
  * Enumerates only projects/<directory>/<UUID>.jsonl, not credentials or subagents.
@@ -341,8 +446,7 @@ export async function checkLatestClaudeSession({
 }: {
   claudeConfigDir: string;
 }): Promise<DriftCheckResult> {
-  if (!isAbsolute(claudeConfigDir))
-    return { status: "unavailable", reason: "Claude config directory must be absolute" };
+  if (!isAbsolute(claudeConfigDir)) return { status: "unavailable", reason: RELATIVE_CONFIG_DIR };
   let selected:
     | {
         filePath: string;
@@ -353,51 +457,38 @@ export async function checkLatestClaudeSession({
         sessionId: string;
       }
     | undefined;
-  let scanned = 0;
   try {
-    const projects = join(await realpath(claudeConfigDir), "projects");
-    const projectInfo = await lstat(projects);
-    if (!projectInfo.isDirectory() || projectInfo.isSymbolicLink())
-      return { status: "unavailable", reason: "Claude projects directory is not a real directory" };
-    for await (const project of await opendir(projects)) {
-      if (++scanned > MAX_SCAN_ENTRIES)
-        return {
-          status: "unavailable",
-          reason: "Claude session discovery exceeded metadata scan limit",
+    const projects = await realProjectsDirectory({ claudeConfigDir });
+    if (!projects)
+      return {
+        status: "unavailable",
+        reason: "Claude projects directory is missing or not a real directory",
+      };
+    for await (const { filePath, sessionId } of nativeSessionFiles({ projects })) {
+      const info = await lstat(filePath);
+      if (!info.isFile() || info.isSymbolicLink()) continue;
+      if (
+        !selected ||
+        info.mtimeMs > selected.mtimeMs ||
+        (info.mtimeMs === selected.mtimeMs && filePath > selected.filePath)
+      ) {
+        selected = {
+          filePath,
+          sessionId,
+          mtimeMs: info.mtimeMs,
+          ino: info.ino,
+          dev: info.dev,
+          size: info.size,
         };
-      if (!project.isDirectory() || project.isSymbolicLink()) continue;
-      for await (const entry of await opendir(join(projects, project.name))) {
-        if (++scanned > MAX_SCAN_ENTRIES)
-          return {
-            status: "unavailable",
-            reason: "Claude session discovery exceeded metadata scan limit",
-          };
-        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-        const sessionId = entry.name.slice(0, -6);
-        if (!Value.Check(UuidSchema, sessionId)) continue;
-        const filePath = join(projects, project.name, entry.name);
-        const info = await lstat(filePath);
-        if (!info.isFile() || info.isSymbolicLink()) continue;
-        if (
-          !selected ||
-          info.mtimeMs > selected.mtimeMs ||
-          (info.mtimeMs === selected.mtimeMs && filePath > selected.filePath)
-        ) {
-          selected = {
-            filePath,
-            sessionId,
-            mtimeMs: info.mtimeMs,
-            ino: info.ino,
-            dev: info.dev,
-            size: info.size,
-          };
-        }
       }
     }
-  } catch {
+  } catch (error) {
     return {
       status: "unavailable",
-      reason: "Claude session metadata is unavailable; schema was not checked",
+      reason:
+        error instanceof ClaudeScanLimitError
+          ? SCAN_LIMIT
+          : "Claude session metadata is unavailable; schema was not checked",
     };
   }
   if (!selected)

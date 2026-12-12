@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Type } from "typebox";
@@ -21,12 +21,30 @@ import {
 } from "./contract.ts";
 import {
   configureFake,
+  FAKE_PROJECT,
   INTERRUPT_FAILURE,
+  nativeSessionTurns,
   observations,
   PAYLOAD_SECRETS,
   type Scenario,
 } from "./fixtures/fake-sdk.ts";
-import { createTestSession, lastAssistant } from "./fixtures/session.ts";
+import {
+  createSessionRoot,
+  createTestSession,
+  lastAssistant,
+  sessionLayout,
+} from "./fixtures/session.ts";
+import {
+  CHECKPOINT_ENTRY,
+  CHECKPOINT_SOURCE,
+  checkpointEntries,
+  CheckpointSchema,
+  type Checkpoint,
+} from "../extensions/provider.ts";
+import {
+  checkLatestClaudeSession,
+  NATIVE_SESSION_CHECK_FAILED,
+} from "../extensions/reconstruction/index.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => ({
   query: (await import("./fixtures/fake-sdk.ts")).fakeQuery,
@@ -465,6 +483,257 @@ test("retained OpenAI tool-call IDs survive compaction and a switch to the bridg
   await run.session.prompt("continue on the native checkpoint");
   successful({ run });
   expect(observations.at(-1)?.options.resume).toBe(first?.sessionId);
+});
+
+const CONTINUE_PROMPT = "continue in a new process";
+const LEFT_OUT_PROMPT = "a second turn this branch leaves out";
+const PROCESS_FIXTURE = "second process";
+const AMBIENT_FIXTURE = "changed";
+const REQUEST_FIXTURE = "request";
+/** Pi processes run one after another on one saved session and machine. */
+let processRoot: string | undefined;
+afterEach(() => {
+  // Dispose the live process before deleting the root its cwd and CLI live in.
+  active?.dispose();
+  active = undefined;
+  if (processRoot) rmSync(processRoot, { recursive: true, force: true });
+  processRoot = undefined;
+});
+/** Disposes the previous process, then opens the saved session (or a new one)
+ * in a fresh Pi process, optionally moved to an earlier point on its tree. */
+async function startProcess({
+  file,
+  scenario = "text",
+  leaf,
+}: {
+  file?: string;
+  scenario?: Scenario;
+  leaf?: ({ history }: { history: SessionManager }) => string;
+}) {
+  active?.dispose();
+  active = undefined;
+  processRoot ??= createSessionRoot();
+  const layout = sessionLayout({ root: processRoot });
+  const history = file
+    ? SessionManager.open(file, layout.sessions)
+    : SessionManager.create(layout.workspace, layout.sessions);
+  if (leaf) history.branch(leaf({ history }));
+  configureFake({ next: scenario, reset: !file });
+  active = await createTestSession({ root: processRoot, history });
+  return active;
+}
+function savedFile({ run }: { run: Awaited<ReturnType<typeof createTestSession>> }) {
+  const file = run.session.sessionManager.getSessionFile();
+  if (!file) throw new Error("Pi did not save the session");
+  return file;
+}
+
+test("a later Pi process forks the saved native checkpoint, and rebuilds once Claude no longer has it", async () => {
+  const first = await startProcess({});
+  await first.session.prompt(PROMPT);
+  successful({ run: first });
+  const file = savedFile({ run: first });
+  const [original] = observations;
+  if (!original) throw new Error("the first process sent no query");
+  const kept = nativeSessionTurns({ sessionId: original.sessionId });
+  // The double's native session passes the same startup schema check a real one would.
+  const layout = sessionLayout({ root: first.temp });
+  expect(await checkLatestClaudeSession({ claudeConfigDir: layout.claudeConfigDir })).toEqual({
+    status: "matching",
+    filePath: join(layout.claudeProjects, FAKE_PROJECT, `${original.sessionId}.jsonl`),
+  });
+
+  // A new process, such as a resumed subagent, opens the same Pi session.
+  const second = await startProcess({ file });
+  // Each process has its own environment, which Claude receives unchanged.
+  process.env.BRIDGE_PROCESS_FIXTURE = PROCESS_FIXTURE;
+  await second.session.prompt(CONTINUE_PROMPT);
+  successful({ run: second });
+  expect(second.extensionErrors).toEqual([]);
+  const continued = observations.at(-1);
+  expect(continued?.options.resume).toBe(original.sessionId);
+  expect(continued?.options.forkSession).toBe(true);
+  expect(continued?.options.resumeSessionAt).toBe(original.nativeLast);
+  expect(continued?.sessionId).not.toBe(original.sessionId);
+  expect(continued?.resumedRecords).toEqual([]);
+  expect(continued?.options.env?.BRIDGE_PROCESS_FIXTURE).toBe(PROCESS_FIXTURE);
+  // The fork never changed the original native session.
+  expect(nativeSessionTurns({ sessionId: original.sessionId })).toEqual(kept);
+
+  // Claude deleted the fork's session file: the next process rebuilds Pi's history.
+  if (!continued) throw new Error("the second process sent no query");
+  rmSync(join(layout.claudeProjects, FAKE_PROJECT, `${continued.sessionId}.jsonl`));
+  const third = await startProcess({ file });
+  await third.session.prompt("continue after Claude cleanup");
+  successful({ run: third });
+  const rebuilt = observations.at(-1);
+  expect(isAbsolute(rebuilt?.options.resume ?? "")).toBe(true);
+  expect(JSON.stringify(rebuilt?.resumedRecords)).toContain(CONTINUE_PROMPT);
+
+  // Claude deleted its whole projects directory: the next process rebuilds too.
+  rmSync(layout.claudeProjects, { recursive: true });
+  const fourth = await startProcess({ file });
+  await fourth.session.prompt("continue after removing every Claude project");
+  successful({ run: fourth });
+  expect(isAbsolute(observations.at(-1)?.options.resume ?? "")).toBe(true);
+});
+
+test("a later Pi process with different request settings rebuilds instead of forking", async () => {
+  const first = await startProcess({});
+  await first.session.prompt(PROMPT);
+  successful({ run: first });
+  const second = await startProcess({ file: savedFile({ run: first }) });
+  second.session.setThinkingLevel("medium");
+  await second.session.prompt(CONTINUE_PROMPT);
+  successful({ run: second });
+  const rebuilt = observations.at(-1);
+  // Claude still keeps the native session; only the thinking level differs.
+  expect(isAbsolute(rebuilt?.options.resume ?? "")).toBe(true);
+  expect(rebuilt?.options.resumeSessionAt).toBeUndefined();
+});
+
+test("a Pi branch at an earlier turn forks the native session at that turn", async () => {
+  const first = await startProcess({});
+  await first.session.prompt(PROMPT);
+  successful({ run: first });
+  await first.session.prompt(LEFT_OUT_PROMPT);
+  successful({ run: first });
+  const [turn1, turn2] = observations;
+  // In one process the native session grows by plain resume.
+  expect(turn2?.sessionId).toBe(turn1?.sessionId);
+  if (!turn1) throw new Error("the first process sent no query");
+  const kept = nativeSessionTurns({ sessionId: turn1.sessionId });
+  expect(kept).toHaveLength(2);
+
+  const second = await startProcess({
+    file: savedFile({ run: first }),
+    leaf: ({ history }) => {
+      const [checkpoint, later] = checkpointEntries({ entries: history.getEntries() });
+      if (!checkpoint || !later) throw new Error("Pi did not save a checkpoint per turn");
+      return checkpoint.id;
+    },
+  });
+  await second.session.prompt(CONTINUE_PROMPT);
+  successful({ run: second });
+  const forked = observations.at(-1);
+  expect(forked?.options.resume).toBe(turn1.sessionId);
+  expect(forked?.options.forkSession).toBe(true);
+  expect(forked?.options.resumeSessionAt).toBe(turn1.nativeLast);
+  expect(forked?.sessionId).not.toBe(turn1.sessionId);
+  expect(forked?.wireHistory.join("\n")).not.toContain(LEFT_OUT_PROMPT);
+  expect(nativeSessionTurns({ sessionId: turn1.sessionId })).toEqual(kept);
+});
+
+test("a later Pi process forks a checkpoint whose history has Pi tool calls and results", async () => {
+  const first = await startProcess({ scenario: "pipeline" });
+  await first.session.prompt(PROMPT);
+  successful({ run: first });
+  expect(first.session.messages.some((message) => message.role === "toolResult")).toBe(true);
+  const [original] = observations;
+  const second = await startProcess({ file: savedFile({ run: first }) });
+  await second.session.prompt(CONTINUE_PROMPT);
+  successful({ run: second });
+  const continued = observations.at(-1);
+  expect(continued?.options.resume).toBe(original?.sessionId);
+  expect(continued?.options.resumeSessionAt).toBe(original?.nativeLast);
+  expect(continued?.options.forkSession).toBe(true);
+});
+
+test("a saved checkpoint whose native IDs are not UUIDs fails loudly when its session opens", async () => {
+  const first = await startProcess({});
+  await first.session.prompt(PROMPT);
+  successful({ run: first });
+  const [saved] = checkpointEntries({ entries: first.session.sessionManager.getEntries() });
+  const valid = parseOrThrow({
+    schema: CheckpointSchema,
+    value: saved?.data,
+    source: "first process checkpoint",
+  });
+  async function openWith({ data }: { data: Checkpoint }) {
+    active?.dispose();
+    active = undefined;
+    const history = SessionManager.inMemory();
+    history.appendCustomEntry(CHECKPOINT_ENTRY, data);
+    configureFake({ next: "text" });
+    active = await createTestSession({ history });
+    return active.extensionErrors;
+  }
+  // The unmodified checkpoint restores, so only the changed ID can fail below.
+  expect(await openWith({ data: valid })).toEqual([]);
+  for (const field of ["sdkId", "nativeUuid"] satisfies (keyof Checkpoint)[])
+    expect(await openWith({ data: { ...valid, [field]: "not-a-uuid" } })).toEqual([
+      expect.objectContaining({
+        event: "session_start",
+        error: expect.stringContaining(`schema mismatch at ${CHECKPOINT_SOURCE}`),
+      }),
+    ]);
+});
+
+// Root can list any directory, so an unlistable projects/ cannot fail the check there.
+test.skipIf(process.getuid?.() === 0)(
+  "a failed native session check discards the restored checkpoint instead of failing every request",
+  async () => {
+    const first = await startProcess({});
+    await first.session.prompt(PROMPT);
+    successful({ run: first });
+    const second = await startProcess({ file: savedFile({ run: first }) });
+    const [checkpoint] = checkpointEntries({
+      entries: second.session.sessionManager.getEntries(),
+    });
+    if (!checkpoint) throw new Error("the first process saved no checkpoint");
+    const projects = sessionLayout({ root: second.temp }).claudeProjects;
+    // Unlistable, so the session check fails; Claude can still write sessions there.
+    chmodSync(projects, 0o300);
+    try {
+      await second.session.prompt(CONTINUE_PROMPT);
+      expect(lastAssistant(second).stopReason).toBe("error");
+      expect(lastAssistant(second).errorMessage).toContain(NATIVE_SESSION_CHECK_FAILED);
+      expect(observations).toHaveLength(1);
+      // The same history again, while Claude's sessions are still unreadable:
+      // the checkpoint is gone, so the provider rebuilds instead of re-checking.
+      await second.session.navigateTree(checkpoint.id, { summarize: false });
+      await second.session.prompt(CONTINUE_PROMPT);
+    } finally {
+      chmodSync(projects, 0o755);
+    }
+    successful({ run: second });
+    expect(isAbsolute(observations.at(-1)?.options.resume ?? "")).toBe(true);
+  },
+);
+
+test("in one process, ambient environment changes keep the native session; request environment changes rebuild", async () => {
+  const run = await startProcess({});
+  await run.session.prompt(PROMPT);
+  successful({ run });
+  process.env.BRIDGE_AMBIENT_FIXTURE = AMBIENT_FIXTURE;
+  await run.session.prompt("after an ambient change");
+  successful({ run });
+  const [original, resumed] = observations;
+  expect(resumed?.options.resume).toBe(original?.sessionId);
+  expect(resumed?.options.env?.BRIDGE_AMBIENT_FIXTURE).toBe(AMBIENT_FIXTURE);
+  const stream = run.session.agent.streamFunction;
+  run.session.agent.streamFunction = (model, context, options) =>
+    stream(model, context, { ...options, env: { BRIDGE_REQUEST_FIXTURE: REQUEST_FIXTURE } });
+  await run.session.prompt("after a request change");
+  successful({ run });
+  const rebuilt = observations.at(-1);
+  expect(isAbsolute(rebuilt?.options.resume ?? "")).toBe(true);
+  expect(rebuilt?.options.env?.BRIDGE_REQUEST_FIXTURE).toBe(REQUEST_FIXTURE);
+});
+
+test("in one process, a different Claude config directory rebuilds instead of resuming", async () => {
+  const run = await startProcess({});
+  await run.session.prompt(PROMPT);
+  successful({ run });
+  // Native sessions live in the config directory, so another one cannot resume them.
+  const other = join(run.temp, "other-claude-config");
+  mkdirSync(other);
+  process.env.CLAUDE_CONFIG_DIR = other;
+  await run.session.prompt("after a config directory change");
+  successful({ run });
+  const rebuilt = observations.at(-1);
+  expect(isAbsolute(rebuilt?.options.resume ?? "")).toBe(true);
+  expect(rebuilt?.options.env?.CLAUDE_CONFIG_DIR).toBe(other);
 });
 
 for (const mode of ["mutate", "replace"] satisfies ("mutate" | "replace")[]) {

@@ -127,6 +127,7 @@ export function buildSdkOptions({
   controller,
   request,
   resume,
+  resumeSessionAt,
   forkSession,
   env,
 }: {
@@ -142,6 +143,7 @@ export function buildSdkOptions({
   controller: AbortController;
   request: SimpleStreamOptions;
   resume?: string;
+  resumeSessionAt?: string;
   forkSession?: boolean;
 }): Options {
   for (const key of [
@@ -171,7 +173,13 @@ export function buildSdkOptions({
     includePartialMessages: true,
     verbatimPrompts: true,
     persistSession: true,
-    ...(resume ? { resume, forkSession: forkSession ?? false } : {}),
+    ...(resume
+      ? {
+          resume,
+          forkSession: forkSession ?? false,
+          ...(resumeSessionAt ? { resumeSessionAt } : {}),
+        }
+      : {}),
     ...thinking,
     canUseTool: async (name, input, info) => {
       if (

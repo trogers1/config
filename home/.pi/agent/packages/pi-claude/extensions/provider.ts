@@ -14,7 +14,8 @@ import {
   type ToolResultMessage,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { Static } from "typebox";
+import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createOutput, type Output } from "./stream.ts";
@@ -34,6 +35,7 @@ import {
   DeliverySchema,
   effectiveHistory,
   fingerprint,
+  FingerprintSchema,
   historyIdentity,
   HistorySchema,
   PayloadSchema,
@@ -42,8 +44,12 @@ import {
   type WireState,
 } from "./transcript.ts";
 import { boundedQuotedIdentity, parseJson, parseOrThrow } from "./validation.ts";
-import { reconstructSession, type ConversationMessage } from "./reconstruction/index.ts";
-import type { RecoveryDiagnostic } from "./reconstruction/schema.ts";
+import {
+  nativeSessionExists,
+  reconstructSession,
+  type ConversationMessage,
+} from "./reconstruction/index.ts";
+import { UuidSchema, type RecoveryDiagnostic } from "./reconstruction/schema.ts";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 
 const unexpectedSurface =
@@ -54,13 +60,36 @@ export type SessionBinding = {
   trusted: boolean;
   warn: ({ message }: { message: string }) => void;
 };
-type Checkpoint = {
-  sdkId: string;
-  responseModel: string;
-  authoritative: string;
-  identity: string;
-  wire: string;
-  systemPrompt: string;
+/** A completed native session that can continue the same Pi history. Pi saves
+ * it as a custom session entry so a later process can resume it too. */
+export const CHECKPOINT_ENTRY = "pi-claude-checkpoint-v1";
+export const CHECKPOINT_SOURCE = "saved pi-claude checkpoint";
+/** The saved checkpoint entries among Pi session entries, oldest first. */
+export function checkpointEntries({ entries }: { entries: SessionEntry[] }): CustomEntry[] {
+  return entries.filter(
+    (entry): entry is CustomEntry =>
+      entry.type === "custom" && entry.customType === CHECKPOINT_ENTRY,
+  );
+}
+export const CheckpointSchema = Type.Object(
+  {
+    sdkId: UuidSchema,
+    // The native session's last entry for this turn: a restored checkpoint forks
+    // here, never continuing or modifying the original native session.
+    nativeUuid: UuidSchema,
+    responseModel: Type.String({ minLength: 1 }),
+    authoritative: FingerprintSchema,
+    identity: FingerprintSchema,
+    wire: FingerprintSchema,
+    // Fingerprints, like the history: Pi saves this in every turn's session entry.
+    systemPrompt: FingerprintSchema,
+  },
+  { additionalProperties: false },
+);
+export type Checkpoint = Static<typeof CheckpointSchema>;
+type HeldCheckpoint = Checkpoint & {
+  /** Restored from a Pi session entry rather than completed by this process. */
+  restored: boolean;
 };
 type Generation = {
   output: Output | undefined;
@@ -95,7 +124,9 @@ export function createSessionProvider({
   sourceModels: ReadonlyMap<string, Model<"anthropic-messages">>;
 }) {
   const generations = new Map<string, Generation>();
-  const checkpoints = new Map<string, Checkpoint>();
+  const checkpoints = new Map<string, HeldCheckpoint>();
+  /** Completed checkpoints not yet saved to their Pi session. */
+  const unsaved = new Map<string, Checkpoint>();
   const wires = new Map<string, WireState>();
   const preparing = new Set<string>();
   const executables = createClaudeExecutableResolver();
@@ -108,6 +139,7 @@ export function createSessionProvider({
   }
   async function forget({ id }: { id: string }) {
     checkpoints.delete(id);
+    unsaved.delete(id);
     wires.delete(id);
     preparing.delete(id);
     await close({ id });
@@ -185,7 +217,10 @@ export function createSessionProvider({
           reasoning: options.reasoning,
           thinkingBudgets: options.thinkingBudgets,
           maxTokens: options.maxTokens,
-          env,
+          // Per-request env and where native sessions live; the ambient process
+          // environment is excluded so a new process can reuse a checkpoint.
+          requestEnv: options.env,
+          claudeConfigDir,
         },
       });
       let existing = generations.get(key);
@@ -322,15 +357,22 @@ export function createSessionProvider({
       if (options.signal?.aborted)
         throw new Error("pi-claude: request cancelled before Claude startup");
       const checkpoint = summary ? undefined : checkpoints.get(key);
+      // Taken before any await: a new/uncertain query, or a failed check, must
+      // not leave a reusable old checkpoint behind.
+      checkpoints.delete(key);
       const authoritativePrefix = last?.role === "user" ? context.messages.slice(0, -1) : undefined;
       const reusable =
         checkpoint &&
         authoritativePrefix &&
         checkpoint.identity === identity &&
-        checkpoint.systemPrompt === systemPrompt &&
+        checkpoint.systemPrompt === fingerprint({ value: systemPrompt }) &&
         checkpoint.authoritative === historyIdentity({ messages: authoritativePrefix }) &&
-        checkpoint.wire === historyIdentity({ messages: history });
-      checkpoints.delete(key); // a new/uncertain query must not leave a reusable old checkpoint
+        checkpoint.wire === historyIdentity({ messages: history }) &&
+        // Claude may have deleted an old native session since it was saved.
+        (!checkpoint.restored ||
+          (await nativeSessionExists({ claudeConfigDir, sessionId: checkpoint.sdkId })));
+      // A restored checkpoint is forked at its saved entry, never continued.
+      const forkCheckpoint = !!reusable && checkpoint.restored;
       const actualModel = reusable
         ? checkpoint.responseModel
         : [...history]
@@ -471,7 +513,8 @@ export function createSessionProvider({
         controller,
         request: options,
         resume: reusable ? checkpoint.sdkId : reconstructed?.filePath,
-        forkSession: !!reconstructed,
+        resumeSessionAt: forkCheckpoint ? checkpoint.nativeUuid : undefined,
+        forkSession: !!reconstructed || forkCheckpoint,
       });
       generation.sdk = query({ prompt: input(), options: sdkOptions });
       if (generation.closed) {
@@ -508,8 +551,8 @@ export function createSessionProvider({
         binding,
         model,
         cwd: binding.cwd,
-        forkSourceId: reconstructed?.sessionId,
-        resumeId: reusable ? checkpoint.sdkId : undefined,
+        forkSourceId: reconstructed?.sessionId ?? (forkCheckpoint ? checkpoint.sdkId : undefined),
+        resumeId: reusable && !forkCheckpoint ? checkpoint.sdkId : undefined,
         summary,
       }).catch((error: unknown) => {
         failGeneration({
@@ -569,6 +612,7 @@ export function createSessionProvider({
         correctionDeadline();
       };
       let sdkId: string | undefined;
+      let nativeUuid: string | undefined;
       let responseModel: string | undefined;
       for await (const event of sdk) {
         if (generation.closed) return;
@@ -699,6 +743,7 @@ export function createSessionProvider({
             }
           }
         } else if (event.type === "assistant") {
+          nativeUuid = event.uuid;
           if (event.error) {
             const detail = event.message.content
               .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -714,7 +759,7 @@ export function createSessionProvider({
               "pi-claude: unadvertised tool attempts ended without a corrected Pi call",
             );
           const active = generation.output;
-          if (!active || generation.parked || !sdkId || !responseModel)
+          if (!active || generation.parked || !sdkId || !nativeUuid || !responseModel)
             throw new Error(
               "pi-claude: SDK completed with unresolved Pi tools or missing session metadata",
             );
@@ -726,17 +771,21 @@ export function createSessionProvider({
           rememberWire({ key, generation });
           // Native rejection exchanges are intentionally not executable Pi history.
           // Rebuild from normalized guarded history instead of resuming a divergent prefix.
-          if (!summary && !rejectionCount)
-            checkpoints.set(key, {
+          if (!summary && !rejectionCount) {
+            const checkpoint = {
               sdkId,
+              nativeUuid,
               responseModel,
               authoritative: historyIdentity({ messages: generation.baseline }),
               identity: generation.identity,
               wire: historyIdentity({
                 messages: prepareHistory({ templates: generation.wire }).messages,
               }),
-              systemPrompt: generation.systemPrompt,
-            });
+              systemPrompt: fingerprint({ value: generation.systemPrompt }),
+            } satisfies Checkpoint;
+            checkpoints.set(key, { ...checkpoint, restored: false });
+            unsaved.set(key, checkpoint);
+          }
           generations.delete(key);
           active.finish({ reason: active.reason });
           return;
@@ -803,7 +852,21 @@ export function createSessionProvider({
       generation.error = new Error(`${error.message}; Claude SDK cleanup also failed`);
     });
   }
-  return { stream, close, forget };
+  /** The checkpoint completed since the last call, for saving to the Pi session. */
+  function takeUnsaved({ id }: { id: string }): Checkpoint | undefined {
+    const checkpoint = unsaved.get(id);
+    unsaved.delete(id);
+    return checkpoint;
+  }
+  /** A checkpoint saved by an earlier process; it is re-validated before any reuse. */
+  function restore({ id, checkpoint }: { id: string; checkpoint: Checkpoint }) {
+    // Pi closes a session (forget) before any reload, switch or fork, so a held
+    // checkpoint here means that lifecycle assumption broke.
+    if (checkpoints.has(id))
+      throw new Error("pi-claude: a checkpoint is already held for this Pi session");
+    checkpoints.set(id, { ...checkpoint, restored: true });
+  }
+  return { stream, close, forget, takeUnsaved, restore };
 }
 
 function reportRecovery({
