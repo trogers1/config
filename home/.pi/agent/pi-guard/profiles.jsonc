@@ -907,6 +907,15 @@
             "pattern": "psql --version",
             "decision": "allow"
           },
+          // /learn crosses from the source checkout to the config repo and
+          // creates a worktree there. Only the no-argument launcher runs
+          // outside the kernel sandbox; other dev commands keep their posture.
+          {
+            "pattern": "dev learn",
+            "cwd": "/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
           {
             "pattern": "dev *",
             "decision": "allow"
