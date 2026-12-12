@@ -1,3 +1,4 @@
+import { Type, type Static } from "typebox";
 import type { ProfileColor } from "./policyHelpers";
 
 /**
@@ -6,8 +7,14 @@ import type { ProfileColor } from "./policyHelpers";
  * every one. Composition still decides everything else, including any
  * allow or deny produced by profile transforms.
  */
-export const postureNames = ["deny", "allow"] as const;
-export type Posture = (typeof postureNames)[number];
+export const postureSchema = Type.Union([
+  Type.Literal("deny"),
+  Type.Literal("allow"),
+]);
+export type Posture = Static<typeof postureSchema>;
+export const postureNames = postureSchema.anyOf.map(
+  (schema) => schema.const,
+) satisfies readonly Posture[];
 
 /**
  * Reads the session posture when a decision is made, not when evaluation

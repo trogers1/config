@@ -17,6 +17,7 @@ import {
 import { CLAUDE_BRIDGE_PROVIDER, resolveProviderExtensions } from "../extensions/interactive/provider-extensions.ts";
 import { LOCAL_PROVIDER_MODEL_ID } from "./fixtures/local-provider.ts";
 import { postureEnvironmentVariable, postureOff } from "../../pi-guard/modules/posture.ts";
+import { parentSessionEnvironmentVariable } from "../../pi-guard/modules/sessionLineage.ts";
 import { makeTmpDir } from "./helpers.ts";
 
 function loadout({
@@ -103,7 +104,13 @@ describe("interactive child loadout boundary", () => {
 	it("D10, D14: forwards the parent's pi-guard posture to the child, and off when unset", () => {
 		const approved = validateLoadout({ value: loadout() });
 		const build = () =>
-			buildChildCommand({ loadout: approved, sessionId: "child-session", task: "t", loadoutPath: "/tmp/loadout.json" });
+			buildChildCommand({
+				loadout: approved,
+				sessionId: "child-session",
+				parentSessionId: "parent-session",
+				task: "t",
+				loadoutPath: "/tmp/loadout.json",
+			});
 		try {
 			vi.stubEnv(postureEnvironmentVariable, "deny");
 			expect(build()).toContain(`${postureEnvironmentVariable}=deny`);
@@ -117,12 +124,24 @@ describe("interactive child loadout boundary", () => {
 		}
 	});
 
+	it("names the launching session in the child's environment for pi-guard's decision log", () => {
+		const command = buildChildCommand({
+			loadout: validateLoadout({ value: loadout() }),
+			sessionId: "child-session",
+			parentSessionId: "parent-session",
+			task: "t",
+			loadoutPath: "/tmp/loadout.json",
+		});
+		expect(command).toContain(`${parentSessionEnvironmentVariable}=parent-session`);
+	});
+
 	it("builds a default-deny child command with immutable guard and scope env", () => {
 		const task = "Inspect 'quoted' paths; keep $HOME and $(printf literal) unchanged\nsecond line";
 		const approved = validateLoadout({ value: loadout() });
 		const command = buildChildCommand({
 			loadout: approved,
 			sessionId: "child-session",
+			parentSessionId: "parent-session",
 			task,
 			loadoutPath: "/tmp/loadout.json",
 		});

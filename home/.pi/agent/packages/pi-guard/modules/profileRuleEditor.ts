@@ -17,6 +17,7 @@ import {
   hasWritePathContext,
   readPathContexts,
   writePathContexts,
+  type AskRuleCandidate,
   type Decision,
   type PathContext,
   type ReadPathContext,
@@ -807,28 +808,7 @@ export async function editRules({
   return result;
 }
 
-export type AskRuleCandidate =
-  | {
-      kind: "bash";
-      requestedValue: string;
-      initialPattern: string;
-      currentDecision: "ask";
-      matchedRule?: string;
-      /** Exact persisted pattern identity used by context-aware replacement. */
-      matchedPattern?: string;
-    }
-  | {
-      kind: OrdinaryPathRuleKind;
-      pathMatch?: ReadPathMatch;
-      context: PathContext;
-      requestedValue: string;
-      initialPattern: string;
-      currentDecision: "ask";
-      matchedRule?: string;
-      /** Exact persisted pattern identity used by context-aware replacement. */
-      matchedPattern?: string;
-      source: { tool: string; role?: string };
-    };
+export type { AskRuleCandidate };
 
 export type EditableRuleRow = {
   id: string;

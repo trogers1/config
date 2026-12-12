@@ -160,7 +160,7 @@ describe("installed Pi guarded child lifecycle", () => {
 			execFileSync("tmux", ["-L", socket, "set-environment", "-t", session, "ZDOTDIR", zshConfig]);
 			const literalMarker = join(work, "must-not-be-created");
 			const task = `respond with the deterministic result; $(touch ${literalMarker}) '$HOME'\nKeep this literal.`;
-			const command = buildChildCommand({ loadout, sessionId, task, loadoutPath });
+			const command = buildChildCommand({ loadout, sessionId, parentSessionId: "parent-session", task, loadoutPath });
 			const pane = execFileSync(
 				"tmux",
 				["-L", socket, "split-window", "-d", "-P", "-F", "#{pane_id}", "-t", session, "-h", ...command],

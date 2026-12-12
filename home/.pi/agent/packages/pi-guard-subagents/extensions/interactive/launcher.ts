@@ -6,6 +6,7 @@ import { createPane, paneExists, requireTmux } from "./tmux.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { requireActiveProviderExtensions } from "./provider-extensions.ts";
 import { postureEnvironmentVariable, postureOff } from "../../../pi-guard/modules/posture.ts";
+import { parentSessionEnvironmentVariable } from "../../../pi-guard/modules/sessionLineage.ts";
 import { addChild, loadRegistry, registryPath, updateChild } from "./registry.ts";
 import {
 	atomicJsonWrite,
@@ -73,12 +74,15 @@ export function readApprovedChainLoadout(runId: string, step: number, loadout: G
 export function buildChildCommand({
 	loadout,
 	sessionId,
+	parentSessionId,
 	task,
 	loadoutPath,
 	pi = "pi",
 }: {
 	loadout: GuardedInteractiveLoadout;
 	sessionId: string;
+	/** The launching session; pi-guard's decision log names it in the child's records. */
+	parentSessionId: string;
 	task: string;
 	loadoutPath: string;
 	pi?: string | undefined;
@@ -103,6 +107,7 @@ export function buildChildCommand({
 		PATH: parentPath,
 		PI_SUBAGENT_DEPTH: "1",
 		PI_SUBAGENT_SESSION_ID: sessionId,
+		[parentSessionEnvironmentVariable]: parentSessionId,
 		PI_SUBAGENT_PROFILE: loadout.profile ?? "",
 		PI_SUBAGENT_LOADOUT: loadoutPath,
 		PI_SUBAGENT_ATTEMPT_ID: loadout.attemptId,
@@ -188,7 +193,14 @@ export function launchChild(options: LaunchChildOptions): ChildRecord {
 	if (!addResult.added) return addResult.child;
 	try {
 		const paneId = createPane({
-			command: buildChildCommand({ loadout, sessionId, task: options.task, loadoutPath, pi: options.piCommand }),
+			command: buildChildCommand({
+				loadout,
+				sessionId,
+				parentSessionId: options.parentSession,
+				task: options.task,
+				loadoutPath,
+				pi: options.piCommand,
+			}),
 			cwd: options.cwd,
 		});
 		updateChild(file, name, { paneId, state: "active" });
@@ -290,6 +302,7 @@ export function resumeChild(options: LaunchChildOptions & { sessionId: string; l
 			command: buildChildCommand({
 				loadout: freshLoadout,
 				sessionId: options.sessionId,
+				parentSessionId: options.parentSession,
 				task: options.task,
 				loadoutPath: options.loadoutPath,
 				pi: options.piCommand,

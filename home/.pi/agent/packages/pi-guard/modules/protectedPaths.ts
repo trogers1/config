@@ -5,10 +5,14 @@ import { dependencyCacheProtectedRules } from "./dependencyCaches";
 import type { ProtectedPathRule } from "./policyHelpers";
 import { runtimeRequirementDefinition } from "./runtimeRequirements";
 import type { RuntimeInputs } from "./runtimeInputs";
+import { decisionLogDirectoryName } from "./decisionLog";
 
 const goRuntimeProtectedPaths = runtimeRequirementDefinition({
   name: "go-toolchain-cache",
 }).protectedPathPatterns;
+
+const decisionLogGuidance =
+  "pi-guard's decision log records raw requests and feeds rule suggestions; agents may neither read nor change it.";
 
 const credentialGuidance =
   "Pi credentials are protected even when other Pi configuration is readable.";
@@ -48,6 +52,11 @@ export function defaultProtectedPathRules({
       decision: "deny",
       guidance: credentialGuidance,
     },
+    ...["", "/**"].map((suffix) => ({
+      pattern: `**/.pi/agent/${decisionLogDirectoryName}${suffix}`,
+      decision: "deny" as const,
+      guidance: decisionLogGuidance,
+    })),
     {
       pattern: "**/.env*",
       decision: "deny",

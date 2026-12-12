@@ -166,6 +166,9 @@ obvious (`deps-mutator`, `git-full`). Profiles may define optional `color`,
   marking the active one; `Ctrl+Shift+O` opens it without leaving a draft
   prompt. `/posture deny|allow|off` sets it directly (see
   [Session posture](#session-posture)).
+- `/posture-audit [days]` reviews recorded permission decisions from the last
+  14 days (at most 30) and offers to save rules from them (see
+  [Decision log and posture audit](#decision-log-and-posture-audit)).
 - `/sandbox` reports the active sandbox state, backend, network posture,
   writable roots, subagent scope, Bash-tool ownership, and translation coverage.
 - `/permissions explain <tool> <input>` explains which rule decided access for
@@ -570,6 +573,43 @@ before any UI opens, and `/permissions explain` reports the same resolution.
 Because a profile's own rules compose after its transforms, a profile's own
 `ask` rule stays an ASK under `transform:deny-asks`, and the posture resolves
 it; inherited asks were already decided by the transform.
+
+## Decision log and posture audit
+
+The gate records every decision it makes on a remaining ASK: posture
+decisions, your answers to prompts (allow once, deny, saved rule), and
+denials in sessions without a UI. An answer that a profile or posture change
+made stale is not recorded; the re-checked request is. Each record names the
+session, its session file and turn, the tool call, the launching session for a
+subagent child, the working, startup, and repository directories, the profile,
+the posture, the request, the ASK rules' guidance, and the rule the prompt
+would have offered to save.
+
+> [!WARNING]
+> Records hold requests exactly as made, with no redaction. A command or tool
+> input that contained a secret keeps it in the log for up to 30 days.
+
+Records live in `~/.pi/agent/pi-guard-decisions/`, one JSONL file per session
+and day. The directory is mode 0700 and each file 0600; every directory from
+the home directory down must be yours and not group- or world-writable, or
+recording fails and the request is blocked. A default protected-path rule
+denies agents any access to the directory. Files older than 30 days are
+deleted at session start, and a session file stops at 1 MiB with a
+`truncated` marker.
+
+`/posture-audit [days]` groups requests that would save the same rules to the
+same profile and lists them, most frequent first, in the fuzzy picker:
+
+- **reviewed**: you answered a prompt, and every answer agreed;
+- **unreviewed**: only a posture or a missing UI decided;
+- **conflicting**: some requests were allowed and others denied.
+
+For a group, `save rule` opens the usual ASK rule editor with the suggested
+rows (deny when most requests were denied), where you choose allow or deny and
+add guidance; nothing is saved without it. Saving is offered only when the
+group's profile is the active user-owned profile. `show requests` lists the
+latest requests, and `dismiss` hides the group from later audits; saving also
+hides it. Unreadable log lines are reported with their file and line.
 
 ## Protected-path rules
 

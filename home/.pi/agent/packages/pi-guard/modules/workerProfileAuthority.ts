@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { parseOrThrow } from "./policyHelpers";
+import { checkPrivateDirectory, checkPrivatePath } from "./privateState";
 
 export const workerProfileAuthorityMaxBytes = 16 * 1024;
 
@@ -45,65 +46,19 @@ function authorityFile({
   );
 }
 
-function checkPrivatePath({
-  file,
-  directory,
-  allowMissing = false,
-}: {
-  readonly file: string;
-  readonly directory: boolean;
-  readonly allowMissing?: boolean;
-}): boolean {
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(file);
-  } catch (error) {
-    if (
-      allowMissing &&
-      error instanceof Error &&
-      "code" in error &&
-      error.code === "ENOENT"
-    )
-      return false;
-    throw error;
-  }
-  if (
-    stat.isSymbolicLink() ||
-    (directory ? !stat.isDirectory() : !stat.isFile()) ||
-    stat.uid !== process.getuid?.() ||
-    (stat.mode & 0o022) !== 0 ||
-    (!directory && (stat.mode & 0o077) !== 0)
-  )
-    throw new Error(`Unsafe worker profile authority path: ${file}`);
-  return true;
-}
+const authorityLabel = "worker profile authority";
 
 function checkAuthorityDirectory({
   create,
 }: {
   readonly create: boolean;
 }): boolean {
-  const home = os.homedir();
-  const directories = [
-    home,
-    path.join(home, ".pi"),
-    path.join(home, ".pi", "agent"),
-    workerProfileAuthorityDirectory({}),
-  ];
-  for (const directory of directories) {
-    if (
-      !checkPrivatePath({
-        file: directory,
-        directory: true,
-        allowMissing: true,
-      })
-    ) {
-      if (!create) return false;
-      fs.mkdirSync(directory, { mode: 0o700 });
-      checkPrivatePath({ file: directory, directory: true });
-    }
-  }
-  return true;
+  return checkPrivateDirectory({
+    root: os.homedir(),
+    directory: workerProfileAuthorityDirectory({}),
+    label: authorityLabel,
+    create,
+  });
 }
 
 export function readWorkerProfileAuthority({
@@ -125,7 +80,7 @@ export function readWorkerProfileAuthority({
     throw error;
   }
   try {
-    checkPrivatePath({ file, directory: false });
+    checkPrivatePath({ file, directory: false, label: authorityLabel });
     const stat = fs.fstatSync(descriptor);
     if (!stat.isFile() || stat.size > workerProfileAuthorityMaxBytes)
       throw new Error(`Invalid worker profile authority file: ${file}`);
@@ -168,7 +123,12 @@ export function writeWorkerProfileAuthority({
       `Worker profile authority exceeds ${workerProfileAuthorityMaxBytes} bytes: ${file}`,
     );
   checkAuthorityDirectory({ create: true });
-  checkPrivatePath({ file, directory: false, allowMissing: true });
+  checkPrivatePath({
+    file,
+    directory: false,
+    label: authorityLabel,
+    allowMissing: true,
+  });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, serialized, {

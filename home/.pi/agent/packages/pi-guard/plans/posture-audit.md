@@ -33,20 +33,22 @@ extension:
 One hook in `confirmOrBlock` (`extensions/guard.ts`), the only path to a
 permission prompt. It records after the outcome is known:
 
-| Source  | When                                          | Outcome values                    |
-| ------- | --------------------------------------------- | --------------------------------- |
-| posture | `deny` or `allow` resolved the ASK            | `deny`, `allow`                   |
-| user    | the user answered the prompt                  | `deny`, `allow-once`, `saved-rule` |
-| no-ui   | no UI, so the ASK was denied                  | `deny`                            |
+| Source  | When                               | Outcome values                     |
+| ------- | ---------------------------------- | ---------------------------------- |
+| posture | `deny` or `allow` resolved the ASK | `deny`, `allow`                    |
+| user    | the user answered the prompt       | `deny`, `allow-once`, `saved-rule` |
+| no-ui   | no UI, so the ASK was denied       | `deny`                             |
 
 Stale answers and failed refreshes are not decisions and are not recorded.
 
 `confirmOrBlock` gets a required `audit` argument from every caller, so none can
-forget it. It carries the tool name, a display form of the request, and the
-serializable rule draft. Today the prompt only has `remember`, a closure built
-from a `PendingRuleChangeDraft`; callers will pass that draft alongside it
-(or `undefined` with a reason when the request cannot be saved as a rule:
-parse errors, unresolved dynamic paths, non-user-owned profiles).
+forget it. It carries a display form of the request, the ASK rules' guidance, and the
+suggestion: the rule rows the ASK editor would open with (`AskRuleCandidate[]`,
+now a TypeBox schema in `policyHelpers.ts`), the custom tool's input (up to
+16 KiB), or `none` with a reason when the request cannot become a rule (parse
+errors, unresolved dynamic paths, a path ASK reached through a custom tool).
+Whether the profile is user-owned is checked when the audit saves, not when
+recording.
 
 ### Storage
 
@@ -70,23 +72,31 @@ parse errors, unresolved dynamic paths, non-user-owned profiles).
   id: string,               // uuid
   time: string,             // ISO 8601
   sessionId: string,
+  sessionFile: string | null,  // null for in-memory sessions
+  entryId: string | null,      // session leaf when the decision was made (the turn)
+  toolCallId: string,
+  parentSessionId: string | null, // subagent launcher's session, when a child
   cwd: string,
+  startupCwd: string,       // anchor for relative path rules
+  repoRoot: string | null,  // git toplevel of cwd, when inside a repository
   profile: ProfileName,
   posture: "deny" | "allow" | null,
   source: "posture" | "user" | "no-ui",
   outcome: "deny" | "allow" | "allow-once" | "saved-rule",
   kind: "bash" | "read" | "write" | "custom",   // PermissionRequestKind
   toolName: string,
-  request: string,          // terminal-safe, capped at 2 KiB
-  draft: PendingRuleChangeDraft | null,
-  undraftableReason?: string,
+  request: string,          // capped at 2 KiB; made terminal-safe when shown
+  suggestion:
+    | { kind: "rules", candidates: AskRuleCandidate[] }
+    | { kind: "custom", toolName: string, input: unknown }
+    | { kind: "none", reason: string },
   askRuleGuidance: string[] // guidance of the ASK rules that matched
 }
 ```
 
-Types derive from the existing definitions (`PermissionRequestKind`,
-`PendingRuleChangeDraft`, `postureNames`), not copies. `PendingRuleChangeDraft`
-moves out of `guard.ts` into a module so the schema and the log can share it.
+Types derive from the existing definitions (`askRuleCandidateSchema`,
+`postureSchema`), not copies. A `{ v: 1, type: "truncated", time }` line marks
+a file that reached the size cap.
 
 ### Protecting the log
 

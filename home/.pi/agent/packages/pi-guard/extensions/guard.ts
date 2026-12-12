@@ -6,6 +6,25 @@ import { sandboxDenialHintsFor } from "../modules/ruleSets.lib/index";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { withPermissionInteraction } from "../modules/permissionUi";
+import { parentSessionEnvironmentVariable } from "../modules/sessionLineage";
+import {
+  appendDecisionRecord,
+  customToolSuggestion,
+  auditDecisions,
+  decisionLogRetentionDays,
+  dismissDecisionGroup,
+  postureAuditDefaultDays,
+  findRepoRoot,
+  pruneDecisionLog,
+  readDecisionLog,
+  readDismissedGroups,
+  type DecisionGroup,
+  type DecisionSignal,
+  type DecisionOutcome,
+  type DecisionRecordInput,
+  type DecisionSuggestion,
+  type PermissionRequestKind,
+} from "../modules/decisionLog";
 import {
   parsePosture,
   postureChoiceNames,
@@ -251,7 +270,45 @@ type RememberDecision = ({
   readonly pathTraces?: readonly BashPathReferenceTrace[];
   readonly ctx?: ExtensionContext;
 }) => Promise<Approval>;
+/** A rule-editor callback that can also report the rows it would open with. */
+type RuleRemember = RememberDecision & {
+  readonly candidates: (request: {
+    readonly patterns?: readonly string[];
+    readonly pathTraces?: readonly BashPathReferenceTrace[];
+  }) => AskRuleCandidate[];
+};
 type RefreshAfterUiAwait = () => Promise<"unchanged" | "changed" | "failed">;
+
+/** Records one gate decision; the extension binds it to the tool call. */
+type RecordGateDecision = (
+  decision: Pick<
+    DecisionRecordInput,
+    | "kind"
+    | "request"
+    | "suggestion"
+    | "askRuleGuidance"
+    | "posture"
+    | "source"
+    | "outcome"
+  >,
+) => void;
+
+/** What the gate records about the ASK it resolves. */
+type GateAudit = {
+  readonly request: string;
+  readonly suggestion: DecisionSuggestion;
+  readonly askRuleGuidance: readonly string[];
+  readonly record: RecordGateDecision;
+};
+
+/** Guidance of the ASK rules involved, once each, for the decision log. */
+function askRuleGuidance({
+  rules,
+}: {
+  readonly rules: ReadonlyArray<Pick<Rule, "guidance"> | undefined>;
+}): string[] {
+  return [...new Set(rules.flatMap((rule) => rule?.guidance ?? []))];
+}
 
 export { extractShellCommands, matchesGlobPattern, splitShellCommands };
 
@@ -1412,6 +1469,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
     // The session's working directory roots the Bash gate's relative rules;
     // resolve it before any request, as the policy's own paths were.
     loadStartupDirectory({ startupCwd: ctx.cwd ?? startupCwd });
+    pruneDecisionLog({ now: new Date() });
     // The CLI may publish parsed flag values only after extension factories
     // finish. Read again at its awaited, pre-prompt lifecycle boundary.
     if (event.reason === "startup") initializeStartupProfile({});
@@ -1909,84 +1967,150 @@ The permissions gate remains loaded and will fail closed until the profile is co
     }
   }
 
+  /** Bind decision-log records to one tool call in this session. */
+  function gateDecisionRecorder({
+    ctx,
+    toolCallId,
+    toolName,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly toolCallId: string;
+    readonly toolName: string;
+  }): RecordGateDecision {
+    return (decision) => {
+      const cwd = ctx.cwd ?? startupCwd;
+      appendDecisionRecord({
+        record: {
+          ...decision,
+          sessionId: ctx.sessionManager.getSessionId(),
+          sessionFile: ctx.sessionManager.getSessionFile() ?? null,
+          entryId: ctx.sessionManager.getLeafId(),
+          toolCallId,
+          parentSessionId:
+            process.env[parentSessionEnvironmentVariable] || null,
+          cwd,
+          startupCwd,
+          repoRoot: findRepoRoot({ cwd }),
+          profile: activeProfile,
+          toolName,
+        },
+      });
+    };
+  }
+
+  /** The rule rows an ASK prompt opens with, before the user edits them. */
+  function askRuleCandidates({
+    draft,
+    patterns,
+    pathTraces: traces,
+  }: {
+    readonly draft: PendingRuleChangeDraft;
+    readonly patterns: readonly string[] | undefined;
+    readonly pathTraces: readonly BashPathReferenceTrace[];
+  }): AskRuleCandidate[] {
+    const candidates: AskRuleCandidate[] = [];
+    const seen = new Set<string>();
+    // Enforcement evaluates ordinary path policy before command policy, so
+    // retain that same stable ordering in the combined change set.
+    for (const trace of traces) {
+      if (trace.decision !== "ask") continue;
+      const identity = `${trace.kind}\0${trace.context}\0${trace.path}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      candidates.push({
+        kind: trace.kind,
+        context: trace.context,
+        requestedValue: trace.path,
+        initialPattern: displayPath(trace.path, startupCwd),
+        pathMatch: pathRuleMatchMode({ rule: trace.pathMatches[0]?.item }),
+        currentDecision: "ask",
+        matchedRule: trace.pathMatches[0]
+          ? `${trace.pathMatches[0].item.pattern} → ${trace.pathMatches[0].item.decision}`
+          : undefined,
+        matchedPattern: trace.pathMatches[0]?.item.pattern,
+        source: { tool: "bash", role: `${trace.context} path reference` },
+      });
+    }
+    for (const pattern of patterns ??
+      (draft.kind === "bash" ? [draft.pattern] : [])) {
+      const identity = `bash\0${pattern}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      candidates.push({
+        kind: "bash",
+        requestedValue: pattern,
+        initialPattern: pattern,
+        currentDecision: "ask",
+      });
+    }
+    if (candidates.length === 0) {
+      const kind = draft.kind;
+      candidates.push(
+        kind === "bash"
+          ? {
+              kind,
+              requestedValue: draft.requestedValue ?? draft.pattern,
+              initialPattern: draft.pattern,
+              currentDecision: "ask",
+              matchedRule: draft.matchedRule,
+              matchedPattern: draft.matchedPattern,
+            }
+          : {
+              kind,
+              pathMatch: draft.pathMatch,
+              context:
+                draft.contexts?.[0] ?? (kind === "read" ? "read" : "write"),
+              requestedValue: draft.requestedValue ?? draft.pattern,
+              initialPattern: draft.pattern,
+              currentDecision: "ask",
+              matchedRule: draft.matchedRule,
+              matchedPattern: draft.matchedPattern,
+              source: { tool: draft.source ?? kind },
+            },
+      );
+    }
+    return candidates;
+  }
+
   function rememberRule({
     draft,
-    ctx: originalContext,
+    ctx,
     pathTraces = [],
   }: {
     readonly draft: PendingRuleChangeDraft;
     readonly ctx: ExtensionContext;
     readonly pathTraces?: readonly BashPathReferenceTrace[];
+  }): RuleRemember {
+    const candidates: RuleRemember["candidates"] = ({
+      patterns,
+      pathTraces: suppliedPathTraces,
+    }) =>
+      askRuleCandidates({
+        draft,
+        patterns,
+        pathTraces: suppliedPathTraces ?? pathTraces,
+      });
+    return Object.assign(
+      rememberAskCandidates({ ctx, candidates, initialDecision: "allow" }),
+      { candidates },
+    );
+  }
+
+  /** Open the ASK rule editor for candidates and save what the user keeps. */
+  function rememberAskCandidates({
+    ctx: originalContext,
+    candidates: candidatesFor,
+    initialDecision,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly candidates: RuleRemember["candidates"];
+    /** The decision each request row opens with. */
+    readonly initialDecision: "allow" | "deny";
   }): RememberDecision {
     let retainedRows: EditableRuleRow[] | undefined;
     let pruneRetainedOnNextInvocation = false;
-    return async ({
-      patterns,
-      pathTraces: suppliedPathTraces,
-      ctx = originalContext,
-    }) => {
-      const traces = suppliedPathTraces ?? pathTraces;
-      const candidates: AskRuleCandidate[] = [];
-      const seen = new Set<string>();
-      // Enforcement evaluates ordinary path policy before command policy, so
-      // retain that same stable ordering in the combined change set.
-      for (const trace of traces) {
-        if (trace.decision !== "ask") continue;
-        const identity = `${trace.kind}\0${trace.context}\0${trace.path}`;
-        if (seen.has(identity)) continue;
-        seen.add(identity);
-        candidates.push({
-          kind: trace.kind,
-          context: trace.context,
-          requestedValue: trace.path,
-          initialPattern: displayPath(trace.path, startupCwd),
-          pathMatch: pathRuleMatchMode({ rule: trace.pathMatches[0]?.item }),
-          currentDecision: "ask",
-          matchedRule: trace.pathMatches[0]
-            ? `${trace.pathMatches[0].item.pattern} → ${trace.pathMatches[0].item.decision}`
-            : undefined,
-          matchedPattern: trace.pathMatches[0]?.item.pattern,
-          source: { tool: "bash", role: `${trace.context} path reference` },
-        });
-      }
-      for (const pattern of patterns ??
-        (draft.kind === "bash" ? [draft.pattern] : [])) {
-        const identity = `bash\0${pattern}`;
-        if (seen.has(identity)) continue;
-        seen.add(identity);
-        candidates.push({
-          kind: "bash",
-          requestedValue: pattern,
-          initialPattern: pattern,
-          currentDecision: "ask",
-        });
-      }
-      if (candidates.length === 0) {
-        const kind = draft.kind;
-        candidates.push(
-          kind === "bash"
-            ? {
-                kind,
-                requestedValue: draft.requestedValue ?? draft.pattern,
-                initialPattern: draft.pattern,
-                currentDecision: "ask",
-                matchedRule: draft.matchedRule,
-                matchedPattern: draft.matchedPattern,
-              }
-            : {
-                kind,
-                pathMatch: draft.pathMatch,
-                context:
-                  draft.contexts?.[0] ?? (kind === "read" ? "read" : "write"),
-                requestedValue: draft.requestedValue ?? draft.pattern,
-                initialPattern: draft.pattern,
-                currentDecision: "ask",
-                matchedRule: draft.matchedRule,
-                matchedPattern: draft.matchedPattern,
-                source: { tool: draft.source ?? kind },
-              },
-        );
-      }
+    return async ({ patterns, pathTraces, ctx = originalContext }) => {
+      const candidates = candidatesFor({ patterns, pathTraces });
       const candidateIdentity = (candidate: AskRuleCandidate): string =>
         `${candidate.kind}\0${candidate.kind === "bash" ? "" : candidate.context}\0${candidate.requestedValue}\0${candidate.kind === "bash" ? "" : (candidate.pathMatch ?? "glob")}`;
       const rows: EditableRuleRow[] = candidates.map((candidate, index) => ({
@@ -1994,7 +2118,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
         kind: candidate.kind,
         pattern: candidate.initialPattern,
         pathMatch: candidate.kind === "bash" ? undefined : candidate.pathMatch,
-        decision: "allow",
+        decision: initialDecision,
         contexts: candidate.kind === "bash" ? undefined : [candidate.context],
         request: candidate,
         origin: "request",
@@ -2625,6 +2749,231 @@ The permissions gate remains loaded and will fail closed until the profile is co
     handler: async (ctx) => await showPosturePicker({ ctx }),
   });
 
+  /** One line naming what a decision group would save. */
+  function decisionGroupSummary({
+    group,
+  }: {
+    readonly group: DecisionGroup;
+  }): string {
+    const { suggestion } = group;
+    const rule =
+      suggestion.kind === "custom"
+        ? `${suggestion.toolName} ${JSON.stringify(suggestion.input) ?? ""}`
+        : suggestion.candidates
+            .map(
+              (candidate) =>
+                `${candidate.kind === "bash" ? "bash" : `${candidate.kind}/${candidate.context}`} ${candidate.initialPattern}`,
+            )
+            .join(" · ");
+    return terminalSafeText({ text: rule });
+  }
+
+  const decisionSignalEmoji = {
+    reviewed: "✅",
+    unreviewed: "❔",
+    conflicting: "⚠️",
+  } as const satisfies Record<DecisionSignal, string>;
+
+  function decisionGroupDescription({
+    group,
+  }: {
+    readonly group: DecisionGroup;
+  }): string {
+    const outcomes = Object.entries(group.outcomes)
+      .map(([outcome, count]) => `${count} ${outcome}`)
+      .join(", ");
+    return terminalSafeText({
+      text: `${group.signal} · ${group.records.length}× (${outcomes}) · ${group.sessions} session${group.sessions === 1 ? "" : "s"} · profile ${group.profile} · last ${group.records[0]?.time.slice(0, 10) ?? ""}`,
+    });
+  }
+
+  /** Open the rule editor for a group; true when a rule was saved. */
+  async function saveFromDecisionGroup({
+    ctx,
+    group,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly group: DecisionGroup;
+  }): Promise<boolean> {
+    const { suggestion } = group;
+    const denied = group.outcomes.deny ?? 0;
+    const remember =
+      suggestion.kind === "custom"
+        ? rememberCustomToolRules({
+            toolName: suggestion.toolName,
+            input: suggestion.input,
+            ctx,
+          })
+        : rememberAskCandidates({
+            ctx,
+            candidates: () => suggestion.candidates,
+            initialDecision:
+              denied * 2 > group.records.length ? "deny" : "allow",
+          });
+    const approval = await remember({ ctx });
+    if (approval.stale)
+      ctx.ui.notify(
+        "The profile changed while the editor was open; nothing was saved. Open the suggestion again.",
+        "warning",
+      );
+    return approval.profileUpdated === true;
+  }
+
+  /** Review one decision group: save a rule, show requests, or dismiss it. */
+  async function reviewDecisionGroup({
+    ctx,
+    group,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly group: DecisionGroup;
+  }): Promise<void> {
+    const saveBlocker =
+      group.profile !== activeProfile
+        ? `Recorded under profile '${group.profile}'; switch to it to save.`
+        : !Object.hasOwn(rawProfileConfig?.profiles ?? {}, activeProfile)
+          ? `Profile '${activeProfile}' is not user-owned, so it cannot be changed.`
+          : undefined;
+    for (;;) {
+      const action = await showPicker({
+        ctx,
+        title: `${decisionSignalEmoji[group.signal]} ${decisionGroupSummary({ group })}`,
+        items: [
+          {
+            name: "save rule",
+            description:
+              saveBlocker ??
+              "Open the rule editor with this suggestion. Choose allow or deny, add guidance, and save.",
+          },
+          {
+            name: "show requests",
+            description: `List the ${Math.min(group.records.length, 5)} most recent requests.`,
+          },
+          {
+            name: "dismiss",
+            description: "Hide this suggestion from future audits.",
+          },
+        ],
+      });
+      if (action === null) return;
+      if (action === "show requests") {
+        ctx.ui.notify(
+          group.records
+            .slice(0, 5)
+            .map((record) =>
+              terminalSafeText({
+                text: `${record.time} ${record.source}→${record.outcome} in ${record.cwd}\n  ${record.request}${record.askRuleGuidance.length > 0 ? `\n  guidance: ${record.askRuleGuidance.join(" | ")}` : ""}`,
+              }),
+            )
+            .join("\n"),
+          "info",
+        );
+        continue;
+      }
+      if (action === "dismiss") {
+        dismissDecisionGroup({ key: group.key });
+        return;
+      }
+      if (saveBlocker) {
+        ctx.ui.notify(saveBlocker, "warning");
+        continue;
+      }
+      if (await saveFromDecisionGroup({ ctx, group })) {
+        // A saved rule answers this group; later requests no longer ask.
+        dismissDecisionGroup({ key: group.key });
+        ctx.ui.notify(`Saved to profile '${activeProfile}'.`, "info");
+        return;
+      }
+    }
+  }
+
+  async function runPostureAudit({
+    ctx,
+    days,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly days: number;
+  }): Promise<void> {
+    const now = new Date();
+    pruneDecisionLog({ now });
+    const log = readDecisionLog({ now, days });
+    if (log.problems.length > 0)
+      ctx.ui.notify(
+        terminalSafeText({
+          text: `Skipped unreadable decision log entries:\n${log.problems.join("\n")}`,
+        }),
+        "warning",
+      );
+    if (log.truncatedFiles.length > 0)
+      ctx.ui.notify(
+        `${log.truncatedFiles.length} session log${log.truncatedFiles.length === 1 ? "" : "s"} reached the size limit; later decisions in ${log.truncatedFiles.length === 1 ? "it were" : "them were"} not recorded.`,
+        "warning",
+      );
+    for (;;) {
+      const audit = auditDecisions({
+        records: log.records,
+        dismissed: readDismissedGroups(),
+      });
+      const footer = `${audit.unsuggestable.length} request${audit.unsuggestable.length === 1 ? "" : "s"} could not become rules; ${audit.dismissedCount} suggestion${audit.dismissedCount === 1 ? "" : "s"} dismissed.`;
+      if (audit.groups.length === 0) {
+        ctx.ui.notify(
+          `No permission decisions to review from the last ${days} day${days === 1 ? "" : "s"}. ${footer}`,
+          "info",
+        );
+        return;
+      }
+      if (!ctx.hasUI) {
+        ctx.ui.notify(
+          [
+            ...audit.groups.map(
+              (group) =>
+                `${decisionSignalEmoji[group.signal]} ${decisionGroupSummary({ group })} — ${decisionGroupDescription({ group })}`,
+            ),
+            footer,
+          ].join("\n"),
+          "info",
+        );
+        return;
+      }
+      const names = audit.groups.map(
+        (group, index) => `${index + 1}. ${decisionGroupSummary({ group })}`,
+      );
+      const selected = await showPicker({
+        ctx,
+        title: `Posture audit · last ${days} day${days === 1 ? "" : "s"} · ${footer}`,
+        items: audit.groups.map((group, index) => ({
+          name: names[index],
+          emoji: decisionSignalEmoji[group.signal],
+          description: decisionGroupDescription({ group }),
+        })),
+      });
+      if (selected === null) return;
+      const group = audit.groups[names.indexOf(selected)];
+      if (!group) throw new Error(`Unknown posture audit item: ${selected}`);
+      await reviewDecisionGroup({ ctx, group });
+    }
+  }
+
+  pi.registerCommand("posture-audit", {
+    description: `Review recorded permission decisions and save rules from them: /posture-audit [days, default ${postureAuditDefaultDays}]`,
+    handler: async (args, ctx) => {
+      const requested = args.trim();
+      const days =
+        requested === "" ? postureAuditDefaultDays : Number(requested);
+      if (
+        !Number.isInteger(days) ||
+        days < 1 ||
+        days > decisionLogRetentionDays
+      ) {
+        ctx.ui.notify(
+          `Days must be a whole number from 1 to ${decisionLogRetentionDays}: ${terminalSafeText({ text: requested })}`,
+          "error",
+        );
+        return;
+      }
+      await runPostureAudit({ ctx, days });
+    },
+  });
+
   pi.registerCommand("sandbox", {
     description: "Show the active sandbox posture",
     handler: async (_args, ctx) => await showSandboxStatus({ ctx }),
@@ -3030,11 +3379,16 @@ The permissions gate remains loaded and will fail closed until the profile is co
     // complete boundary from the immutable tool input, including scope and
     // protected-search rewriting.
     const originalInput = structuredClone(event.input);
+    const recordDecision = gateDecisionRecorder({
+      ctx,
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+    });
     // A current local save may intentionally leave another request row as ASK.
     // Preserve only that operation's local callback across its top-level retry;
     // external changes return stale before a callback result is accepted.
-    let rememberedBashRule: RememberDecision | undefined;
-    let rememberedPathRule: RememberDecision | undefined;
+    let rememberedBashRule: RuleRemember | undefined;
+    let rememberedPathRule: RuleRemember | undefined;
     let rememberedCustomRule: RememberDecision | undefined;
     for (let attempt = 0; attempt < maxOperationEvaluationAttempts; attempt++) {
       // Pi executes the same args object it passes as event.input, so a
@@ -3133,6 +3487,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             activePolicy: policy,
             implicitAskDecision,
             posture: currentPosture,
+            recordDecision,
             allowUnsandboxed: subagentPermissibleRules === undefined,
             remember: (rememberedBashRule ??= rememberRule({
               draft: { kind: "bash", pattern: event.input.command },
@@ -3207,6 +3562,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             startupCwd,
             scopeRules: subagentPermissibleRules,
             posture: currentPosture,
+            recordDecision,
             ctx,
             // Durable authoring is offered only for a writable local profile;
             // Allow once and Reject never depend on it.
@@ -3313,6 +3669,17 @@ The permissions gate remains loaded and will fail closed until the profile is co
           const approval = await confirmOrBlock({
             ctx,
             posture: currentPosture,
+            audit: {
+              request: absolutePath,
+              suggestion: {
+                kind: "rules",
+                candidates: pathRule.candidates({}),
+              },
+              askRuleGuidance: askRuleGuidance({
+                rules: [policyDecision.rule],
+              }),
+              record: recordDecision,
+            },
             kind: readsPath ? "read" : "write",
             title: `${readsPath ? "Read" : "Write"} path permission request`,
             message: `${terminalSafeText({ text: event.toolName })} wants to access:\n${terminalSafeText({ text: absolutePath })}${policyDecision.reachedPath === absolutePath ? "" : `\n\n${reachedPathHeading}\n${terminalSafeText({ text: policyDecision.reachedPath })}`}\n\nMatched policy path:\n${terminalSafeText({ text: matchPath })}`,
@@ -3367,6 +3734,7 @@ export async function gateBash({
   activePolicy,
   implicitAskDecision,
   posture,
+  recordDecision,
   remember,
   refreshAfterUiAwait,
   allowUnsandboxed = true,
@@ -3380,7 +3748,8 @@ export async function gateBash({
   readonly implicitAskDecision: ImplicitAskDecision;
   /** Reads the posture that resolves ASKs left after composition. */
   readonly posture: PostureReader;
-  readonly remember?: RememberDecision;
+  readonly recordDecision: RecordGateDecision;
+  readonly remember: RuleRemember;
   readonly refreshAfterUiAwait?: RefreshAfterUiAwait;
 }) {
   const resolved = decideBash({
@@ -3410,6 +3779,15 @@ export async function gateBash({
     const approval = await confirmOrBlock({
       ctx,
       posture,
+      audit: {
+        request: command,
+        suggestion: {
+          kind: "none",
+          reason: "The command could not be parsed completely.",
+        },
+        askRuleGuidance: [],
+        record: recordDecision,
+      },
       kind: "bash",
       title: parseErrorBashPermissionTitle,
       message: formatBashAskMessage({
@@ -3437,9 +3815,47 @@ export async function gateBash({
   }
 
   const { askPaths } = resolution;
+  const askRules = [
+    ...new Set([
+      pathDecision?.rule,
+      ...askPaths.map((trace) => trace.pathMatches[0]?.item),
+      ...decisions
+        .filter(({ decision }) => decision === "ask")
+        .map(({ rule }) => rule),
+    ]),
+  ];
+  // Any unresolved opaque/dynamic path is required for this request but
+  // cannot be represented truthfully as a durable rule.
+  const unsavableReason =
+    parseErrors.length > 0
+      ? "The command could not be parsed completely."
+      : evaluation.nonAuthorableAsks.length > 0
+        ? "The command reaches paths that cannot be resolved to a rule."
+        : !decisions.some(({ decision }) => decision === "ask") &&
+            askPaths.length === 0
+          ? "No rule in the profile asked for this command."
+          : undefined;
+  const rememberRequest = {
+    patterns: commands.filter(
+      (_item, index) => decisions[index]?.decision === "ask",
+    ),
+    pathTraces: askPaths,
+  };
   const approval = await confirmOrBlock({
     ctx,
     posture,
+    audit: {
+      request: command,
+      suggestion:
+        unsavableReason === undefined
+          ? {
+              kind: "rules",
+              candidates: remember.candidates(rememberRequest),
+            }
+          : { kind: "none", reason: unsavableReason },
+      askRuleGuidance: askRuleGuidance({ rules: askRules }),
+      record: recordDecision,
+    },
     kind: "bash",
     title: explicitBashPermissionTitle,
     message: formatBashAskMessage({
@@ -3448,21 +3864,8 @@ export async function gateBash({
       implicitAskDecision,
     }),
     remember:
-      parseErrors.length === 0 &&
-      remember &&
-      // Any unresolved opaque/dynamic path is required for this request but
-      // cannot be represented truthfully as a durable rule.
-      evaluation.nonAuthorableAsks.length === 0 &&
-      (decisions.some(({ decision }) => decision === "ask") ||
-        askPaths.length > 0)
-        ? ({ ctx }) =>
-            remember({
-              ctx,
-              patterns: commands.filter(
-                (_item, index) => decisions[index]?.decision === "ask",
-              ),
-              pathTraces: askPaths,
-            })
+      unsavableReason === undefined
+        ? ({ ctx }) => remember({ ctx, ...rememberRequest })
         : undefined,
     refreshAfterUiAwait,
   });
@@ -3482,15 +3885,7 @@ export async function gateBash({
           ? `Bash path reference was not approved: ${pathDecision.path}`
           : `Command was not approved: ${command}`,
       approval,
-      rules: [
-        ...new Set([
-          pathDecision?.rule,
-          ...askPaths.map((trace) => trace.pathMatches[0]?.item),
-          ...decisions
-            .filter(({ decision }) => decision === "ask")
-            .map(({ rule }) => rule),
-        ]),
-      ],
+      rules: askRules,
     }),
   };
 }
@@ -3512,10 +3907,12 @@ async function gateCustomTool({
   startupCwd,
   scopeRules,
   posture,
+  recordDecision,
   ctx,
   remember,
   refreshAfterUiAwait,
 }: {
+  readonly recordDecision: RecordGateDecision;
   readonly toolName: string;
   readonly input: unknown;
   readonly policy: ProfilePolicy;
@@ -3546,6 +3943,18 @@ async function gateCustomTool({
     const approval = await confirmOrBlock({
       ctx,
       posture,
+      audit: {
+        request: terminalSafeText({ text: JSON.stringify(input) ?? "" }),
+        suggestion:
+          decided.askPaths.length === 0
+            ? customToolSuggestion({ toolName, input })
+            : {
+                kind: "none",
+                reason: "A custom-tool rule cannot satisfy a path rule's ASK.",
+              },
+        askRuleGuidance: askRuleGuidance({ rules: [matchedRule] }),
+        record: recordDecision,
+      },
       kind: "custom",
       title: `Allow ${terminalSafeText({ text: toolName })}?`,
       message: formatCustomToolAskMessage({
@@ -3685,23 +4094,60 @@ function hasOwnProtoKey({ value }: { readonly value: unknown }): boolean {
  */
 async function confirmOrBlock({
   posture,
+  audit,
   ...options
 }: Parameters<typeof showPermissionInteraction>[0] & {
   /** Read at decision time; required so no caller can forget it. */
   readonly posture: PostureReader;
+  /** Required so every decision reaches the decision log. */
+  readonly audit: GateAudit;
 }): Promise<Approval> {
   const current = posture();
-  if (current === "allow") return { approved: true };
-  if (current === "deny") return { approved: false, postureDenied: true };
-  if (!options.ctx.hasUI) return { approved: false };
-  return await withPermissionInteraction({
+  const record = ({
+    source,
+    outcome,
+  }: Pick<DecisionRecordInput, "source" | "outcome">): void =>
+    audit.record({
+      kind: options.kind,
+      request: audit.request,
+      suggestion: audit.suggestion,
+      askRuleGuidance: [...audit.askRuleGuidance],
+      posture: current ?? null,
+      source,
+      outcome,
+    });
+  if (current === "allow") {
+    record({ source: "posture", outcome: "allow" });
+    return { approved: true };
+  }
+  if (current === "deny") {
+    record({ source: "posture", outcome: "deny" });
+    return { approved: false, postureDenied: true };
+  }
+  if (!options.ctx.hasUI) {
+    record({ source: "no-ui", outcome: "deny" });
+    return { approved: false };
+  }
+  const approval = await withPermissionInteraction({
     ctx: options.ctx,
     run: ({ ctx }) => showPermissionInteraction({ ...options, ctx }),
   });
+  const outcome = userOutcome({ approval });
+  if (outcome) record({ source: "user", outcome });
+  return approval;
 }
 
-/** Selects the prompt's heading and remember wording; never inferred from text. */
-type PermissionRequestKind = "bash" | "read" | "write" | "custom";
+/** What the user decided at a prompt; undefined when the answer did not count. */
+function userOutcome({
+  approval,
+}: {
+  readonly approval: Approval;
+}): DecisionOutcome | undefined {
+  if (approval.stale || approval.refreshFailed || approval.back)
+    return undefined;
+  if (approval.profileUpdated) return "saved-rule";
+  return approval.approved ? "allow-once" : "deny";
+}
 
 export const permissionRequestHeadings = {
   bash: "⚙️ Bash command permission request",

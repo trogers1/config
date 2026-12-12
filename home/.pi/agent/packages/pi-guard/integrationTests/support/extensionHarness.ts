@@ -957,9 +957,10 @@ export function createExtensionHarness(
       getEntries: () => entries,
       getSessionId: () => "guard-harness-session",
       getSessionFile: () => undefined,
+      getLeafId: () => entries.at(-1)?.id ?? null,
     } satisfies Pick<
       ExtensionContext["sessionManager"],
-      "getEntries" | "getSessionId" | "getSessionFile"
+      "getEntries" | "getSessionId" | "getSessionFile" | "getLeafId"
     >);
 
   const context = {

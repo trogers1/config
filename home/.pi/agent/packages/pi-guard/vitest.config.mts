@@ -12,6 +12,7 @@ export default defineConfig({
     // 5 s / 10 s defaults fail them at random on a loaded machine; a real
     // hang still fails, only later.
     testTimeout: 30_000,
+    setupFiles: ["./integrationTests/support/decisionLogSetup.ts"],
     hookTimeout: 60_000,
   },
 });

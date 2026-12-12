@@ -390,6 +390,44 @@ const readPathRuleSchema = Type.Object(
 );
 const writePathRuleSchema = pathRuleSchema(writePathContextSchema);
 
+/**
+ * One rule an ASK prompt offers to save, before the user edits it. It is
+ * plain data so a recorded decision can reopen the same editor later.
+ */
+export const askRuleCandidateSchema = Type.Union([
+  Type.Object(
+    {
+      kind: Type.Literal("bash"),
+      requestedValue: Type.String(),
+      initialPattern: Type.String(),
+      currentDecision: Type.Literal("ask"),
+      matchedRule: Type.Optional(Type.String()),
+      /** Exact persisted pattern identity used by context-aware replacement. */
+      matchedPattern: Type.Optional(Type.String()),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      kind: Type.Union([Type.Literal("read"), Type.Literal("write")]),
+      pathMatch: readPathRuleSchema.properties.pathMatch,
+      context: Type.Union([readPathContextSchema, writePathContextSchema]),
+      requestedValue: Type.String(),
+      initialPattern: Type.String(),
+      currentDecision: Type.Literal("ask"),
+      matchedRule: Type.Optional(Type.String()),
+      /** Exact persisted pattern identity used by context-aware replacement. */
+      matchedPattern: Type.Optional(Type.String()),
+      source: Type.Object(
+        { tool: Type.String(), role: Type.Optional(Type.String()) },
+        { additionalProperties: false },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type AskRuleCandidate = Static<typeof askRuleCandidateSchema>;
+
 const sandboxPathArrayNameSchema = Type.Union([
   Type.Literal("extraWritePaths"),
   Type.Literal("extraDenyReadPaths"),
