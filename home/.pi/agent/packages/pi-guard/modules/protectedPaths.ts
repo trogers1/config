@@ -5,7 +5,10 @@ import { dependencyCacheProtectedRules } from "./dependencyCaches";
 import type { ProtectedPathRule } from "./policyHelpers";
 import { runtimeRequirementDefinition } from "./runtimeRequirements";
 import type { RuntimeInputs } from "./runtimeInputs";
-import { decisionLogDirectoryName } from "./decisionLog";
+import {
+  decisionLogDefaultDirectory,
+  decisionLogDirectoryName,
+} from "./decisionLog";
 
 const goRuntimeProtectedPaths = runtimeRequirementDefinition({
   name: "go-toolchain-cache",
@@ -45,8 +48,27 @@ export function defaultProtectedPathRules({
     decision: "deny" as const,
     guidance: credentialGuidance,
   }));
+  // Literal paths give the kernel sandbox a root to deny (it roots globs at
+  // the startup directory); the globs below cover other homes at the gate.
+  const decisionLogDirectory = decisionLogDefaultDirectory({
+    home: runtime.home,
+  });
+  const decisionLogProtectedRules = [
+    ...new Set(
+      [
+        decisionLogDirectory,
+        // The directory is created on the first recorded decision.
+        canonicalPath({ filePath: decisionLogDirectory }),
+      ].flatMap((directory) => [directory, `${directory}/**`]),
+    ),
+  ].map((pattern) => ({
+    pattern,
+    decision: "deny" as const,
+    guidance: decisionLogGuidance,
+  }));
   return [
     ...credentialProtectedRules,
+    ...decisionLogProtectedRules,
     {
       pattern: "**/.pi/agent/auth.json",
       decision: "deny",

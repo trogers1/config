@@ -6,7 +6,11 @@ import { createPane, paneExists, requireTmux } from "./tmux.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { requireActiveProviderExtensions } from "./provider-extensions.ts";
 import { postureEnvironmentVariable, postureOff } from "../../../pi-guard/modules/posture.ts";
-import { parentSessionEnvironmentVariable } from "../../../pi-guard/modules/sessionLineage.ts";
+import {
+	decisionLogDirectoryEnvironmentVariable,
+	parentSessionEnvironmentVariable,
+	subagentSessionEnvironmentVariable,
+} from "../../../pi-guard/modules/sessionLineage.ts";
 import { addChild, loadRegistry, registryPath, updateChild } from "./registry.ts";
 import {
 	atomicJsonWrite,
@@ -106,7 +110,7 @@ export function buildChildCommand({
 		// tmux may retain a stale PATH; use the running parent's executable search path.
 		PATH: parentPath,
 		PI_SUBAGENT_DEPTH: "1",
-		PI_SUBAGENT_SESSION_ID: sessionId,
+		[subagentSessionEnvironmentVariable]: sessionId,
 		[parentSessionEnvironmentVariable]: parentSessionId,
 		PI_SUBAGENT_PROFILE: loadout.profile ?? "",
 		PI_SUBAGENT_LOADOUT: loadoutPath,
@@ -122,6 +126,10 @@ export function buildChildCommand({
 	// approved arguments literal: only this fixed exec expression is shell code.
 	return [
 		"/usr/bin/env",
+		// The decision-log override is test-only; a value left in the tmux
+		// server environment must not move a child's log.
+		"-u",
+		decisionLogDirectoryEnvironmentVariable,
 		...Object.entries(env).map(([key, value]) => `${key}=${value}`),
 		"/bin/zsh",
 		"-c",

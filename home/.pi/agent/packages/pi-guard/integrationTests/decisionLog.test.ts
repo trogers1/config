@@ -2,22 +2,41 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decisionLogMessages, postureAuditMessages } from "../extensions/guard";
 import {
-  decisionLogDirectoryEnvironmentVariable,
+  customToolSuggestionMaxBytes,
+  decisionLogDefaultDirectory,
   decisionLogDirectoryName,
+  decisionLogLabel,
   decisionLogMaxFileBytes,
   decisionLogRetentionDays,
+  postureAuditDefaultDays,
 } from "../modules/decisionLog";
-import { postureEnvironmentVariable } from "../modules/posture";
+import type { DecisionRecord } from "../modules/decisionLog";
+import { policyConfig } from "../modules/policy";
+import type { ProfileConfigFile } from "../modules/policyHelpers";
+import { postureEnvironmentVariable, postureNames } from "../modules/posture";
+import { unsafePrivateStatePathMessage } from "../modules/privateState";
+import { defaultProtectedPathRules } from "../modules/protectedPaths";
+import { parseRuntimeInputs } from "../modules/runtimeInputs";
+import { translatePolicy } from "../modules/sandbox.lib";
+import {
+  decisionLogDirectoryEnvironmentVariable,
+  parentSessionEnvironmentVariable,
+} from "../modules/sessionLineage";
 import {
   createExtensionHarness,
+  harnessSessionId,
   lastCallArgument,
 } from "./support/extensionHarness";
 import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
+  customToolScenario,
   denyChoice,
+  durableDecisions,
   installProfileUpdateFixture,
+  saveBashDecision,
   trackTemporaryDirectory,
   writeConfig,
 } from "./support/profileUpdateTestSupport";
@@ -26,9 +45,36 @@ installProfileUpdateFixture({});
 
 const askedCommand = "echo audit-check";
 const guidance = "Ask before echoing audit checks.";
-/** The harness's session id names the log file. */
-const harnessSessionId = "guard-harness-session";
+const deploy = customToolScenario({});
+const fixtureProfile = "current";
 let logDirectory = "";
+
+/** The fixture profile: asks for the echo command and staging deploys. */
+function fixtureConfig({
+  defaultProfile = fixtureProfile,
+}: {
+  readonly defaultProfile?: string;
+} = {}): ProfileConfigFile {
+  return {
+    defaultProfile,
+    profiles: {
+      [fixtureProfile]: {
+        description: "Decision log fixture",
+        extends: ["builtin:default"],
+        tools: {
+          bash: [{ pattern: askedCommand, decision: "ask", guidance }],
+          [deploy.toolName]: [
+            {
+              decision: "ask",
+              match: { environment: deploy.input.environment },
+            },
+          ],
+        },
+      },
+      other: { description: "Another profile", extends: ["builtin:default"] },
+    },
+  };
+}
 
 beforeEach(() => {
   vi.stubEnv(postureEnvironmentVariable, "");
@@ -37,18 +83,7 @@ beforeEach(() => {
   logDirectory = path.join(parent, "decisions");
   vi.stubEnv(decisionLogDirectoryEnvironmentVariable, logDirectory);
   process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
-    config: {
-      defaultProfile: "current",
-      profiles: {
-        current: {
-          description: "Decision log fixture",
-          extends: ["builtin:default"],
-          tools: {
-            bash: [{ pattern: askedCommand, decision: "ask", guidance }],
-          },
-        },
-      },
-    },
+    config: fixtureConfig(),
   });
 });
 
@@ -75,13 +110,16 @@ function loggedLines(): unknown[] {
 
 async function startHarness({
   posture = "",
+  hasUI = true,
 }: {
   readonly posture?: string;
+  readonly hasUI?: boolean;
 } = {}) {
   vi.stubEnv(postureEnvironmentVariable, posture);
   const harness = createExtensionHarness({
     extensionTools: otherExtensionTools,
-    interactiveUi: true,
+    interactiveUi: hasUI,
+    hasUI,
   });
   await harness.start();
   return harness;
@@ -101,7 +139,7 @@ describe("decision log", () => {
         type: "decision",
         sessionId: harnessSessionId,
         parentSessionId: null,
-        profile: "current",
+        profile: fixtureProfile,
         posture: "deny",
         source: "posture",
         outcome: "deny",
@@ -157,25 +195,164 @@ describe("decision log", () => {
     ]);
   });
 
+  it.each(durableDecisions)(
+    "records a %s rule saved at the prompt as that saved decision",
+    async (decision) => {
+      const harness = await startHarness();
+      await saveBashDecision({ harness, command: askedCommand, decision });
+      expect(loggedLines()).toEqual([
+        expect.objectContaining({
+          source: "user",
+          outcome: `saved-${decision}`,
+        }),
+      ]);
+    },
+  );
+
+  it("records a request no one could answer as decided without a UI", async () => {
+    const harness = await startHarness({ hasUI: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    expect(result?.block).toBe(true);
+    expect(loggedLines()).toEqual([
+      expect.objectContaining({ source: "no-ui", outcome: "deny" }),
+    ]);
+  });
+
+  it("records a custom-tool request as its raw input with a replayable suggestion", async () => {
+    const harness = await startHarness({ posture: "allow" });
+    await harness.callToolDecisivelyWithoutPrompt(deploy);
+    expect(loggedLines()).toEqual([
+      expect.objectContaining({
+        kind: "custom",
+        toolName: deploy.toolName,
+        request: JSON.stringify(deploy.input),
+        suggestion: {
+          kind: "custom",
+          toolName: deploy.toolName,
+          input: deploy.input,
+        },
+      }),
+    ]);
+  });
+
+  it("keeps no suggestion for a custom-tool input over 16 KiB", async () => {
+    const harness = await startHarness({ posture: "allow" });
+    await harness.callToolDecisivelyWithoutPrompt({
+      toolName: deploy.toolName,
+      input: {
+        ...deploy.input,
+        notes: "n".repeat(customToolSuggestionMaxBytes),
+      },
+    });
+    const lines = loggedLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ suggestion: { kind: "none" } });
+  });
+
   it("names the launching session in a subagent child's records", async () => {
-    vi.stubEnv("PI_SUBAGENT_PARENT_SESSION_ID", "parent-session");
+    const parentSessionId = "parent-session";
+    vi.stubEnv(parentSessionEnvironmentVariable, parentSessionId);
     const harness = await startHarness({ posture: "deny" });
     await harness.callToolDecisivelyWithoutPrompt({
       toolName: "bash",
       input: { command: askedCommand },
     });
     expect(loggedLines()).toEqual([
-      expect.objectContaining({ parentSessionId: "parent-session" }),
+      expect.objectContaining({ parentSessionId }),
     ]);
   });
 
-  it("fails closed when the log directory is writable by others", async () => {
+  it("skips recording a malformed launching session id with a warning", async () => {
+    const malformed = "../parent";
+    vi.stubEnv(parentSessionEnvironmentVariable, malformed);
+    const harness = await startHarness({ posture: "deny" });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    expect(result?.block).toBe(true);
+    expect(loggedLines()).toEqual([]);
+    const skipped = decisionLogMessages.skipped({ action: "record" });
+    const parentSessionField: keyof DecisionRecord = "parentSessionId";
+    expect(
+      harness.ui.notify.mock.calls.filter(
+        ([message]) =>
+          String(message).startsWith(skipped) &&
+          String(message).includes(parentSessionField),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each(postureNames)(
+    "under a %s posture, an unsafe log directory skips recording with one warning and keeps the decision",
+    async (posture) => {
+      fs.mkdirSync(logDirectory, { mode: 0o700 });
+      fs.chmodSync(logDirectory, 0o770);
+      const unsafe = unsafePrivateStatePathMessage({
+        label: decisionLogLabel,
+        file: logDirectory,
+      });
+      const unsafeWarnings = (
+        harness: Awaited<ReturnType<typeof startHarness>>,
+      ) =>
+        harness.ui.notify.mock.calls.filter(([message]) =>
+          String(message).includes(unsafe),
+        );
+      // Session start prunes the same directory; it warns instead of failing.
+      const harness = await startHarness({ posture });
+      expect(unsafeWarnings(harness)).toHaveLength(1);
+
+      for (const command of [askedCommand, askedCommand]) {
+        const result = await harness.callToolDecisivelyWithoutPrompt({
+          toolName: "bash",
+          input: { command },
+        });
+        expect(result?.block ?? false).toBe(posture === "deny");
+      }
+      // Prune and record report distinct problems; repeats stay silent.
+      expect(unsafeWarnings(harness)).toHaveLength(2);
+      expect(fs.readdirSync(logDirectory)).toEqual([]);
+
+      // The audit refuses to read a log that could have been planted.
+      await expect(
+        harness.runCommand({ name: "posture-audit" }),
+      ).rejects.toThrow(unsafe);
+    },
+  );
+
+  it("never appends to or reads a log file linked to another file", async () => {
+    const elsewhere = fs.mkdtempSync(
+      path.join(os.tmpdir(), "pi-guard-linked-"),
+    );
+    trackTemporaryDirectory({ directory: elsewhere });
+    const victim = path.join(elsewhere, "private-config");
+    const contents = "Host example\n";
+    fs.writeFileSync(victim, contents, { mode: 0o600 });
     fs.mkdirSync(logDirectory, { mode: 0o700 });
-    fs.chmodSync(logDirectory, 0o770);
-    const harness = await startHarness({ posture: "allow" });
-    await expect(
-      harness.callTool({ toolName: "bash", input: { command: askedCommand } }),
-    ).rejects.toThrow(`Unsafe decision log path: ${logDirectory}`);
+    fs.linkSync(victim, todayFile());
+    const unsafe = unsafePrivateStatePathMessage({
+      label: decisionLogLabel,
+      file: todayFile(),
+    });
+
+    const harness = await startHarness({ posture: "deny" });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    expect(result?.block).toBe(true);
+    expect(fs.readFileSync(victim, "utf8")).toBe(contents);
+    expect(
+      harness.ui.notify.mock.calls.filter(([message]) =>
+        String(message).includes(unsafe),
+      ),
+    ).toHaveLength(1);
+    await expect(harness.runCommand({ name: "posture-audit" })).rejects.toThrow(
+      unsafe,
+    );
   });
 
   it("ends a full session file with one truncation marker", async () => {
@@ -195,11 +372,10 @@ describe("decision log", () => {
     ]);
 
     await harness.runCommand({ name: "posture-audit" });
-    expect(
-      harness.ui.notify.mock.calls.some(([message]) =>
-        String(message).includes("reached the size limit"),
-      ),
-    ).toBe(true);
+    expect(harness.ui.notify).toHaveBeenCalledWith(
+      postureAuditMessages.truncated({ files: 1 }),
+      "warning",
+    );
   });
 
   it("deletes record files older than the retention period at session start", async () => {
@@ -215,6 +391,42 @@ describe("decision log", () => {
     expect(fs.existsSync(oldFile)).toBe(false);
   });
 
+  // Linux cannot enforce glob protected-path rules, so sandboxed built-in
+  // profiles are unavailable there whatever this rule says.
+  it.runIf(process.platform === "darwin")(
+    "gives the kernel sandbox the home log directory to deny, as given and through links",
+    () => {
+      // The temporary directory sits behind a link on macOS (/var is
+      // /private/var), and the log directory does not exist yet.
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-home-"));
+      trackTemporaryDirectory({ directory: home });
+      const runtime = parseRuntimeInputs({
+        unverifiedInputs: { home, agentDir: path.join(home, ".pi", "agent") },
+      });
+      const directory = decisionLogDefaultDirectory({ home });
+      const canonical = decisionLogDefaultDirectory({
+        home: fs.realpathSync(home),
+      });
+      expect(canonical).not.toBe(directory);
+
+      const result = translatePolicy(
+        {
+          ...policyConfig.profiles["builtin:default"].policy,
+          protectedPathRules: defaultProtectedPathRules({ runtime }),
+          // A writable home, so only the protected rules keep writes out.
+          sandbox: { network: "deny", extraWritePaths: [home] },
+        },
+        "sandboxed",
+        process.cwd(),
+      );
+      if (result.kind !== "active") throw new Error(result.reason);
+      for (const root of [directory, canonical]) {
+        expect(result.spec.filesystem.readDenyRoots).toContain(root);
+        expect(result.spec.filesystem.writeDenyRoots).toContain(root);
+      }
+    },
+  );
+
   it("is a protected path that agents cannot read", async () => {
     const harness = await startHarness({ posture: "allow" });
     const logFile = path.join(
@@ -226,6 +438,7 @@ describe("decision log", () => {
     );
     for (const request of [
       { toolName: "read", input: { path: logFile } },
+      { toolName: "write", input: { path: logFile, content: "{}" } },
       { toolName: "bash", input: { command: `cat ${logFile}` } },
     ]) {
       const result = await harness.callToolDecisivelyWithoutPrompt(request);
@@ -271,26 +484,306 @@ describe("/posture-audit", () => {
     ).toBe(true);
   });
 
-  it("saves a rule from a group so the request no longer asks, and hides the group", async () => {
-    await recordDecisions({ postures: ["allow", "allow"] });
-    const harness = await startHarness();
+  /**
+   * Open the only group and save the rule editor as it opens; returns the
+   * group list as it rendered.
+   */
+  async function saveOnlyGroup({
+    harness,
+  }: {
+    readonly harness: Awaited<ReturnType<typeof startHarness>>;
+  }): Promise<string> {
     const audit = harness.runCommand({ name: "posture-audit" });
     const groups = await harness.ui.waitForCustomModal();
-    expect(groups.render().join("\n")).toContain("unreviewed");
+    const rendered = groups.render().join("\n");
     groups.press("Enter");
     const actions = await harness.ui.waitForCustomModal();
     actions.type("save rule");
     actions.press("Enter");
     (await harness.ui.waitForRuleForm()).press("Enter");
     await audit;
-    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toContain(
-      "No permission decisions to review",
-    );
+    return rendered;
+  }
 
+  const nothingLeft = postureAuditMessages.nothingToReview({
+    days: postureAuditDefaultDays,
+    footer: postureAuditMessages.footer({
+      unsuggestable: 0,
+      resolved: 1,
+      dismissed: 0,
+    }),
+  });
+
+  it("opens a group the user approved on allow, and the saved rule resolves it", async () => {
+    const recorder = await startHarness();
+    const allowed = recorder.callTool({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    (await recorder.ui.waitForPermissionChoice()).choose(allowOnceChoice);
+    await allowed;
+    await recorder.dispose();
+
+    const harness = await startHarness();
+    await saveOnlyGroup({ harness });
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      nothingLeft,
+    );
     await harness.callToolWithoutPrompt({
       toolName: "bash",
       input: { command: askedCommand },
     });
+  });
+
+  it.each([
+    {
+      name: "bash",
+      record: { toolName: "bash", input: { command: askedCommand } },
+    },
+    { name: "custom-tool", record: deploy },
+  ])(
+    "opens a $name group only a posture decided on deny",
+    async ({ record }) => {
+      for (const posture of ["allow", "allow"]) {
+        const recorder = await startHarness({ posture });
+        await recorder.callToolDecisivelyWithoutPrompt(record);
+        await recorder.dispose();
+      }
+      const harness = await startHarness();
+      expect(await saveOnlyGroup({ harness })).toContain("unreviewed");
+      expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+        nothingLeft,
+      );
+      const result = await harness.callToolDecisivelyWithoutPrompt(record);
+      expect(result?.block).toBe(true);
+    },
+  );
+
+  it("never removes a rule changed since the request was recorded", async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "pi-guard-audit-paths-"),
+    );
+    trackTemporaryDirectory({ directory });
+    const recorded = path.join(directory, "recorded.txt");
+    const sibling = path.join(directory, "sibling.txt");
+    fs.writeFileSync(recorded, "");
+    fs.writeFileSync(sibling, "");
+    const pathConfig = ({
+      readPaths,
+    }: {
+      readonly readPaths: NonNullable<
+        ProfileConfigFile["profiles"][string]["readPaths"]
+      >;
+    }): ProfileConfigFile => ({
+      defaultProfile: fixtureProfile,
+      profiles: {
+        [fixtureProfile]: {
+          description: "Decision log path fixture",
+          extends: ["builtin:default"],
+          readPaths,
+        },
+      },
+    });
+    const subtree = `${directory}/**`;
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: pathConfig({
+        readPaths: [{ pattern: subtree, decision: "ask", contexts: ["read"] }],
+      }),
+    });
+    const recorder = await startHarness({ posture: "allow" });
+    await recorder.callToolDecisivelyWithoutPrompt({
+      toolName: "read",
+      input: { path: recorded },
+    });
+    await recorder.dispose();
+    expect(loggedLines()).toEqual([
+      expect.objectContaining({
+        kind: "read",
+        suggestion: {
+          kind: "rules",
+          candidates: [
+            expect.objectContaining({
+              kind: "read",
+              context: "read",
+              requestedValue: recorded,
+              matchedPattern: subtree,
+            }),
+          ],
+        },
+      }),
+    ]);
+
+    // The user denies the directory, but still asks for the recorded file.
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: pathConfig({
+        readPaths: [
+          { pattern: subtree, decision: "deny", contexts: ["read"] },
+          { pattern: recorded, decision: "ask", contexts: ["read"] },
+        ],
+      }),
+    });
+    const harness = await startHarness();
+    await saveOnlyGroup({ harness });
+
+    // The save replaced the file's ASK, not the directory's deny.
+    const read = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "read",
+      input: { path: recorded },
+    });
+    expect(read?.block).toBe(true);
+    const siblingRead = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "read",
+      input: { path: sibling },
+    });
+    expect(siblingRead?.block).toBe(true);
+  });
+
+  it("offers a Bash row for the request itself, never a recorded pattern", async () => {
+    const otherCommand = "echo unrelated";
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: fixtureProfile,
+        profiles: {
+          [fixtureProfile]: {
+            description: "Decision log fixture with a catch-all deny",
+            extends: ["builtin:default"],
+            tools: {
+              bash: [
+                { pattern: "*", decision: "deny" },
+                { pattern: askedCommand, decision: "ask" },
+              ],
+            },
+          },
+        },
+      },
+    });
+    await recordDecisions({ postures: ["allow"] });
+    // A planted record: a broad pattern for a request that still asks,
+    // claimed as approved by the user so the editor would open on allow.
+    const planted = fs
+      .readFileSync(todayFile(), "utf8")
+      .replace(
+        `"initialPattern":${JSON.stringify(askedCommand)}`,
+        `"initialPattern":"*"`,
+      )
+      .replace(`"source":"posture"`, `"source":"user"`)
+      .replace(`"outcome":"allow"`, `"outcome":"allow-once"`);
+    expect(planted).toContain(`"initialPattern":"*"`);
+    fs.writeFileSync(todayFile(), planted);
+
+    const harness = await startHarness();
+    expect(await saveOnlyGroup({ harness })).toContain("reviewed");
+    // The saved allow covers only the request; the catch-all deny stays.
+    await harness.callToolWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    const other = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: otherCommand },
+    });
+    expect(other?.block).toBe(true);
+  });
+
+  it("opens a conflicting group on deny", async () => {
+    const recorder = await startHarness();
+    const allowed = recorder.callTool({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    (await recorder.ui.waitForPermissionChoice()).choose(allowOnceChoice);
+    await allowed;
+    await recorder.dispose();
+    await recordDecisions({ postures: ["deny"] });
+
+    const harness = await startHarness();
+    expect(await saveOnlyGroup({ harness })).toContain("conflicting");
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+    expect(result?.block).toBe(true);
+  });
+
+  it("refuses to save to a profile the user does not own", async () => {
+    // No user profiles: the session runs the shipped default profile.
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: { profiles: {} },
+    });
+    await recordDecisions({ postures: ["allow"] });
+    const profile = "builtin:default";
+    expect(loggedLines()).toEqual([expect.objectContaining({ profile })]);
+
+    const harness = await startHarness();
+    const audit = harness.runCommand({ name: "posture-audit" });
+    (await harness.ui.waitForCustomModal()).press("Enter");
+    const actions = await harness.ui.waitForCustomModal();
+    actions.type("save rule");
+    actions.press("Enter");
+    const afterBlockedSave = await harness.ui.waitForCustomModal();
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      postureAuditMessages.notUserOwned({ profile }),
+    );
+    afterBlockedSave.press("Escape");
+    (await harness.ui.waitForCustomModal()).press("Escape");
+    await audit;
+  });
+
+  it("hides a group the current profile already decides", async () => {
+    await recordDecisions({ postures: ["allow"] });
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: fixtureProfile,
+        profiles: {
+          [fixtureProfile]: {
+            description: "Decision log fixture, now decided",
+            extends: ["builtin:default"],
+            tools: { bash: [{ pattern: askedCommand, decision: "deny" }] },
+          },
+        },
+      },
+    });
+    const harness = await startHarness();
+    await harness.runCommand({ name: "posture-audit" });
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      nothingLeft,
+    );
+  });
+
+  it("refuses to save a group recorded under another profile and shows where requests came from", async () => {
+    await recordDecisions({ postures: ["allow"] });
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: fixtureConfig({ defaultProfile: "other" }),
+    });
+    const harness = await startHarness();
+    const audit = harness.runCommand({ name: "posture-audit" });
+    (await harness.ui.waitForCustomModal()).press("Enter");
+
+    const showRequests = await harness.ui.waitForCustomModal();
+    showRequests.type("show requests");
+    showRequests.press("Enter");
+    const save = await harness.ui.waitForCustomModal();
+    const requests = String(
+      lastCallArgument({ mock: harness.ui.notify, index: 0 }),
+    );
+    for (const detail of [
+      `session ${harnessSessionId}`,
+      `profile ${fixtureProfile}`,
+      askedCommand,
+    ])
+      expect(requests).toContain(detail);
+
+    save.type("save rule");
+    save.press("Enter");
+    const afterBlockedSave = await harness.ui.waitForCustomModal();
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      postureAuditMessages.recordedUnderOtherProfile({
+        profile: fixtureProfile,
+      }),
+    );
+    afterBlockedSave.press("Escape");
+    (await harness.ui.waitForCustomModal()).press("Escape");
+    await audit;
   });
 
   it("keeps a dismissed group out of later audits", async () => {
@@ -302,13 +795,21 @@ describe("/posture-audit", () => {
     actions.type("dismiss");
     actions.press("Enter");
     await audit;
-    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toContain(
-      "1 suggestion dismissed",
+    const afterDismissal = postureAuditMessages.nothingToReview({
+      days: postureAuditDefaultDays,
+      footer: postureAuditMessages.footer({
+        unsuggestable: 0,
+        resolved: 0,
+        dismissed: 1,
+      }),
+    });
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      afterDismissal,
     );
 
     await harness.runCommand({ name: "posture-audit" });
-    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toContain(
-      "No permission decisions to review",
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      afterDismissal,
     );
   });
 });

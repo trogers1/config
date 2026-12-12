@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll } from "vitest";
-import { decisionLogDirectoryEnvironmentVariable } from "../../modules/decisionLog";
+import { decisionLogDirectoryEnvironmentVariable } from "../../modules/sessionLineage";
 
 // Every test file records decisions into its own private directory, never the
 // user's real ~/.pi/agent/pi-guard-decisions.

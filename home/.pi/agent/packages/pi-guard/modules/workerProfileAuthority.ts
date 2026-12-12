@@ -1,10 +1,12 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { parseOrThrow } from "./policyHelpers";
-import { checkPrivateDirectory, checkPrivatePath } from "./privateState";
+import {
+  checkPrivateDirectory,
+  readPrivateFile,
+  writePrivateFile,
+} from "./privateState";
 
 export const workerProfileAuthorityMaxBytes = 16 * 1024;
 
@@ -68,40 +70,27 @@ export function readWorkerProfileAuthority({
 }): string | undefined {
   const file = authorityFile({ binding });
   if (!checkAuthorityDirectory({ create: false })) return undefined;
-  let descriptor: number;
-  try {
-    descriptor = fs.openSync(
-      file,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+  const contents = readPrivateFile({
+    file,
+    label: authorityLabel,
+    maxBytes: workerProfileAuthorityMaxBytes,
+  });
+  if (contents === undefined) return undefined;
+  const authority = parseOrThrow({
+    unverifiedData: JSON.parse(contents),
+    schema: workerProfileAuthoritySchema,
+    message: `Invalid worker profile authority: ${file}`,
+  });
+  if (
+    authority.workerId !== binding.workerId ||
+    authority.launchProfile !== binding.launchProfile ||
+    authority.scope !== binding.scope ||
+    authority.startupCwd !== binding.startupCwd
+  )
+    throw new Error(
+      `Worker profile authority does not match the immutable launch binding: ${file}`,
     );
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return undefined;
-    throw error;
-  }
-  try {
-    checkPrivatePath({ file, directory: false, label: authorityLabel });
-    const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile() || stat.size > workerProfileAuthorityMaxBytes)
-      throw new Error(`Invalid worker profile authority file: ${file}`);
-    const authority = parseOrThrow({
-      unverifiedData: JSON.parse(fs.readFileSync(descriptor, "utf8")),
-      schema: workerProfileAuthoritySchema,
-      message: `Invalid worker profile authority: ${file}`,
-    });
-    if (
-      authority.workerId !== binding.workerId ||
-      authority.launchProfile !== binding.launchProfile ||
-      authority.scope !== binding.scope ||
-      authority.startupCwd !== binding.startupCwd
-    )
-      throw new Error(
-        `Worker profile authority does not match the immutable launch binding: ${file}`,
-      );
-    return authority.profile;
-  } finally {
-    fs.closeSync(descriptor);
-  }
+  return authority.profile;
 }
 
 export function writeWorkerProfileAuthority({
@@ -123,20 +112,5 @@ export function writeWorkerProfileAuthority({
       `Worker profile authority exceeds ${workerProfileAuthorityMaxBytes} bytes: ${file}`,
     );
   checkAuthorityDirectory({ create: true });
-  checkPrivatePath({
-    file,
-    directory: false,
-    label: authorityLabel,
-    allowMissing: true,
-  });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporary, serialized, {
-      mode: 0o600,
-      flag: "wx",
-    });
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
+  writePrivateFile({ file, label: authorityLabel, contents: serialized });
 }

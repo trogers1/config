@@ -5,7 +5,13 @@ import { randomUUID } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { askRuleCandidateSchema, parseOrThrow } from "./policyHelpers";
 import { postureSchema } from "./posture";
-import { checkPrivateDirectory, checkPrivatePath } from "./privateState";
+import {
+  checkPrivateDirectory,
+  openPrivateFile,
+  readPrivateFile,
+  writePrivateFile,
+} from "./privateState";
+import { decisionLogDirectoryEnvironmentVariable } from "./sessionLineage";
 
 /**
  * Every permission decision the gate makes, kept so `/posture-audit` can
@@ -14,18 +20,20 @@ import { checkPrivateDirectory, checkPrivatePath } from "./privateState";
  * default protected-path rule.
  */
 
-/** Absolute directory override, used by tests; unset in normal use. */
-export const decisionLogDirectoryEnvironmentVariable =
-  "PI_GUARD_DECISION_LOG_DIR";
 export const decisionLogRetentionDays = 30;
 /** How many days `/posture-audit` reviews when no count is given. */
 export const postureAuditDefaultDays = 14;
 export const decisionLogMaxFileBytes = 1024 * 1024;
+/** Room for the truncation marker, which may follow a full file. */
+const truncationMarkerMaxBytes = 128;
+/** Dismissed group keys hold suggestions, so allow several logs' worth. */
+const dismissedMaxBytes = 4 * decisionLogMaxFileBytes;
 /** Longer requests are cut, so one huge command cannot fill a file. */
 const requestMaxLength = 2048;
 /** Larger custom-tool inputs are not kept as suggestions. */
-const customInputMaxBytes = 16 * 1024;
-const label = "decision log";
+export const customToolSuggestionMaxBytes = 16 * 1024;
+export const decisionLogLabel = "decision log";
+const label = decisionLogLabel;
 const dismissedFileName = "dismissed.json";
 const recordFilePattern = /^(\d{4}-\d{2}-\d{2})-(.+)\.jsonl$/u;
 const sessionIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -34,9 +42,16 @@ const dayMs = 24 * 60 * 60 * 1000;
 /** Directory name under Pi's agent directory. */
 export const decisionLogDirectoryName = "pi-guard-decisions";
 
-/** The default location, under Pi's agent directory. */
-function defaultDecisionLogDirectory(): string {
-  return path.join(os.homedir(), ".pi", "agent", decisionLogDirectoryName);
+/**
+ * The default location, under Pi's agent directory. The default
+ * protected-path rules deny this same directory.
+ */
+export function decisionLogDefaultDirectory({
+  home,
+}: {
+  readonly home: string;
+}): string {
+  return path.join(home, ".pi", "agent", decisionLogDirectoryName);
 }
 
 /** The directory in use and the trusted ancestor its checks start from. */
@@ -47,15 +62,15 @@ function decisionLogLocation(): {
   const override = process.env[decisionLogDirectoryEnvironmentVariable];
   if (override === undefined || override === "")
     return {
-      directory: defaultDecisionLogDirectory(),
+      directory: decisionLogDefaultDirectory({ home: os.homedir() }),
       root: os.homedir(),
     };
   if (!path.isAbsolute(override))
     throw new Error(
       `${decisionLogDirectoryEnvironmentVariable} must be an absolute path: ${override}`,
     );
-  // The override is trusted as its own root: its parent may be a shared
-  // temporary directory.
+  // Test-only. The override is trusted as its own root: its parent may be
+  // a shared temporary directory.
   return { directory: override, root: override };
 }
 
@@ -100,9 +115,24 @@ const decisionOutcomeSchema = Type.Union([
   Type.Literal("deny"),
   Type.Literal("allow"),
   Type.Literal("allow-once"),
-  Type.Literal("saved-rule"),
+  Type.Literal("saved-allow"),
+  Type.Literal("saved-deny"),
 ]);
 export type DecisionOutcome = Static<typeof decisionOutcomeSchema>;
+
+/** Outcomes that refused the request, including a saved deny rule. */
+const deniedOutcomes: ReadonlySet<DecisionOutcome> = new Set([
+  "deny",
+  "saved-deny",
+] satisfies DecisionOutcome[]);
+
+function isDeniedOutcome({
+  outcome,
+}: {
+  readonly outcome: DecisionOutcome;
+}): boolean {
+  return deniedOutcomes.has(outcome);
+}
 
 const nullableString = Type.Union([Type.String(), Type.Null()]);
 
@@ -118,7 +148,10 @@ const decisionRecordSchema = Type.Object(
     entryId: nullableString,
     toolCallId: Type.String(),
     /** The launching session, when this session is a subagent child. */
-    parentSessionId: nullableString,
+    parentSessionId: Type.Union([
+      Type.String({ pattern: sessionIdPattern.source }),
+      Type.Null(),
+    ]),
     cwd: Type.String({ minLength: 1 }),
     /** Relative path rules are anchored here. */
     startupCwd: Type.String({ minLength: 1 }),
@@ -175,10 +208,10 @@ export function customToolSuggestion({
   readonly input: unknown;
 }): DecisionSuggestion {
   const size = Buffer.byteLength(JSON.stringify(input) ?? "", "utf8");
-  return size > customInputMaxBytes
+  return size > customToolSuggestionMaxBytes
     ? {
         kind: "none",
-        reason: `The tool input is larger than ${customInputMaxBytes} bytes.`,
+        reason: `The tool input is larger than ${customToolSuggestionMaxBytes} bytes.`,
       }
     : { kind: "custom", toolName, input };
 }
@@ -216,7 +249,17 @@ function endsTruncated({
   const tail = Buffer.alloc(length);
   fs.readSync(descriptor, tail, 0, length, size - length);
   const lastLine = tail.toString("utf8").trimEnd().split("\n").pop() ?? "";
-  return lastLine.includes('"type":"truncated"');
+  // A partial line (the tail cut it) is not a marker.
+  try {
+    parseOrThrow({
+      unverifiedData: JSON.parse(lastLine),
+      schema: truncationRecordSchema,
+      message: "Not a truncation marker",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Append one decision. Throws on an unsafe directory or invalid record. */
@@ -241,19 +284,18 @@ export function appendDecisionRecord({
   const { directory, root } = decisionLogLocation();
   checkPrivateDirectory({ root, directory, label, create: true });
   const file = recordFile({ directory, time, sessionId: record.sessionId });
-  checkPrivatePath({ file, directory: false, label, allowMissing: true });
-  const descriptor = fs.openSync(
+  const opened = openPrivateFile({
     file,
-    fs.constants.O_RDWR |
-      fs.constants.O_APPEND |
-      fs.constants.O_CREAT |
-      fs.constants.O_NOFOLLOW,
-    0o600,
-  );
+    label,
+    flags: fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT,
+  });
+  if (opened === undefined)
+    throw new Error(`Could not create the ${label} file: ${file}`);
+  const { descriptor, stat } = opened;
   try {
     const line = `${JSON.stringify(complete)}\n`;
     const marker = `${JSON.stringify({ v: 1, type: "truncated", time } satisfies Static<typeof truncationRecordSchema>)}\n`;
-    const size = fs.fstatSync(descriptor).size;
+    const { size } = stat;
     if (
       size + Buffer.byteLength(line, "utf8") + Buffer.byteLength(marker) <=
       decisionLogMaxFileBytes
@@ -278,7 +320,7 @@ export function pruneDecisionLog({ now }: { readonly now: Date }): void {
   }
 }
 
-export type DecisionLogRead = {
+type DecisionLogRead = {
   readonly records: readonly DecisionRecord[];
   /** Unreadable lines and unexpected files, with their locations. */
   readonly problems: readonly string[];
@@ -312,8 +354,14 @@ export function readDecisionLog({
     }
     if (day < firstDay) continue;
     const file = path.join(directory, name);
-    checkPrivatePath({ file, directory: false, label });
-    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const contents = readPrivateFile({
+      file,
+      label,
+      maxBytes: decisionLogMaxFileBytes + truncationMarkerMaxBytes,
+    });
+    // Pruned or removed since the directory was listed.
+    if (contents === undefined) continue;
+    const lines = contents.split("\n");
     for (const [index, line] of lines.entries()) {
       if (line === "") continue;
       try {
@@ -334,13 +382,24 @@ export function readDecisionLog({
   return { records, problems, truncatedFiles };
 }
 
+/** Code-unit order: unlike localeCompare, the same in every locale. */
+function compareCodeUnits({
+  left,
+  right,
+}: {
+  readonly left: string;
+  readonly right: string;
+}): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /** JSON with object keys sorted, so equal inputs give equal group keys. */
 function stableJson({ value }: { readonly value: unknown }): string {
   if (Array.isArray(value))
     return `[${value.map((item) => stableJson({ value: item })).join(",")}]`;
   if (typeof value === "object" && value !== null)
     return `{${Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => compareCodeUnits({ left, right }))
       .map(
         ([key, item]) =>
           `${JSON.stringify(key)}:${stableJson({ value: item })}`,
@@ -368,9 +427,10 @@ function groupKey({ record }: { readonly record: SuggestedRecord }): string {
               : { context: candidate.context, pathMatch: candidate.pathMatch }),
           }))
           .sort((left, right) =>
-            stableJson({ value: left }).localeCompare(
-              stableJson({ value: right }),
-            ),
+            compareCodeUnits({
+              left: stableJson({ value: left }),
+              right: stableJson({ value: right }),
+            }),
           );
   return stableJson({
     value: { profile: record.profile, kind: suggestion.kind, rule },
@@ -393,11 +453,13 @@ export type DecisionGroup = {
   /** Newest first. */
   readonly records: readonly DecisionRecord[];
   readonly outcomes: Readonly<Partial<Record<DecisionOutcome, number>>>;
+  /** How many requests were refused, including saved deny rules. */
+  readonly denied: number;
   readonly sessions: number;
   readonly signal: DecisionSignal;
 };
 
-export type DecisionAudit = {
+type DecisionAudit = {
   /** Most requests first. */
   readonly groups: readonly DecisionGroup[];
   /** Requests that cannot become rules, newest first. */
@@ -405,8 +467,16 @@ export type DecisionAudit = {
   readonly dismissedCount: number;
 };
 
-function isSuggested(record: DecisionRecord): record is SuggestedRecord {
-  return record.suggestion.kind !== "none";
+function suggestedRecords({
+  records,
+}: {
+  readonly records: readonly DecisionRecord[];
+}): SuggestedRecord[] {
+  return records.flatMap((record) =>
+    record.suggestion.kind === "none"
+      ? []
+      : [{ ...record, suggestion: record.suggestion }],
+  );
 }
 
 export function auditDecisions({
@@ -417,10 +487,10 @@ export function auditDecisions({
   readonly dismissed: ReadonlySet<string>;
 }): DecisionAudit {
   const newestFirst = [...records].sort((left, right) =>
-    right.time.localeCompare(left.time),
+    compareCodeUnits({ left: right.time, right: left.time }),
   );
   const grouped = new Map<string, SuggestedRecord[]>();
-  for (const record of newestFirst.filter(isSuggested)) {
+  for (const record of suggestedRecords({ records: newestFirst })) {
     const key = groupKey({ record });
     grouped.set(key, [...(grouped.get(key) ?? []), record]);
   }
@@ -435,8 +505,7 @@ export function auditDecisions({
     const outcomes: Partial<Record<DecisionOutcome, number>> = {};
     for (const { outcome } of members)
       outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-    const allowed = members.some(({ outcome }) => outcome !== "deny");
-    const denied = members.some(({ outcome }) => outcome === "deny");
+    const denied = members.filter((member) => isDeniedOutcome(member)).length;
     groups.push({
       key,
       profile: newest.profile,
@@ -445,9 +514,10 @@ export function auditDecisions({
       suggestion: newest.suggestion,
       records: members,
       outcomes,
+      denied,
       sessions: new Set(members.map(({ sessionId }) => sessionId)).size,
       signal:
-        allowed && denied
+        denied > 0 && denied < members.length
           ? "conflicting"
           : members.some(({ source }) => source === "user")
             ? "reviewed"
@@ -457,11 +527,16 @@ export function auditDecisions({
   groups.sort(
     (left, right) =>
       right.records.length - left.records.length ||
-      right.records[0].time.localeCompare(left.records[0].time),
+      compareCodeUnits({
+        left: right.records[0].time,
+        right: left.records[0].time,
+      }),
   );
   return {
     groups,
-    unsuggestable: newestFirst.filter((record) => !isSuggested(record)),
+    unsuggestable: newestFirst.filter(
+      ({ suggestion }) => suggestion.kind === "none",
+    ),
     dismissedCount,
   };
 }
@@ -475,11 +550,15 @@ export function readDismissedGroups(): ReadonlySet<string> {
   if (!checkPrivateDirectory({ root, directory, label, create: false }))
     return new Set();
   const file = dismissedFile();
-  if (!checkPrivatePath({ file, directory: false, label, allowMissing: true }))
-    return new Set();
+  const contents = readPrivateFile({
+    file,
+    label,
+    maxBytes: dismissedMaxBytes,
+  });
+  if (contents === undefined) return new Set();
   return new Set(
     parseOrThrow({
-      unverifiedData: JSON.parse(fs.readFileSync(file, "utf8")),
+      unverifiedData: JSON.parse(contents),
       schema: dismissedSchema,
       message: `Invalid dismissed decision groups: ${file}`,
     }).groups,
@@ -490,16 +569,13 @@ export function dismissDecisionGroup({ key }: { readonly key: string }): void {
   const { directory, root } = decisionLogLocation();
   checkPrivateDirectory({ root, directory, label, create: true });
   const file = dismissedFile();
-  const groups = [...readDismissedGroups(), key];
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(
-      temporary,
-      JSON.stringify({ v: 1, groups: [...new Set(groups)] }),
-      { mode: 0o600, flag: "wx" },
+  const contents = JSON.stringify({
+    v: 1,
+    groups: [...new Set([...readDismissedGroups(), key])],
+  } satisfies Static<typeof dismissedSchema>);
+  if (Buffer.byteLength(contents, "utf8") > dismissedMaxBytes)
+    throw new Error(
+      `Dismissed decision groups would exceed ${dismissedMaxBytes} bytes: ${file}`,
     );
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
+  writePrivateFile({ file, label, contents });
 }

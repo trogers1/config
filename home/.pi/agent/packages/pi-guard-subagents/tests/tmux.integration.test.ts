@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChildCommand } from "../extensions/interactive/launcher.ts";
+import { parentSessionId } from "./helpers.ts";
 import { singleModelProfile, writeModelProfiles } from "./fixtures/model-profiles.ts";
 import { parseOrThrow, TerminalSignalSchema, type GuardedInteractiveLoadout } from "../extensions/interactive/types.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -160,7 +161,7 @@ describe("installed Pi guarded child lifecycle", () => {
 			execFileSync("tmux", ["-L", socket, "set-environment", "-t", session, "ZDOTDIR", zshConfig]);
 			const literalMarker = join(work, "must-not-be-created");
 			const task = `respond with the deterministic result; $(touch ${literalMarker}) '$HOME'\nKeep this literal.`;
-			const command = buildChildCommand({ loadout, sessionId, parentSessionId: "parent-session", task, loadoutPath });
+			const command = buildChildCommand({ loadout, sessionId, parentSessionId, task, loadoutPath });
 			const pane = execFileSync(
 				"tmux",
 				["-L", socket, "split-window", "-d", "-P", "-F", "#{pane_id}", "-t", session, "-h", ...command],

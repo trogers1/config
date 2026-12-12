@@ -6,7 +6,10 @@ import { sandboxDenialHintsFor } from "../modules/ruleSets.lib/index";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { withPermissionInteraction } from "../modules/permissionUi";
-import { parentSessionEnvironmentVariable } from "../modules/sessionLineage";
+import {
+  parentSessionEnvironmentVariable,
+  subagentSessionEnvironmentVariable,
+} from "../modules/sessionLineage";
 import {
   appendDecisionRecord,
   customToolSuggestion,
@@ -69,6 +72,7 @@ import {
   composeSandboxDeclarations,
   collectPolicyRuleConflicts,
   withProtectedPathRules,
+  type AskRuleCandidate,
   type CustomToolRule,
   type Decision,
   type PathContext,
@@ -112,7 +116,6 @@ import { formatProfileColor } from "../modules/profileColors";
 import {
   editProfileRuleRows,
   editRules,
-  type AskRuleCandidate,
   type EditableRule,
   type EditableRuleRow,
 } from "../modules/profileRuleEditor";
@@ -157,6 +160,7 @@ import {
 import {
   ansi,
   appendPolicySteering,
+  decideBashCommand,
   decideCustomToolCall,
   denialReasons,
   formatBashAskMessage,
@@ -246,7 +250,7 @@ export function setGuardOperationObserverForTesting({
   guardOperationObserver = observer;
 }
 
-type Approval = {
+type ApprovalBase = {
   approved: boolean;
   guidance?: string;
   /** The session's deny posture refused this ASK without a prompt. */
@@ -255,12 +259,19 @@ type Approval = {
   back?: boolean;
   /** A profile-update deny already supplied its own inline steering. */
   handledRejection?: boolean;
-  /** Profile rules were persisted; the caller must re-evaluate the request. */
-  profileUpdated?: boolean;
   /** A policy refresh after a UI await invalidated this prompt's answer. */
   stale?: boolean;
   refreshFailed?: boolean;
 };
+
+type Approval =
+  | (ApprovalBase & { profileUpdated?: false })
+  | (ApprovalBase & {
+      /** Profile rules were persisted; the caller must re-evaluate the request. */
+      profileUpdated: true;
+      /** Deny when any saved rule denies, otherwise allow. */
+      savedDecision: "allow" | "deny";
+    });
 
 type RememberDecision = ({
   patterns,
@@ -444,6 +455,12 @@ export default function (pi: GuardExtensionAPI) {
 
   let rawProfileConfig: RawProfileConfig | undefined;
   let profileConfigRevision: string | undefined;
+  /** Only a profile in the user's file can take saved rules. */
+  const isUserOwnedProfile = ({
+    profile,
+  }: {
+    readonly profile: string;
+  }): boolean => Object.hasOwn(rawProfileConfig?.profiles ?? {}, profile);
   let directoryGlobDeclarations: readonly DirectoryGlobDeclaration[] = [];
   /**
    * Every policy takes effect through this, so its rule paths are resolved
@@ -754,7 +771,7 @@ export default function (pi: GuardExtensionAPI) {
   // marker survives those rebuilds and identifies this registered wrapper.
   const packageBashOwnershipMarker = "\n[pi-guard sandbox wrapper]";
   const subagentProfile = process.env.PI_SUBAGENT_PROFILE?.trim() || undefined;
-  const workerId = process.env.PI_SUBAGENT_SESSION_ID || undefined;
+  const workerId = process.env[subagentSessionEnvironmentVariable] || undefined;
   const workerBinding: WorkerProfileBinding | undefined =
     subagentProfile && workerId
       ? {
@@ -1068,7 +1085,7 @@ export default function (pi: GuardExtensionAPI) {
           );
         if (!workerBinding)
           throw new Error(
-            "Worker profile selection requires PI_SUBAGENT_SESSION_ID.",
+            `Worker profile selection requires ${subagentSessionEnvironmentVariable}.`,
           );
         writeWorkerProfileAuthority({ binding: workerBinding, profile });
         humanWorkerProfile = profile;
@@ -1469,7 +1486,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
     // The session's working directory roots the Bash gate's relative rules;
     // resolve it before any request, as the policy's own paths were.
     loadStartupDirectory({ startupCwd: ctx.cwd ?? startupCwd });
-    pruneDecisionLog({ now: new Date() });
+    reportedDecisionLogFailures.clear();
+    withDecisionLog({
+      ctx,
+      action: "prune",
+      run: () => pruneDecisionLog({ now: new Date() }),
+    });
     // The CLI may publish parsed flag values only after extension factories
     // finish. Read again at its awaited, pre-prompt lifecycle boundary.
     if (event.reason === "startup") initializeStartupProfile({});
@@ -1887,10 +1909,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
       // Persistent decisions may change only the active user-owned source
       // profile. Authoritative built-ins and composed profiles cannot create
       // ineffective children which would immediately lose profile selection.
-      const userOwned = Object.hasOwn(
-        rawProfileConfig?.profiles ?? {},
-        profile,
-      );
+      const userOwned = isUserOwnedProfile({ profile });
       if (!userOwned) {
         ctx.ui.notify(
           `Cannot save a permission decision: active profile '${profile}' is not user-owned. Switch to or edit a user-owned profile first.`,
@@ -1967,6 +1986,39 @@ The permissions gate remains loaded and will fail closed until the profile is co
     }
   }
 
+  /** Decision-log failures already shown in this session, by message. */
+  const reportedDecisionLogFailures = new Set<string>();
+
+  /**
+   * The log only feeds `/posture-audit`; it never decides a request. A failure
+   * to record or prune skips that work (nothing is written to an unsafe
+   * location) and warns once per distinct problem, instead of blocking.
+   */
+  function withDecisionLog({
+    ctx,
+    action,
+    run,
+  }: {
+    readonly ctx: ExtensionContext;
+    /** What was skipped, for the warning. */
+    readonly action: keyof typeof decisionLogActions;
+    readonly run: () => void;
+  }): void {
+    try {
+      run();
+    } catch (error) {
+      const message = `${decisionLogMessages.skipped({ action })} ${error instanceof Error ? error.message : String(error)}`;
+      if (reportedDecisionLogFailures.has(message)) return;
+      reportedDecisionLogFailures.add(message);
+      ctx.ui.notify(
+        terminalSafeText({
+          text: `${message}\nPermission decisions still apply; /posture-audit will miss them until this is fixed.`,
+        }),
+        "warning",
+      );
+    }
+  }
+
   /** Bind decision-log records to one tool call in this session. */
   function gateDecisionRecorder({
     ctx,
@@ -1977,25 +2029,30 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly toolCallId: string;
     readonly toolName: string;
   }): RecordGateDecision {
-    return (decision) => {
-      const cwd = ctx.cwd ?? startupCwd;
-      appendDecisionRecord({
-        record: {
-          ...decision,
-          sessionId: ctx.sessionManager.getSessionId(),
-          sessionFile: ctx.sessionManager.getSessionFile() ?? null,
-          entryId: ctx.sessionManager.getLeafId(),
-          toolCallId,
-          parentSessionId:
-            process.env[parentSessionEnvironmentVariable] || null,
-          cwd,
-          startupCwd,
-          repoRoot: findRepoRoot({ cwd }),
-          profile: activeProfile,
-          toolName,
+    return (decision) =>
+      withDecisionLog({
+        ctx,
+        action: "record",
+        run: () => {
+          const cwd = ctx.cwd ?? startupCwd;
+          appendDecisionRecord({
+            record: {
+              ...decision,
+              sessionId: ctx.sessionManager.getSessionId(),
+              sessionFile: ctx.sessionManager.getSessionFile() ?? null,
+              entryId: ctx.sessionManager.getLeafId(),
+              toolCallId,
+              parentSessionId:
+                process.env[parentSessionEnvironmentVariable] || null,
+              cwd,
+              startupCwd,
+              repoRoot: findRepoRoot({ cwd }),
+              profile: activeProfile,
+              toolName,
+            },
+          });
         },
       });
-    };
   }
 
   /** The rule rows an ASK prompt opens with, before the user edits them. */
@@ -2022,12 +2079,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
         context: trace.context,
         requestedValue: trace.path,
         initialPattern: displayPath(trace.path, startupCwd),
-        pathMatch: pathRuleMatchMode({ rule: trace.pathMatches[0]?.item }),
         currentDecision: "ask",
-        matchedRule: trace.pathMatches[0]
-          ? `${trace.pathMatches[0].item.pattern} → ${trace.pathMatches[0].item.decision}`
-          : undefined,
-        matchedPattern: trace.pathMatches[0]?.item.pattern,
+        ...matchedPathRuleFields({ rule: trace.pathMatches[0]?.item }),
         source: { tool: "bash", role: `${trace.context} path reference` },
       });
     }
@@ -2197,6 +2250,9 @@ The permissions gate remains loaded and will fail closed until the profile is co
         approved: selected.every((row) => row.decision === "allow"),
         profileUpdated: true,
         handledRejection: selected.some((row) => row.decision === "deny"),
+        savedDecision: selected.some((row) => row.decision === "deny")
+          ? "deny"
+          : "allow",
       };
     };
   }
@@ -2233,11 +2289,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
     toolName,
     input,
     ctx: originalContext,
+    initialDecision,
   }: {
     readonly toolName: string;
     /** The immutable tool input captured at the tool-call boundary. */
     readonly input: unknown;
     readonly ctx: ExtensionContext;
+    /** The decision the prefilled request row opens with. */
+    readonly initialDecision: "allow" | "deny";
   }): RememberDecision {
     // Request rows the author skipped survive one committed save, so the
     // re-evaluated prompt reopens with them instead of re-deriving them.
@@ -2282,7 +2341,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
                               pattern: candidate.initialPattern,
                             },
                           })),
-                          decision: "allow",
+                          decision: initialDecision,
                         },
                       },
                     ]),
@@ -2366,7 +2425,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
         },
       });
       if (!saved) return { approved: false, stale: true, refreshFailed: true };
-      return { approved: false, profileUpdated: true };
+      return {
+        approved: false,
+        profileUpdated: true,
+        savedDecision: rules.some((rule) => rule.decision === "deny")
+          ? "deny"
+          : "allow",
+      };
     };
   }
 
@@ -2418,7 +2483,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           refreshFailed: beforeEditor === "failed",
         },
       };
-    if (!Object.hasOwn(rawProfileConfig?.profiles ?? {}, profile)) {
+    if (!isUserOwnedProfile({ profile })) {
       ctx.ui.notify(
         `Cannot save a permission decision: active profile '${profile}' is not user-owned. Switch to a user-owned profile first.`,
         "error",
@@ -2787,6 +2852,86 @@ The permissions gate remains loaded and will fail closed until the profile is co
     });
   }
 
+  /**
+   * A group's suggestion rebuilt against the policy of the profile it was
+   * recorded under, as this session would enforce it: rows that no longer
+   * ask are dropped, and matched rules come only from the current policy,
+   * never from the record. Undefined when nothing in the group still asks.
+   */
+  function currentSuggestion({
+    group,
+  }: {
+    readonly group: DecisionGroup;
+  }): DecisionGroup["suggestion"] | undefined {
+    const { suggestion } = group;
+    if (!isProfileName(group.profile)) {
+      // The profile is gone, so saving is blocked; show the recorded rows
+      // without their stale matched rules.
+      return suggestion.kind === "custom"
+        ? suggestion
+        : {
+            kind: "rules",
+            candidates: suggestion.candidates.map((candidate) =>
+              withoutMatchedRule({ candidate }),
+            ),
+          };
+    }
+    const policy = activePolicy(group.profile);
+    // Where the newest request ran; directory-scoped rules depend on it.
+    const { cwd } = group.records[0];
+    if (suggestion.kind === "custom") {
+      const decided = decideCustomToolCall({
+        toolName: suggestion.toolName,
+        input: suggestion.input,
+        policy,
+        // Only rules count: the runtime fallback is not something to save.
+        implicitAskDecision: "ask",
+        cwd,
+        startupCwd,
+      });
+      return decided.kind === "ask" && decided.askPaths.length === 0
+        ? suggestion
+        : undefined;
+    }
+    const candidates = suggestion.candidates.flatMap(
+      (candidate): AskRuleCandidate[] => {
+        if (candidate.kind === "bash")
+          return decideBashCommand({
+            command: candidate.requestedValue,
+            policy,
+            location: { cwd, startupCwd },
+          }) === "ask"
+            ? // A live Bash row's pattern is its request; never trust a
+              // recorded pattern that differs from what was re-checked.
+              [
+                {
+                  ...withoutMatchedRule({ candidate }),
+                  initialPattern: candidate.requestedValue,
+                },
+              ]
+            : [];
+        const decision = decidePath({
+          policy,
+          context: candidate.context,
+          path: candidate.requestedValue,
+          startupCwd,
+        });
+        if (decision.decision !== "ask") return [];
+        return [
+          {
+            ...candidate,
+            requestedValue: decision.decidedPath,
+            initialPattern: displayPath(decision.decidedPath, startupCwd),
+            ...matchedPathRuleFields({
+              rule: decision.trace?.pathMatches[0]?.item,
+            }),
+          },
+        ];
+      },
+    );
+    return candidates.length === 0 ? undefined : { kind: "rules", candidates };
+  }
+
   /** Open the rule editor for a group; true when a rule was saved. */
   async function saveFromDecisionGroup({
     ctx,
@@ -2796,19 +2941,22 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly group: DecisionGroup;
   }): Promise<boolean> {
     const { suggestion } = group;
-    const denied = group.outcomes.deny ?? 0;
+    // The requests came from the agent; allow is the default only when the
+    // user approved every one of them at a prompt.
+    const initialDecision =
+      group.signal === "reviewed" && group.denied === 0 ? "allow" : "deny";
     const remember =
       suggestion.kind === "custom"
         ? rememberCustomToolRules({
             toolName: suggestion.toolName,
             input: suggestion.input,
             ctx,
+            initialDecision,
           })
         : rememberAskCandidates({
             ctx,
             candidates: () => suggestion.candidates,
-            initialDecision:
-              denied * 2 > group.records.length ? "deny" : "allow",
+            initialDecision,
           });
     const approval = await remember({ ctx });
     if (approval.stale)
@@ -2827,11 +2975,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly ctx: ExtensionContext;
     readonly group: DecisionGroup;
   }): Promise<void> {
-    const saveBlocker =
+    // The active profile can change while a picker is open.
+    const saveBlocker = (): string | undefined =>
       group.profile !== activeProfile
-        ? `Recorded under profile '${group.profile}'; switch to it to save.`
-        : !Object.hasOwn(rawProfileConfig?.profiles ?? {}, activeProfile)
-          ? `Profile '${activeProfile}' is not user-owned, so it cannot be changed.`
+        ? postureAuditMessages.recordedUnderOtherProfile({
+            profile: group.profile,
+          })
+        : !isUserOwnedProfile({ profile: activeProfile })
+          ? postureAuditMessages.notUserOwned({ profile: activeProfile })
           : undefined;
     for (;;) {
       const action = await showPicker({
@@ -2841,7 +2992,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           {
             name: "save rule",
             description:
-              saveBlocker ??
+              saveBlocker() ??
               "Open the rule editor with this suggestion. Choose allow or deny, add guidance, and save.",
           },
           {
@@ -2861,7 +3012,15 @@ The permissions gate remains loaded and will fail closed until the profile is co
             .slice(0, 5)
             .map((record) =>
               terminalSafeText({
-                text: `${record.time} ${record.source}→${record.outcome} in ${record.cwd}\n  ${record.request}${record.askRuleGuidance.length > 0 ? `\n  guidance: ${record.askRuleGuidance.join(" | ")}` : ""}`,
+                text: [
+                  `${record.time} ${record.source}→${record.outcome} · ${record.toolName} · profile ${record.profile}`,
+                  `  session ${record.sessionId}${record.parentSessionId === null ? "" : ` (subagent of ${record.parentSessionId})`}`,
+                  `  in ${record.cwd}${record.repoRoot === null ? "" : ` (repository ${record.repoRoot})`}`,
+                  `  ${record.request}`,
+                  ...(record.askRuleGuidance.length > 0
+                    ? [`  guidance: ${record.askRuleGuidance.join(" | ")}`]
+                    : []),
+                ].join("\n"),
               }),
             )
             .join("\n"),
@@ -2873,16 +3032,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
         dismissDecisionGroup({ key: group.key });
         return;
       }
-      if (saveBlocker) {
-        ctx.ui.notify(saveBlocker, "warning");
+      const blocker = saveBlocker();
+      if (blocker) {
+        ctx.ui.notify(blocker, "warning");
         continue;
       }
-      if (await saveFromDecisionGroup({ ctx, group })) {
-        // A saved rule answers this group; later requests no longer ask.
-        dismissDecisionGroup({ key: group.key });
-        ctx.ui.notify(`Saved to profile '${activeProfile}'.`, "info");
-        return;
-      }
+      // The audit re-checks every group against the saved policy, so a
+      // group the save resolved disappears and a partial save keeps the rest.
+      if (await saveFromDecisionGroup({ ctx, group })) return;
     }
   }
 
@@ -2899,13 +3056,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
     if (log.problems.length > 0)
       ctx.ui.notify(
         terminalSafeText({
-          text: `Skipped unreadable decision log entries:\n${log.problems.join("\n")}`,
+          text: postureAuditMessages.unreadable({ problems: log.problems }),
         }),
         "warning",
       );
     if (log.truncatedFiles.length > 0)
       ctx.ui.notify(
-        `${log.truncatedFiles.length} session log${log.truncatedFiles.length === 1 ? "" : "s"} reached the size limit; later decisions in ${log.truncatedFiles.length === 1 ? "it were" : "them were"} not recorded.`,
+        postureAuditMessages.truncated({ files: log.truncatedFiles.length }),
         "warning",
       );
     for (;;) {
@@ -2913,10 +3070,18 @@ The permissions gate remains loaded and will fail closed until the profile is co
         records: log.records,
         dismissed: readDismissedGroups(),
       });
-      const footer = `${audit.unsuggestable.length} request${audit.unsuggestable.length === 1 ? "" : "s"} could not become rules; ${audit.dismissedCount} suggestion${audit.dismissedCount === 1 ? "" : "s"} dismissed.`;
-      if (audit.groups.length === 0) {
+      const groups = audit.groups.flatMap((group) => {
+        const suggestion = currentSuggestion({ group });
+        return suggestion === undefined ? [] : [{ ...group, suggestion }];
+      });
+      const footer = postureAuditMessages.footer({
+        unsuggestable: audit.unsuggestable.length,
+        resolved: audit.groups.length - groups.length,
+        dismissed: audit.dismissedCount,
+      });
+      if (groups.length === 0) {
         ctx.ui.notify(
-          `No permission decisions to review from the last ${days} day${days === 1 ? "" : "s"}. ${footer}`,
+          postureAuditMessages.nothingToReview({ days, footer }),
           "info",
         );
         return;
@@ -2924,7 +3089,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
       if (!ctx.hasUI) {
         ctx.ui.notify(
           [
-            ...audit.groups.map(
+            ...groups.map(
               (group) =>
                 `${decisionSignalEmoji[group.signal]} ${decisionGroupSummary({ group })} — ${decisionGroupDescription({ group })}`,
             ),
@@ -2934,20 +3099,20 @@ The permissions gate remains loaded and will fail closed until the profile is co
         );
         return;
       }
-      const names = audit.groups.map(
+      const names = groups.map(
         (group, index) => `${index + 1}. ${decisionGroupSummary({ group })}`,
       );
       const selected = await showPicker({
         ctx,
         title: `Posture audit · last ${days} day${days === 1 ? "" : "s"} · ${footer}`,
-        items: audit.groups.map((group, index) => ({
+        items: groups.map((group, index) => ({
           name: names[index],
           emoji: decisionSignalEmoji[group.signal],
           description: decisionGroupDescription({ group }),
         })),
       });
       if (selected === null) return;
-      const group = audit.groups[names.indexOf(selected)];
+      const group = groups[names.indexOf(selected)];
       if (!group) throw new Error(`Unknown posture audit item: ${selected}`);
       await reviewDecisionGroup({ ctx, group });
     }
@@ -3549,10 +3714,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           // the profile's implicit-ASK resolution decides it like any other.
           const evaluatedRevision = profileConfigRevision;
           const evaluatedProfile = activeProfile;
-          const userOwned = Object.hasOwn(
-            rawProfileConfig?.profiles ?? {},
-            activeProfile,
-          );
+          const userOwned = isUserOwnedProfile({ profile: activeProfile });
           return await gateCustomTool({
             toolName: event.toolName,
             input: originalInput,
@@ -3571,6 +3733,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
                   toolName: event.toolName,
                   input: originalInput,
                   ctx,
+                  initialDecision: "allow",
                 }))
               : undefined,
             refreshAfterUiAwait: () =>
@@ -3644,16 +3807,11 @@ The permissions gate remains loaded and will fail closed until the profile is co
               kind: readsPath ? "read" : "write",
               pattern: displayPath(policyDecision.decidedPath, startupCwd),
               contexts: [context],
-              pathMatch: pathRuleMatchMode({
-                rule: policyDecision.trace?.pathMatches[0]?.item,
-              }),
               requestedValue: policyDecision.decidedPath,
               source: `${event.toolName} tool`,
-              matchedRule: policyDecision.trace?.pathMatches[0]
-                ? `${policyDecision.trace.pathMatches[0].item.pattern} → ${policyDecision.trace.pathMatches[0].item.decision}`
-                : undefined,
-              matchedPattern:
-                policyDecision.trace?.pathMatches[0]?.item.pattern,
+              ...matchedPathRuleFields({
+                rule: policyDecision.trace?.pathMatches[0]?.item,
+              }),
             },
             ctx,
           }));
@@ -3898,6 +4056,34 @@ function pathRuleMatchMode({
   return rule && "pathMatch" in rule ? rule.pathMatch : undefined;
 }
 
+/**
+ * A candidate without the rule it replaces: a save adds or updates its own
+ * pattern and never removes a rule recorded earlier.
+ */
+function withoutMatchedRule<Candidate extends AskRuleCandidate>({
+  candidate,
+}: {
+  readonly candidate: Candidate;
+}): Candidate {
+  return { ...candidate, matchedRule: undefined, matchedPattern: undefined };
+}
+
+/** What an ASK prompt shows and replaces for the path rule that asked. */
+function matchedPathRuleFields({
+  rule,
+}: {
+  readonly rule: PathRule | undefined;
+}): Pick<
+  Extract<AskRuleCandidate, { kind: "read" | "write" }>,
+  "pathMatch" | "matchedRule" | "matchedPattern"
+> {
+  return {
+    pathMatch: pathRuleMatchMode({ rule }),
+    matchedRule: rule ? `${rule.pattern} → ${rule.decision}` : undefined,
+    matchedPattern: rule?.pattern,
+  };
+}
+
 async function gateCustomTool({
   toolName,
   input,
@@ -3944,7 +4130,7 @@ async function gateCustomTool({
       ctx,
       posture,
       audit: {
-        request: terminalSafeText({ text: JSON.stringify(input) ?? "" }),
+        request: JSON.stringify(input) ?? "",
         suggestion:
           decided.askPaths.length === 0
             ? customToolSuggestion({ toolName, input })
@@ -4145,9 +4331,69 @@ function userOutcome({
 }): DecisionOutcome | undefined {
   if (approval.stale || approval.refreshFailed || approval.back)
     return undefined;
-  if (approval.profileUpdated) return "saved-rule";
+  if (approval.profileUpdated === true)
+    return approval.savedDecision === "allow" ? "saved-allow" : "saved-deny";
   return approval.approved ? "allow-once" : "deny";
 }
+
+function plural({
+  count,
+  noun,
+}: {
+  readonly count: number;
+  readonly noun: string;
+}): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+const decisionLogActions = {
+  prune: "Deleting expired records was",
+  record: "Recording this decision was",
+} as const;
+
+export const decisionLogMessages = {
+  skipped: ({
+    action,
+  }: {
+    readonly action: keyof typeof decisionLogActions;
+  }): string => `pi-guard decision log: ${decisionLogActions[action]} skipped.`,
+} as const;
+
+export const postureAuditMessages = {
+  footer: ({
+    unsuggestable,
+    resolved,
+    dismissed,
+  }: {
+    readonly unsuggestable: number;
+    readonly resolved: number;
+    readonly dismissed: number;
+  }): string =>
+    `${plural({ count: unsuggestable, noun: "request" })} could not become rules; ${plural({ count: resolved, noun: "suggestion" })} already resolved by the profile; ${plural({ count: dismissed, noun: "suggestion" })} dismissed.`,
+  nothingToReview: ({
+    days,
+    footer,
+  }: {
+    readonly days: number;
+    readonly footer: string;
+  }): string =>
+    `No permission decisions to review from the last ${plural({ count: days, noun: "day" })}. ${footer}`,
+  recordedUnderOtherProfile: ({
+    profile,
+  }: {
+    readonly profile: string;
+  }): string => `Recorded under profile '${profile}'; switch to it to save.`,
+  unreadable: ({
+    problems,
+  }: {
+    readonly problems: readonly string[];
+  }): string =>
+    `Skipped unreadable decision log entries:\n${problems.join("\n")}`,
+  truncated: ({ files }: { readonly files: number }): string =>
+    `${plural({ count: files, noun: "session log" })} reached the size limit; later decisions in ${files === 1 ? "it were" : "them were"} not recorded.`,
+  notUserOwned: ({ profile }: { readonly profile: string }): string =>
+    `Profile '${profile}' is not user-owned, so it cannot be changed.`,
+} as const;
 
 export const permissionRequestHeadings = {
   bash: "⚙️ Bash command permission request",

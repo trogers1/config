@@ -100,11 +100,15 @@ export const reachedPathHeading = "Through links, it reaches:";
 export function decideBashCommand({
   command,
   policy = defaultPolicy,
+  location,
 }: {
   readonly command: string;
   readonly policy?: ProfilePolicy;
+  /** Absent when no directory is known: cwd-scoped rules see it as unknown. */
+  readonly location?: SegmentLocation;
 }): Decision {
-  return evaluateBash({ segment: command, activePolicy: policy }).decision;
+  return evaluateBash({ segment: command, activePolicy: policy, location })
+    .decision;
 }
 
 /**

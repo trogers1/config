@@ -14,6 +14,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { recordActivity } from "./activity.ts";
+import { subagentSessionEnvironmentVariable } from "../../../pi-guard/modules/sessionLineage.ts";
 import {
 	atomicJsonWrite,
 	parseOrThrow,
@@ -86,7 +87,7 @@ export default function childRuntime(pi: ExtensionAPI): void {
 	const loadoutPath = process.env.PI_SUBAGENT_LOADOUT;
 	if (!loadoutPath) return;
 	const loadout = validateLoadout({ value: JSON.parse(fs.readFileSync(loadoutPath, "utf8")) });
-	const childSessionId = process.env.PI_SUBAGENT_SESSION_ID ?? path.basename(loadoutPath, ".json");
+	const childSessionId = process.env[subagentSessionEnvironmentVariable] ?? path.basename(loadoutPath, ".json");
 	const attemptId = process.env.PI_SUBAGENT_ATTEMPT_ID ?? loadout.attemptId;
 	const root = path.dirname(loadoutPath);
 	const activity = path.join(root, `activity-${childSessionId}.json`);

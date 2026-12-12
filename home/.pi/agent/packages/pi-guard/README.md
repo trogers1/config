@@ -577,8 +577,8 @@ it; inherited asks were already decided by the transform.
 ## Decision log and posture audit
 
 The gate records every decision it makes on a remaining ASK: posture
-decisions, your answers to prompts (allow once, deny, saved rule), and
-denials in sessions without a UI. An answer that a profile or posture change
+decisions, your answers to prompts (allow once, deny, a saved allow rule, a
+saved deny rule), and denials in sessions without a UI. An answer that a profile or posture change
 made stale is not recorded; the re-checked request is. Each record names the
 session, its session file and turn, the tool call, the launching session for a
 subagent child, the working, startup, and repository directories, the profile,
@@ -591,25 +591,46 @@ would have offered to save.
 
 Records live in `~/.pi/agent/pi-guard-decisions/`, one JSONL file per session
 and day. The directory is mode 0700 and each file 0600; every directory from
-the home directory down must be yours and not group- or world-writable, or
-recording fails and the request is blocked. A default protected-path rule
-denies agents any access to the directory. Files older than 30 days are
-deleted at session start, and a session file stops at 1 MiB with a
-`truncated` marker.
+the home directory down must be a real directory that is yours and not group-
+or world-writable. Otherwise nothing is written: the decision still applies,
+and a warning names the problem once per session. `/posture-audit` refuses to
+read such a log, since its entries could have been planted. Each file is
+opened without following symlinks and checked through that open descriptor;
+a file with a second hard link is refused, so the log can never write to or
+read another of your files. Default protected-path rules deny agents any
+access to the directory, by its literal path (so the kernel sandbox denies it
+to Bash subprocesses too) and by a `**/.pi/agent/pi-guard-decisions` glob.
+Files older than 30 days are deleted at session start, and a session file
+stops at 1 MiB with a `truncated` marker.
+
+`PI_GUARD_DECISION_LOG_DIR` moves the log to another absolute directory. It
+exists for tests only: that directory gets no protected-path rule, and the
+subagent launcher removes the variable from every child.
 
 `/posture-audit [days]` groups requests that would save the same rules to the
 same profile and lists them, most frequent first, in the fuzzy picker:
 
 - **reviewed**: you answered a prompt, and every answer agreed;
 - **unreviewed**: only a posture or a missing UI decided;
-- **conflicting**: some requests were allowed and others denied.
+- **conflicting**: some requests were allowed and others denied (a saved deny
+  rule counts as denied).
+
+Each group is re-checked against the current policy of the profile it was
+recorded under, as this session would enforce it. Rows that no longer ask are
+dropped, and a group with none left is counted as already resolved instead of
+listed, so a rule you saved or edited since hides it.
 
 For a group, `save rule` opens the usual ASK rule editor with the suggested
-rows (deny when most requests were denied), where you choose allow or deny and
-add guidance; nothing is saved without it. Saving is offered only when the
-group's profile is the active user-owned profile. `show requests` lists the
-latest requests, and `dismiss` hides the group from later audits; saving also
-hides it. Unreadable log lines are reported with their file and line.
+rows, where you choose allow or deny and add guidance; nothing is saved
+without it. The rows open on allow only for a reviewed group you never
+denied; otherwise they open on deny, since the requests came from the agent.
+A saved row replaces only the ASK rule that matches it now, never one
+recorded earlier, and a Bash row's pattern is always the recorded command
+itself. Saving is offered only when the group's profile is the
+active user-owned profile. `show requests` lists the latest requests with
+their time, outcome, tool, profile, session (and launching session for a
+subagent), and directories; `dismiss` hides the group from later audits.
+Unreadable log lines are reported with their file and line.
 
 ## Protected-path rules
 

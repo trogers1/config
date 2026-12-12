@@ -63,6 +63,7 @@ import {
 import { SubagentParameters } from "../extensions/index.ts";
 import { incomingNotifications, MESSAGE_NOTIFICATION_TYPES } from "./support/message-notifications.ts";
 import { authorityPath } from "../extensions/interactive/launcher.ts";
+import { parentSessionId } from "./helpers.ts";
 import {
 	CLAUDE_BRIDGE_PROVIDER,
 	PROVIDER_DOCUMENTATION_BASENAMES,
@@ -3314,6 +3315,7 @@ describe("installed Pi public orchestration lifecycle", () => {
 			const command = launcher.buildChildCommand({
 				loadout,
 				sessionId: randomUUID(),
+				parentSessionId,
 				task: "respond once",
 				loadoutPath,
 			});
@@ -3339,7 +3341,13 @@ describe("installed Pi public orchestration lifecycle", () => {
 					/provider extension content changed/,
 				);
 				expect(() =>
-					launcher.buildChildCommand({ loadout, sessionId: randomUUID(), task: "must not run", loadoutPath }),
+					launcher.buildChildCommand({
+						loadout,
+						sessionId: randomUUID(),
+						parentSessionId,
+						task: "must not run",
+						loadoutPath,
+					}),
 				).toThrow(/provider extension content changed/);
 				writeFileSync(file, approvedSource);
 				expect(launcher.validateResumeLoadout({ file: loadoutPath })).toEqual(loadout);

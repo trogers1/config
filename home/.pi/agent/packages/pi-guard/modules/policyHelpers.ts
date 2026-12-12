@@ -390,6 +390,13 @@ const readPathRuleSchema = Type.Object(
 );
 const writePathRuleSchema = pathRuleSchema(writePathContextSchema);
 
+/** The ordinary path-rule collections: readPaths and writePaths. */
+export const ordinaryPathRuleKindSchema = Type.Union([
+  Type.Literal("read"),
+  Type.Literal("write"),
+]);
+export type OrdinaryPathRuleKind = Static<typeof ordinaryPathRuleKindSchema>;
+
 /**
  * One rule an ASK prompt offers to save, before the user edits it. It is
  * plain data so a recorded decision can reopen the same editor later.
@@ -409,7 +416,7 @@ export const askRuleCandidateSchema = Type.Union([
   ),
   Type.Object(
     {
-      kind: Type.Union([Type.Literal("read"), Type.Literal("write")]),
+      kind: ordinaryPathRuleKindSchema,
       pathMatch: readPathRuleSchema.properties.pathMatch,
       context: Type.Union([readPathContextSchema, writePathContextSchema]),
       requestedValue: Type.String(),

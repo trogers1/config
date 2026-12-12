@@ -31,6 +31,7 @@ import {
   warnOnPolicyRuleConflicts,
   type CustomRuleSetPolicy,
   type CustomToolRule,
+  type OrdinaryPathRuleKind,
   type PathContext,
   type PolicyConfig,
   type ProfileConfigFile,
@@ -932,7 +933,6 @@ export function loadProfileConfigSource({
   }
 }
 
-export type OrdinaryPathRuleKind = "read" | "write";
 export type RuleKind = OrdinaryPathRuleKind | "bash" | "protected";
 
 /** A single validated change to one profile policy collection. */

@@ -19,11 +19,12 @@ import {
   writePathContexts,
   type AskRuleCandidate,
   type Decision,
+  type OrdinaryPathRuleKind,
   type PathContext,
   type ReadPathContext,
   type WritePathContext,
 } from "./policyHelpers";
-import type { OrdinaryPathRuleKind, RuleKind } from "./profileConfig";
+import type { RuleKind } from "./profileConfig";
 import {
   builtInRuleKinds,
   inlineAskBuiltInRuleKinds,
@@ -807,8 +808,6 @@ export async function editRules({
     return { action: "back", rows: structuredClone(state.baseline) };
   return result;
 }
-
-export type { AskRuleCandidate };
 
 export type EditableRuleRow = {
   id: string;

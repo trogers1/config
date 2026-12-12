@@ -301,6 +301,8 @@ export const harnessErrors = {
 
 /** The system prompt `beforeAgent` starts from unless a test passes one. */
 export const harnessBaseSystemPrompt = "Base system prompt";
+/** The session id the harness's session manager reports. */
+export const harnessSessionId = "guard-harness-session";
 
 /** Prepared tool arguments: pi-ai's JsonObject, the shape the SDK validates. */
 const toolArgumentsSchema = Type.Cyclic(
@@ -955,7 +957,7 @@ export function createExtensionHarness(
     options.sessionManager ??
     ({
       getEntries: () => entries,
-      getSessionId: () => "guard-harness-session",
+      getSessionId: () => harnessSessionId,
       getSessionFile: () => undefined,
       getLeafId: () => entries.at(-1)?.id ?? null,
     } satisfies Pick<

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -17,8 +18,11 @@ import {
 import { CLAUDE_BRIDGE_PROVIDER, resolveProviderExtensions } from "../extensions/interactive/provider-extensions.ts";
 import { LOCAL_PROVIDER_MODEL_ID } from "./fixtures/local-provider.ts";
 import { postureEnvironmentVariable, postureOff } from "../../pi-guard/modules/posture.ts";
-import { parentSessionEnvironmentVariable } from "../../pi-guard/modules/sessionLineage.ts";
-import { makeTmpDir } from "./helpers.ts";
+import {
+	decisionLogDirectoryEnvironmentVariable,
+	parentSessionEnvironmentVariable,
+} from "../../pi-guard/modules/sessionLineage.ts";
+import { makeTmpDir, parentSessionId } from "./helpers.ts";
 
 function loadout({
 	overrides = {},
@@ -107,7 +111,7 @@ describe("interactive child loadout boundary", () => {
 			buildChildCommand({
 				loadout: approved,
 				sessionId: "child-session",
-				parentSessionId: "parent-session",
+				parentSessionId,
 				task: "t",
 				loadoutPath: "/tmp/loadout.json",
 			});
@@ -128,11 +132,39 @@ describe("interactive child loadout boundary", () => {
 		const command = buildChildCommand({
 			loadout: validateLoadout({ value: loadout() }),
 			sessionId: "child-session",
-			parentSessionId: "parent-session",
+			parentSessionId,
 			task: "t",
 			loadoutPath: "/tmp/loadout.json",
 		});
-		expect(command).toContain(`${parentSessionEnvironmentVariable}=parent-session`);
+		expect(command).toContain(`${parentSessionEnvironmentVariable}=${parentSessionId}`);
+	});
+
+	it("keeps an inherited decision-log directory override out of the child", () => {
+		vi.stubEnv(decisionLogDirectoryEnvironmentVariable, "/tmp/planted-decision-log");
+		try {
+			const command = buildChildCommand({
+				loadout: validateLoadout({ value: loadout() }),
+				sessionId: "child-session",
+				parentSessionId,
+				task: "t",
+				loadoutPath: "/tmp/loadout.json",
+			});
+			// Run the child's environment prefix with a probe in place of zsh and pi.
+			const probe = spawnSync(
+				command[0] ?? "",
+				[
+					...command.slice(1, command.indexOf("/bin/zsh")),
+					"/bin/sh",
+					"-c",
+					`printf '%s' "${"$"}{${decisionLogDirectoryEnvironmentVariable}-unset}"`,
+				],
+				{ encoding: "utf8" },
+			);
+			expect(probe.status).toBe(0);
+			expect(probe.stdout).toBe("unset");
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("builds a default-deny child command with immutable guard and scope env", () => {
@@ -141,7 +173,7 @@ describe("interactive child loadout boundary", () => {
 		const command = buildChildCommand({
 			loadout: approved,
 			sessionId: "child-session",
-			parentSessionId: "parent-session",
+			parentSessionId,
 			task,
 			loadoutPath: "/tmp/loadout.json",
 		});
@@ -169,6 +201,7 @@ describe("interactive child loadout boundary", () => {
 			const command = buildChildCommand({
 				loadout: loadout({ overrides: { writes } }),
 				sessionId: "scope-session",
+				parentSessionId,
 				task: "Inspect",
 				loadoutPath: "/tmp/loadout.json",
 			});
