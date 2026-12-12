@@ -1294,7 +1294,8 @@
         "config-maintenance",
         "builtin:git-full"
       ],
-      "color": "red"
+      "color": "red",
+      "sandbox": false
     },
     "writer-audio-notes": {
       "description": "writer-audio-notes: runs the disk-image and native E2E tests outside the kernel sandbox",
