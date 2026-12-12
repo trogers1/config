@@ -103,25 +103,36 @@ If reviewers disagree or cannot agree on a correction, present the finding,
 evidence, and disagreement to Taylor; do not implement it unilaterally. Report
 agreed findings and unresolved disagreements separately.
 
-## Surface optional simplification opportunities
+## Apply suggestions and simplifications by default
 
-Preserve simplification opportunities discovered in the relevant subsystem,
-including unchanged files, in reviewer reports and the user-facing final report
-under **Optional Simplification Opportunities**. Include concrete paths, expected
-benefit, meaningful differences or risks, and a bounded consolidation proposal.
-Do not expand discovery into an unrelated repository-wide audit.
+Reviewers report non-blocking suggestions and simplification opportunities
+discovered in the relevant subsystem, including unchanged files. Include concrete
+paths, expected benefit, meaningful differences or risks, and a bounded proposal.
+Do not expand discovery into an unrelated repository-wide audit. Keep them
+separate from current-change defects and do not block approval solely on them.
 
-Apply the same independent reconciliation to these observations; distinguish
-agreed opportunities from unresolved disagreements rather than presenting one
-reviewer's suggestion as consensus. Keep them separate from current-change
-defects and do not block approval solely on unrelated cleanup. Present them as
-optional updates for Taylor to choose, not an automatic work queue. Explicit user
-authorization is required before implementing them, even when both reviewers
-agree; review consensus does not expand the authorized change set.
+Apply the same independent reconciliation; distinguish agreed items from
+unresolved disagreements rather than presenting one reviewer's suggestion as
+consensus. Taylor's standing preference is that **agreed suggestions and
+simplifications are implemented by default** alongside agreed defect
+corrections, without asking first. Defer an agreed item only for a compelling
+reason, such as:
+
+- it requires a larger refactor clearly outside the task's scope (for example,
+  touching many unrelated call sites or another subsystem's ownership);
+- it carries a significant tradeoff Taylor has not accepted (behavior or API
+  changes, compatibility, performance, security, or meaningful added risk); or
+- the request is review-only or behind a human approval gate.
+
+"Optional" or "nice to have" is not by itself a reason to defer. Have each
+reviewer recommend **apply** or **defer** per item, and state the specific reason
+for any deferral. Report applied items in the final report, and list deferred
+items under **Deferred Suggestions** with their reasons so Taylor can choose to
+authorize them.
 
 ## Verify and close against the final version
 
-Verify authorized, agreed corrections with the relevant bounded checks. Have both
+Verify authorized, agreed corrections and applied suggestions with the relevant bounded checks. Have both
 reviewers inspect the corrections against the final version before marking their
 findings resolved. Confirm reports refer to current code rather than a cached or
 superseded diff; a stale approval does not cover subsequent changes.

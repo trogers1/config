@@ -56,10 +56,10 @@ Prefer extending that owner over perpetuating unnecessary variants.
 Report concrete paths, meaningful behavioral differences, and a proposed
 consolidation boundary, not merely similar-looking code. Similarity alone does
 not justify abstraction; preserve intentional lifecycle, security, and ownership
-differences. If consolidation is necessary for the authorized change, explain
-why and keep it targeted. Otherwise, report it as a separate follow-up; do not
-expand the implementation scope automatically or block an otherwise acceptable
-change solely on unrelated cleanup.
+differences. Recommend applying a bounded consolidation by default; recommend
+deferring it only when it requires a larger refactor clearly outside the task's
+scope or carries a significant tradeoff, and state that reason. Do not block an
+otherwise acceptable change solely on cleanup.
 
 ## Review evidence, not assurances
 
@@ -71,8 +71,9 @@ canonical path and a targeted correction. If discovery is incomplete, say so
 rather than approving the change as pattern-compliant. Report convergence
 opportunities separately from defects that must be fixed for the current change,
 with the inspected paths, expected benefit, relevant differences or risks, and
-proposed boundary. Surface these as optional updates for the user to decide on,
-not implicit implementation instructions.
+proposed boundary, plus an apply-or-defer recommendation. The review policy
+applies agreed opportunities by default unless there is a compelling reason to
+defer.
 
 ## Illustrative example
 
@@ -91,6 +92,6 @@ Paths below are fictional.
   available.
 - **Convergence:** If discovery reveals other overlapping validation
   implementations, propose consolidating them into the existing preflight where
-  compatible. Explain meaningful differences and the proposed boundary. Include
-  consolidation necessary for the authorized fix; surface unrelated consolidation
-  as an optional update requiring user approval.
+  compatible. Explain meaningful differences and the proposed boundary. Apply
+  bounded consolidation by default; defer it, with the reason, only when it would
+  become a larger out-of-scope refactor or carry a significant tradeoff.

@@ -45,13 +45,15 @@ APPROVE or REQUEST_CHANGES, with one sentence why.
 
 - `file.ts:100` - Issue description
 
-## Suggestions (consider)
+## Suggestions
 
-- `file.ts:150` - Improvement idea
+- `file.ts:150` - Improvement idea. **Apply** or **Defer** (with the specific reason)
 
-## Optional Simplification Opportunities
+## Simplification Opportunities
 
-- Report opportunities discovered in the relevant subsystem, including unchanged files, separately from current-change defects. Include concrete paths, expected benefit, meaningful differences or risks, and a bounded proposal. State that these are optional and require user authorization; they do not block approval solely as unrelated cleanup. If none were found, say so. Do not broaden discovery into an unrelated repository-wide audit.
+- Report opportunities discovered in the relevant subsystem, including unchanged files, separately from current-change defects. Include concrete paths, expected benefit, meaningful differences or risks, and a bounded proposal. They do not block approval on their own. If none were found, say so. Do not broaden discovery into an unrelated repository-wide audit.
+
+Agreed suggestions and simplifications are applied by default. Mark each one **Apply** unless there is a compelling reason to **Defer**: it requires a larger refactor clearly outside the task's scope, or it carries a significant tradeoff (behavior or API change, compatibility, performance, security, or meaningful added risk). State the specific reason for every deferral; "optional" or "nice to have" is not a reason.
 
 ## Summary
 
