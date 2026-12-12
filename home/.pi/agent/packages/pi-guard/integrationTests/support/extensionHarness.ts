@@ -1871,6 +1871,13 @@ export function createExtensionHarness(
       if (!command) throw new Error(`Command not registered: ${name}`);
       await command.handler(commandArgs, extensionContext);
     },
+    /** Run a registered shortcut with the same context commands receive. */
+    async runShortcut({ key }: { readonly key: string }) {
+      ensureStarted("runShortcut");
+      const shortcut = shortcuts.get(key);
+      if (!shortcut) throw new Error(`Shortcut not registered: ${key}`);
+      await shortcut.handler(extensionContext);
+    },
     replaceToolSource(name: string, source: string) {
       const tool = tools.get(name);
       if (!tool)

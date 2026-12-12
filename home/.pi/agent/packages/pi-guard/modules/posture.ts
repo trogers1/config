@@ -1,3 +1,5 @@
+import type { ProfileColor } from "./policyHelpers";
+
 /**
  * A session posture resolves the ASKs left after profile composition:
  * `deny` refuses every one without prompting (autopilot), `allow` approves
@@ -19,10 +21,42 @@ export const postureEnvironmentVariable = "PI_GUARD_POSTURE";
 /** Spelling that clears a posture so remaining ASKs prompt again. */
 export const postureOff = "off";
 
+/** Every `/posture` choice, in picker and completion order. */
+export const postureChoiceNames = [...postureNames, postureOff] as const;
+type PostureChoice = (typeof postureChoiceNames)[number];
+
+/** How each `/posture` choice is presented in the picker. */
+export const postureChoices = {
+  deny: {
+    emoji: "🛡️",
+    color: "green",
+    description:
+      "Refuse every remaining permission request without prompting (autopilot).",
+  },
+  allow: {
+    emoji: "⚠️",
+    color: "red",
+    description:
+      "Approve every remaining permission request without prompting.",
+  },
+  off: {
+    emoji: "💬",
+    color: undefined,
+    description: "Prompt for every remaining permission request.",
+  },
+} as const satisfies Record<
+  PostureChoice,
+  {
+    readonly emoji: string;
+    readonly color: ProfileColor | undefined;
+    readonly description: string;
+  }
+>;
+
 class InvalidPostureError extends Error {
   constructor({ value }: { readonly value: string }) {
     super(
-      `Invalid ${postureEnvironmentVariable} '${value}'. Use ${[...postureNames, postureOff].join(", ")}.`,
+      `Invalid ${postureEnvironmentVariable} '${value}'. Use ${postureChoiceNames.join(", ")}.`,
     );
     this.name = "InvalidPostureError";
   }

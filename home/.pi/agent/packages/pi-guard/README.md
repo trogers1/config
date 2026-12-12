@@ -162,7 +162,9 @@ obvious (`deps-mutator`, `git-full`). Profiles may define optional `color`,
 - In `/profile-add` and `/profile-edit`, Escape is local Back and retains section changes; Ctrl+C aborts the complete command without writing. A successful explicit save activates the saved profile immediately unless `PI_SUBAGENT_PROFILE` is authoritative.
 - For an ASK request, choose `No (default)`, `Allow once`, or `Save rule(s) to profile…` when the request is concrete and authorable. Inline ASK remains rule-only and never exposes Prompt, Composition, Transforms, Sandbox, or Directory management. A durable save updates only the active user-owned profile; built-in and composed profiles cannot create compatibility child profiles. Esc returns to retained rules; Ctrl+C returns locally to the permission picker. Selected rules are committed atomically before the request is checked again. A custom-tool ASK offers `Save rule(s) to profile…` only when the active profile is user-owned; `Allow once` and `No` are always available.
 - `/read-only` switches to the `builtin:read-only` permissions profile.
-- `/posture [deny|allow|off]` shows or sets this session's posture (see
+- `/posture` opens the same fuzzy-searchable picker for this session's posture,
+  marking the active one; `Ctrl+Shift+O` opens it without leaving a draft
+  prompt. `/posture deny|allow|off` sets it directly (see
   [Session posture](#session-posture)).
 - `/sandbox` reports the active sandbox state, backend, network posture,
   writable roots, subagent scope, Bash-tool ownership, and translation coverage.

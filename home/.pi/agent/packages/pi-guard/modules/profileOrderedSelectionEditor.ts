@@ -77,12 +77,13 @@ async function chooseOrderedValue<Value extends string>({
     ctx,
     custom,
     factory: (tui, theme, _keys, done) => {
-      const picker = new ProfilePicker(
-        pickerItems({ options }),
+      const picker = new ProfilePicker({
+        items: pickerItems({ options }),
         theme,
-        done,
-        () => done(null),
-      );
+        title: undefined,
+        onSelect: done,
+        onCancel: () => done(null),
+      });
       return {
         get focused() {
           return picker.focused;

@@ -273,6 +273,51 @@ describe("session posture", () => {
     expect(process.env[postureEnvironmentVariable]).toBeUndefined();
   });
 
+  it("/posture without a choice opens the posture picker and applies the selection", async () => {
+    useConfig();
+    vi.stubEnv(postureEnvironmentVariable, "");
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
+    await harness.start();
+
+    const command = harness.runCommand({ name: "posture" });
+    const picker = await harness.ui.waitForCustomModal();
+    const rendered = picker.render().join("\n");
+    expect(rendered).toContain("Select session posture");
+    expect(rendered).toContain("Active. Prompt for every remaining");
+    picker.type("deny");
+    picker.press("Enter");
+    await command;
+
+    expect(process.env[postureEnvironmentVariable]).toBe("deny");
+    expect(
+      (await harness.callToolDecisivelyWithoutPrompt(webfetch))?.reason,
+    ).toContain("deny posture");
+  });
+
+  it("the posture shortcut opens the same picker, marking the active posture", async () => {
+    useConfig();
+    vi.stubEnv(postureEnvironmentVariable, "deny");
+    const harness = createExtensionHarness({
+      extensionTools: otherExtensionTools,
+      interactiveUi: true,
+    });
+    await harness.start();
+    const opened = harness.runShortcut({ key: "ctrl+shift+o" });
+    const picker = await harness.ui.waitForCustomModal();
+    expect(picker.render().join("\n")).toContain("Active. Refuse every");
+    picker.type("off");
+    picker.press("Enter");
+    await opened;
+
+    expect(process.env[postureEnvironmentVariable]).toBeUndefined();
+    const pending = harness.callTool(webfetch);
+    (await harness.ui.waitForPermissionChoice()).choose(allowOnceChoice);
+    expect((await pending)?.block ?? false).toBe(false);
+  });
+
   it("/permissions explain reports the posture's resolution", async () => {
     useConfig();
     vi.stubEnv(postureEnvironmentVariable, "deny");

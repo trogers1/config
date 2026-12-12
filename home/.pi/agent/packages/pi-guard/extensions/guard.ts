@@ -8,8 +8,9 @@ import { askPermissionChoices } from "../modules/profileUpdate";
 import { withPermissionInteraction } from "../modules/permissionUi";
 import {
   parsePosture,
+  postureChoiceNames,
+  postureChoices,
   postureEnvironmentVariable,
-  postureNames,
   postureOff,
   type Posture,
   type PostureReader,
@@ -508,18 +509,54 @@ export default function (pi: GuardExtensionAPI) {
   }: {
     readonly ctx: ExtensionContext;
   }): Promise<void> {
-    const items: ProfilePickerItem[] = profileNames().map((name) => {
-      const profile = activePolicy(name);
-      return {
-        name,
-        emoji: profile.emoji,
-        color: profile.color,
-        description: `${name === activeProfile ? "Active. " : ""}${profile.description}`,
-      };
+    const selected = await showPicker({
+      ctx,
+      title: "Select permissions profile",
+      items: profileNames().map((name) => {
+        const profile = activePolicy(name);
+        return {
+          name,
+          emoji: profile.emoji,
+          color: profile.color,
+          description: `${name === activeProfile ? "Active. " : ""}${profile.description}`,
+        };
+      }),
     });
-    const selected = await ctx.ui.custom<string | null>(
+
+    if (selected) {
+      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+      if (!isProfileName(selected)) {
+        ctx.ui.notify(`Profile '${selected}' no longer exists.`, "error");
+        return;
+      }
+      await activateProfile({
+        profile: selected,
+        ctx,
+        message: `Switched to profile: ${selected}`,
+        humanSelection: true,
+      });
+    }
+  }
+
+  /** Open the shared fuzzy-search picker; resolves null when cancelled. */
+  async function showPicker({
+    ctx,
+    title,
+    items,
+  }: {
+    readonly ctx: ExtensionContext;
+    readonly title: string;
+    readonly items: readonly ProfilePickerItem[];
+  }): Promise<string | null> {
+    return await ctx.ui.custom<string | null>(
       (tui, theme, _keybindings, done) => {
-        const picker = new ProfilePicker(items, theme, done, () => done(null));
+        const picker = new ProfilePicker({
+          items,
+          theme,
+          title,
+          onSelect: done,
+          onCancel: () => done(null),
+        });
         return {
           get focused() {
             return picker.focused;
@@ -536,20 +573,6 @@ export default function (pi: GuardExtensionAPI) {
         };
       },
     );
-
-    if (selected) {
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-      if (!isProfileName(selected)) {
-        ctx.ui.notify(`Profile '${selected}' no longer exists.`, "error");
-        return;
-      }
-      await activateProfile({
-        profile: selected,
-        ctx,
-        message: `Switched to profile: ${selected}`,
-        humanSelection: true,
-      });
-    }
   }
 
   function formatProfileStatus(profileName: ProfileName): string {
@@ -2510,41 +2533,96 @@ The permissions gate remains loaded and will fail closed until the profile is co
     handler: async (_args, ctx) =>
       await changeSandboxOverride({ ctx, override: "enabled" }),
   });
+  /** Apply a posture spelling; returns false after reporting an invalid one. */
+  function setPosture({
+    value,
+    ctx,
+  }: {
+    readonly value: string;
+    readonly ctx: ExtensionContext;
+  }): boolean {
+    try {
+      const posture = parsePosture({ value });
+      postureState = { posture };
+      postureRevision += 1;
+      // Subagent launchers forward this variable to child sessions.
+      if (posture === undefined) delete process.env[postureEnvironmentVariable];
+      else process.env[postureEnvironmentVariable] = posture;
+    } catch (error) {
+      ctx.ui.notify(
+        error instanceof Error ? error.message : String(error),
+        "error",
+      );
+      return false;
+    }
+    ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
+    return true;
+  }
+
+  function notifyPostureStatus({
+    ctx,
+  }: {
+    readonly ctx: ExtensionContext;
+  }): void {
+    ctx.ui.notify(
+      "error" in postureState
+        ? postureState.error.message
+        : postureState.posture === undefined
+          ? "No posture: permission requests left after profile composition prompt."
+          : `Posture: ${postureState.posture}. Permission requests left after profile composition resolve to ${postureState.posture} without prompting.`,
+      "info",
+    );
+  }
+
+  /** The same fuzzy picker as /profile-select, listing every posture choice. */
+  async function showPosturePicker({
+    ctx,
+  }: {
+    readonly ctx: ExtensionContext;
+  }): Promise<void> {
+    if (!ctx.hasUI) {
+      notifyPostureStatus({ ctx });
+      return;
+    }
+    const active =
+      "error" in postureState
+        ? undefined
+        : (postureState.posture ?? postureOff);
+    const selected = await showPicker({
+      ctx,
+      title: "Select session posture",
+      items: postureChoiceNames.map((name) => ({
+        name,
+        ...postureChoices[name],
+        description: `${name === active ? "Active. " : ""}${postureChoices[name].description}`,
+      })),
+    });
+    if (selected && setPosture({ value: selected, ctx }))
+      notifyPostureStatus({ ctx });
+  }
+
   pi.registerCommand("posture", {
-    description: `Show or set how remaining permission requests resolve: ${[...postureNames, postureOff].join(", ")}`,
+    description: `Show or set how remaining permission requests resolve: ${postureChoiceNames.join(", ")}`,
     getArgumentCompletions: (prefix: string) =>
-      [...postureNames, postureOff]
+      postureChoiceNames
         .filter((name) => name.startsWith(prefix.trim()))
-        .map((name) => ({ value: name, label: name })),
+        .map((name) => ({
+          value: name,
+          label: name,
+          description: postureChoices[name].description,
+        })),
     handler: async (args, ctx) => {
       const requested = args.trim();
-      if (requested !== "") {
-        try {
-          const posture = parsePosture({ value: requested });
-          postureState = { posture };
-          postureRevision += 1;
-          // Subagent launchers forward this variable to child sessions.
-          if (posture === undefined)
-            delete process.env[postureEnvironmentVariable];
-          else process.env[postureEnvironmentVariable] = posture;
-        } catch (error) {
-          ctx.ui.notify(
-            error instanceof Error ? error.message : String(error),
-            "error",
-          );
-          return;
-        }
-        ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
+      if (requested === "") {
+        await showPosturePicker({ ctx });
+        return;
       }
-      ctx.ui.notify(
-        "error" in postureState
-          ? postureState.error.message
-          : postureState.posture === undefined
-            ? "No posture: permission requests left after profile composition prompt."
-            : `Posture: ${postureState.posture}. Permission requests left after profile composition resolve to ${postureState.posture} without prompting.`,
-        "info",
-      );
+      if (setPosture({ value: requested, ctx })) notifyPostureStatus({ ctx });
     },
+  });
+  pi.registerShortcut("ctrl+shift+o", {
+    description: "Search and switch the session posture",
+    handler: async (ctx) => await showPosturePicker({ ctx }),
   });
 
   pi.registerCommand("sandbox", {
@@ -3703,9 +3781,13 @@ async function showPermissionInteraction({
     const modalTitle = `${title}\n\n${_message}`;
     const choice = await ctx.ui.custom<string | null>(
       (tui, theme, _keys, done) => {
-        const picker = new ProfilePicker(askChoices, theme, done, () =>
-          done(null),
-        );
+        const picker = new ProfilePicker({
+          items: askChoices,
+          theme,
+          title: undefined,
+          onSelect: done,
+          onCancel: () => done(null),
+        });
         return {
           get focused() {
             return picker.focused;

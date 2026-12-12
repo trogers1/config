@@ -67,18 +67,39 @@ export function filterProfiles(
     .map((result) => result.item);
 }
 
-/** Focusable fuzzy-search picker used by /profile-select and its shortcuts. */
+/**
+ * Focusable fuzzy-search picker used by /profile-select, /posture, their
+ * shortcuts, and permission prompts.
+ */
 export class ProfilePicker implements Component, Focusable {
   private _focused = false;
   private readonly input = new Input();
   private selectedIndex = 0;
+  private readonly items: readonly ProfilePickerItem[];
+  private readonly theme: Theme;
+  /** Heading line; undefined when the caller renders its own heading. */
+  private readonly title: string | undefined;
+  private readonly onSelect: (name: string) => void;
+  private readonly onCancel: () => void;
 
-  constructor(
-    private readonly items: readonly ProfilePickerItem[],
-    private readonly theme: Theme,
-    private readonly onSelect: (profile: string) => void,
-    private readonly onCancel: () => void,
-  ) {
+  constructor({
+    items,
+    theme,
+    title,
+    onSelect,
+    onCancel,
+  }: {
+    readonly items: readonly ProfilePickerItem[];
+    readonly theme: Theme;
+    readonly title: string | undefined;
+    readonly onSelect: (name: string) => void;
+    readonly onCancel: () => void;
+  }) {
+    this.items = items;
+    this.theme = theme;
+    this.title = title;
+    this.onSelect = onSelect;
+    this.onCancel = onCancel;
     this.input.onSubmit = () => this.selectCurrent();
     this.input.onEscape = onCancel;
   }
@@ -135,12 +156,14 @@ export class ProfilePicker implements Component, Focusable {
       Math.max(0, matches.length - 1),
     );
     const lines = [
-      this.theme.fg("accent", this.theme.bold("Select permissions profile")),
+      ...(this.title === undefined
+        ? []
+        : [this.theme.fg("accent", this.theme.bold(this.title))]),
       ...this.input.render(width),
     ];
 
     if (matches.length === 0) {
-      lines.push(this.theme.fg("warning", "  No matching profiles"));
+      lines.push(this.theme.fg("warning", "  No matches"));
     } else {
       const maxVisible = 10;
       const start = Math.max(
