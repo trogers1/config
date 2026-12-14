@@ -1354,6 +1354,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
           : state.status === profileStoreStatus.unchanged
             ? activeProfile
             : (subagentProfile ??
+              // An edited source (including a rebase or another instance's
+              // save) must not silently revert an adopted selection to the
+              // directory profile; re-resolve only when it was removed.
+              (previousRevision !== undefined &&
+              Object.hasOwn(snapshot.config.profiles, activeProfile)
+                ? activeProfile
+                : undefined) ??
               matchDirectoryGlobs(
                 startupCwd,
                 snapshot.directoryGlobDeclarations,

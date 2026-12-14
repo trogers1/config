@@ -507,6 +507,42 @@ describe("profile updates through the public extension surface", () => {
     }
   });
 
+  it("keeps an explicitly activated non-directory profile when the config file changes", async () => {
+    const command = "echo explicit-profile-survives-edit";
+    const cwd = process.cwd();
+    const config = (description: string) =>
+      ({
+        defaultProfile: "directory-profile",
+        profiles: {
+          "directory-profile": {
+            description: "Directory authority",
+            extends: ["builtin:default"],
+            directoryGlobs: [cwd],
+            tools: { bash: [{ pattern: command, decision: "deny" }] },
+          },
+          "explicit-profile": {
+            description,
+            extends: ["builtin:default"],
+            tools: { bash: [{ pattern: command, decision: "allow" }] },
+          },
+        },
+      }) satisfies ProfileConfigFile;
+    const configPath = writeConfig({ config: config("Before edit") });
+    process.env.PI_GUARD_PROFILE_CONFIG = configPath;
+    const harness = createExtensionHarness({ hasUI: false, contextCwd: cwd });
+    await harness.start();
+    await harness.runCommand("profile-select", "explicit-profile");
+
+    replaceConfig({ configPath, config: config("After edit") });
+    expect(
+      await harness.callToolWithoutPrompt({
+        toolName: "bash",
+        input: { command },
+      }),
+    ).toBeUndefined();
+    expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBe("explicit-profile");
+  });
+
   it("keeps a durable ASK save and its next operation on the active user-owned profile", async () => {
     const command = "echo save-active-profile";
     const cwd = process.cwd();
