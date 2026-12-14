@@ -94,7 +94,30 @@ export function isMissingFile({ error }: { error: unknown }) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-/** Boundary errors deliberately omit rejected values, which may contain prompts. */
+/** The fields that failed and the rule each broke, at most eight, for an
+ * error message. Values are omitted: they may carry prompts or identities. */
+export function schemaMismatches({ schema, value }: { schema: TSchema; value: unknown }): string {
+  const mismatches = [
+    ...new Set(
+      Value.Errors(schema, value).flatMap((error) => {
+        const fields =
+          error.keyword === "required"
+            ? error.params.requiredProperties
+            : error.keyword === "additionalProperties"
+              ? error.params.additionalProperties
+              : undefined;
+        const paths = Array.isArray(fields)
+          ? fields.map((field) => `/${String(field)}`)
+          : [error.instancePath || "/"];
+        return paths.map((path) => `${boundedQuotedIdentity({ identity: path })} ${error.keyword}`);
+      }),
+    ),
+  ];
+  return `${mismatches.slice(0, 8).join(", ")}${mismatches.length > 8 ? ", ..." : ""}`;
+}
+
+/** Boundary errors name the failing fields and rules but omit rejected values,
+ * which may contain prompts. */
 export function parseOrThrow<T extends TSchema>({
   schema,
   value,
@@ -104,7 +127,10 @@ export function parseOrThrow<T extends TSchema>({
   value: unknown;
   source: string;
 }): Static<T> {
-  if (!Value.Check(schema, value)) throw new Error(`pi-claude: schema mismatch at ${source}`);
+  if (!Value.Check(schema, value))
+    throw new Error(
+      `pi-claude: schema mismatch at ${source} (${schemaMismatches({ schema, value })}). Values are omitted.`,
+    );
   return value;
 }
 

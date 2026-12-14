@@ -396,13 +396,27 @@ test("steering whose delivery rewrites the instructions rebuilds with the last s
   expect(records).not.toContain(STEERING);
 });
 
-for (const scenario of ["unfolded-steering", "steering-ignored-result"] satisfies Scenario[]) {
-  test(`steering Claude does not take into its turn (${scenario}) fails the run, and the next prompt rebuilds with it`, async () => {
+test("lifecycle frames for commands Claude CLI enqueued itself do not disturb a steered turn", async () => {
+  const gate = steeringGate();
+  const run = await setup({ scenario: "foreign-lifecycle", extensions: [gate.extension] });
+  await gate.steer({ run });
+  successful({ run });
+  expect(observations).toHaveLength(1);
+  expect(observations[0]?.inputs).toHaveLength(2);
+});
+
+for (const [scenario, cause] of [
+  ["unfolded-steering", "1 never taken into the turn"],
+  ["steering-ignored-result", "1 never taken into the turn"],
+  ["refused-steering", "Claude CLI reported 1 refused"],
+] satisfies [Scenario, string][]) {
+  test(`steering Claude does not take into its turn (${scenario}) fails the run with the cause, and the next prompt rebuilds with it`, async () => {
     const gate = steeringGate();
     const run = await setup({ scenario, extensions: [gate.extension] });
     await gate.steer({ run });
     expect(lastAssistant(run).stopReason).toBe("error");
     expect(lastAssistant(run).errorMessage).toContain(STEERING_NOT_TAKEN);
+    expect(lastAssistant(run).errorMessage).toContain(cause);
     await run.session.prompt("Continue after the lost steering.");
     successful({ run });
     expect(observations).toHaveLength(2);
@@ -765,7 +779,9 @@ test("a saved checkpoint whose native IDs are not UUIDs fails loudly when its se
     expect(await openWith({ data: { ...valid, [field]: "not-a-uuid" } })).toEqual([
       expect.objectContaining({
         event: "session_start",
-        error: expect.stringContaining(`schema mismatch at ${CHECKPOINT_SOURCE}`),
+        error: expect.stringMatching(
+          new RegExp(`schema mismatch at ${CHECKPOINT_SOURCE} \\(.*"/${field}"`),
+        ),
       }),
     ]);
 });

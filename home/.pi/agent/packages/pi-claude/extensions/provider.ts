@@ -4,6 +4,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { Value } from "typebox/value";
 import {
   collapseSystemMessages,
   getCurrentSystemPrompt,
@@ -21,7 +22,12 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createOutput, type Output } from "./stream.ts";
 import { createRendezvous, MCP_NAME, sdkToolName } from "./mcp.ts";
-import { buildSdkOptions, COMMAND_LIFECYCLE, CommandLifecycleSchema } from "./sdk-options.ts";
+import {
+  buildSdkOptions,
+  COMMAND_LIFECYCLE,
+  CommandLifecycleSchema,
+  UndeliveredCommandStateSchema,
+} from "./sdk-options.ts";
 import { nativeSystemPrompt, PROMPT_MODE } from "./prompt.ts";
 import { componentMismatchReason } from "./components.ts";
 import {
@@ -59,6 +65,23 @@ import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/inte
 
 export const STEERING_NOT_TAKEN =
   "pi-claude: Claude continued without the steering sent during its tool batch";
+
+/** Steering not taken, with what Claude CLI reported for each message. */
+function steeringNotTaken({ pending }: { pending: Generation["pendingSteering"] }): Error {
+  const states = [...pending.values()];
+  const reported = UndeliveredCommandStateSchema.anyOf
+    .map(({ const: state }) => ({ state, count: states.filter((s) => s === state).length }))
+    .filter(({ count }) => count > 0)
+    .map(({ state, count }) => `${count} ${state}`);
+  const silent = states.filter((state) => state === undefined).length;
+  const causes = [
+    ...(reported.length ? [`Claude CLI reported ${reported.join(", ")}`] : []),
+    ...(silent ? [`${silent} never taken into the turn`] : []),
+  ];
+  return new Error(
+    `${STEERING_NOT_TAKEN}: ${states.length} message(s) not delivered (${causes.join("; ")}). They remain in Pi history; send another prompt to rebuild the conversation with them.`,
+  );
+}
 const unexpectedSurface =
   "pi-claude: SDK advertised an unexpected native tool, plugin, skill or MCP surface";
 
@@ -108,8 +131,9 @@ type Generation = {
   identity: string;
   parked: boolean;
   awaitingDispatch: boolean;
-  /** Steering sent to the running query that Claude has not yet taken into its turn. */
-  pendingSteering: Set<string>;
+  /** Steering sent to the running query that Claude has not yet taken into its
+   * turn, with the undelivered state Claude CLI reported for it, if any. */
+  pendingSteering: Map<string, Static<typeof UndeliveredCommandStateSchema> | undefined>;
   /** Every steering uuid sent to the running query. */
   sentSteering: Set<string>;
   /** Queue steering into the running query; resolves once it is written. */
@@ -441,13 +465,13 @@ export function createSessionProvider({
         identity,
         parked: false,
         awaitingDispatch: false,
-        pendingSteering: new Set(),
+        pendingSteering: new Map(),
         sentSteering: new Set(),
         async steer({ prompts }) {
           if (!prompts.length) return;
           const writes = prompts.map((prompt) => {
             const uuid = randomUUID();
-            generation.pendingSteering.add(uuid);
+            generation.pendingSteering.set(uuid, undefined);
             generation.sentSteering.add(uuid);
             const written = Promise.withResolvers<void>();
             queued.push({
@@ -740,9 +764,15 @@ export function createSessionProvider({
             value: event,
             source: "Claude CLI command lifecycle",
           });
-          if (!generation.sentSteering.has(frame.command_uuid))
-            throw new Error("pi-claude: Claude reported a command the provider did not send");
-          continue; // Informational; the replay acknowledges that steering joined the turn.
+          // The CLI also reports commands it enqueues itself (scheduled triggers,
+          // resume continuations) under fresh uuids, and documents ignoring them.
+          if (!generation.sentSteering.has(frame.command_uuid)) continue;
+          // Steering the CLI refused, discarded or cancelled never joined a turn
+          // that completes, even if its replay already arrived: keep it pending so
+          // the turn fails as STEERING_NOT_TAKEN and the next prompt rebuilds with it.
+          if (Value.Check(UndeliveredCommandStateSchema, frame.state))
+            generation.pendingSteering.set(frame.command_uuid, frame.state);
+          continue; // Otherwise informational; the replay acknowledges the steering.
         }
         if (event.type === "tool_progress") {
           if (
@@ -777,7 +807,8 @@ export function createSessionProvider({
               throw new Error("pi-claude: Claude continued without rejecting unadvertised tools");
             if (generation.awaitingDispatch) {
               generation.rendezvous.assertComplete();
-              if (generation.pendingSteering.size) throw new Error(STEERING_NOT_TAKEN);
+              if (generation.pendingSteering.size)
+                throw steeringNotTaken({ pending: generation.pendingSteering });
               generation.awaitingDispatch = false;
             }
             generation.rendezvous.beginAssistantMessage();
@@ -841,7 +872,8 @@ export function createSessionProvider({
             throw new Error(`pi-claude: Claude returned an error: ${event.result}`);
           generation.rendezvous.assertComplete();
           // Never checkpoint a native session that lacks steering Pi history has.
-          if (generation.pendingSteering.size) throw new Error(STEERING_NOT_TAKEN);
+          if (generation.pendingSteering.size)
+            throw steeringNotTaken({ pending: generation.pendingSteering });
           if (rejected.size || needsCorrection)
             throw new Error(
               "pi-claude: unadvertised tool attempts ended without a corrected Pi call",

@@ -122,6 +122,8 @@ export type Scenario =
   | "unfolded-steering"
   | "steering-ignored-result"
   | "stalled-steering"
+  | "refused-steering"
+  | "foreign-lifecycle"
   | "quota"
   | "paid-overage"
   | "usage"
@@ -310,10 +312,12 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         if (next.value.priority !== "next" || !uuid)
           inputViolation = new Error("mid-turn input must be a uuid-stamped priority next message");
         observation.inputs.push(next.value);
-        queuedInputs.push(next.value);
-        // The CLI reports a uuid-stamped input queued as soon as it reads it.
+        // The CLI reports a uuid-stamped input queued as soon as it reads it, or
+        // refused (never queued) when its receive-side policy declines it.
+        const refused = selected === "refused-steering";
+        if (!refused) queuedInputs.push(next.value);
         if (uuid) {
-          pendingFrames.push(lifecycle({ command: uuid, state: "queued" }));
+          pendingFrames.push(lifecycle({ command: uuid, state: refused ? "refused" : "queued" }));
           framesReady.resolve();
         }
       }
@@ -576,7 +580,9 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                                         : selected === "parked" ||
                                             selected === "unfolded-steering" ||
                                             selected === "steering-ignored-result" ||
-                                            selected === "stalled-steering"
+                                            selected === "stalled-steering" ||
+                                            selected === "refused-steering" ||
+                                            selected === "foreign-lifecycle"
                                           ? [[write]]
                                           : selected === "missing-meta"
                                             ? [[write]]
@@ -617,7 +623,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
       };
       // slow-batch dispatches each earlier call as its block stops, like the CLI, and
       // delays the last one, whose input streams slowly.
-      const delayed = selected === "slow-batch" ? batch.at(-1) : batch[0];
+      const delayed: ToolRequest | undefined = selected === "slow-batch" ? batch.at(-1) : batch[0];
       if (selected !== "serialized" && selected !== "slow-batch") {
         for (const call of batch.toReversed().filter((entry) => entry !== delayed))
           dispatch({ call });
@@ -790,6 +796,13 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
       // next model request: the native session keeps each as a queued_command
       // attachment after the last tool result, and Claude receives it inside that
       // result (/tmp/pi-cache-audit/fold-probe2-native.jsonl).
+      // The CLI reports commands it enqueues itself (here a scheduled trigger)
+      // under a fresh uuid, without a queued frame.
+      if (selected === "foreign-lifecycle") {
+        const internal = randomUUID();
+        yield lifecycle({ command: internal, state: "started" });
+        yield lifecycle({ command: internal, state: "completed" });
+      }
       if (selected !== "unfolded-steering") {
         for (const message of queuedInputs.splice(0)) {
           assert(message.uuid);

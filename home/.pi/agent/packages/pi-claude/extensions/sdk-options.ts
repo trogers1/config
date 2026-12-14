@@ -17,10 +17,22 @@ export const REPLAY_USER_MESSAGES = "replay-user-messages";
  * Absent from the SDK message types; shape captured in a live probe (CLI 2.1.341,
  * /tmp/pi-cache-audit/fold-probe2.json). */
 export const COMMAND_LIFECYCLE = "command_lifecycle";
+/** Terminal states for a command that never reached the model, or reached it in a
+ * turn that was aborted or failed (CLI 0.3.293 frame schema `zF`). */
+export const UndeliveredCommandStateSchema = Type.Union([
+  Type.Literal("cancelled"),
+  Type.Literal("discarded"),
+  Type.Literal("refused"),
+]);
 export const CommandLifecycleSchema = Type.Object({
   type: Type.Literal(COMMAND_LIFECYCLE),
   command_uuid: UuidSchema,
-  state: Type.Union([Type.Literal("queued"), Type.Literal("started"), Type.Literal("completed")]),
+  state: Type.Union([
+    Type.Literal("queued"),
+    Type.Literal("started"),
+    Type.Literal("completed"),
+    UndeliveredCommandStateSchema,
+  ]),
   uuid: UuidSchema,
   session_id: Type.String(),
   written_at: Type.String(),
