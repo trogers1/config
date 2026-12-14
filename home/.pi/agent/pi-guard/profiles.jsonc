@@ -1327,5 +1327,14 @@
         ],
       },
     },
+    "writer-audio-notes-committer": {
+      "description": "git capable writer",
+      "emoji": "✍️",
+      "extends": [
+        "writer-audio-notes",
+        "builtin:committer"
+      ],
+      "color": "yellow"
+    },
   },
 }
