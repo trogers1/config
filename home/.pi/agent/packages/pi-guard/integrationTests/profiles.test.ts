@@ -1393,6 +1393,43 @@ describe("permissions extension", () => {
     }
   });
 
+  it.each(["mcp", "mcp-committer"])(
+    "%s allows only the committed Auth0 environment tfvars",
+    async (profile) => {
+      vi.stubEnv(
+        "PI_GUARD_PROFILE_CONFIG",
+        path.resolve("../../pi-guard/profiles.jsonc"),
+      );
+      vi.stubEnv("PI_SUBAGENT_PROFILE", profile);
+      const harness = createExtensionHarness({
+        extensionTools: otherExtensionTools,
+        hasUI: false,
+      });
+      await harness.start();
+
+      await expect(
+        harness.callToolWithoutPrompt({
+          toolName: "read",
+          input: { path: "terraform/auth0/envs/dev.tfvars" },
+        }),
+      ).resolves.toBeUndefined();
+
+      for (const requestedPath of [
+        "terraform/other/envs/dev.tfvars",
+        "terraform.tfvars",
+        "terraform/auth0/envs/dev.tfvars.json",
+      ]) {
+        await expect(
+          harness.callTool({
+            toolName: "read",
+            input: { path: requestedPath },
+          }),
+          requestedPath,
+        ).resolves.toMatchObject({ block: true });
+      }
+    },
+  );
+
   it("does not mistake Go and mise arguments for paths under a narrow subagent scope", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", "builtin:worker");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "modules/allowed.ts");

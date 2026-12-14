@@ -786,8 +786,17 @@
           "**/.git/**",
           "**/.npmrc",
           "**/*.tfvars",
+          "**/*.tfvars.json",
         ],
       },
+      "protectedPathRules": [
+        // Committed, non-secret per-environment Auth0 configuration. Relative to
+        // the startup directory: sessions started in a subdirectory stay denied.
+        {
+          "pattern": "terraform/auth0/envs/*.tfvars",
+          "decision": "allow",
+        },
+      ],
       "tools": {
         "bash": [
           {

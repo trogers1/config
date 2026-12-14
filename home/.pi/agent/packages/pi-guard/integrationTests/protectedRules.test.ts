@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
-import { defaultProtectedPathRules } from "../modules/protectedPaths";
+import {
+  defaultProtectedPathRules,
+  terraformVariablesGuidance,
+} from "../modules/protectedPaths";
 import {
   parsePolicyConfig,
   definePolicyConfig,
@@ -204,6 +207,9 @@ describe("protected-path rules", () => {
     ".config/sops/age/keys.txt",
     ".age/keys.txt",
     "terraform.tfvars",
+    "envs/prod.auto.tfvars",
+    "terraform.tfvars.json",
+    "envs/prod.auto.tfvars.json",
     "terraform.tfstate",
     "terraform.tfstate.backup",
     ".pulumi/credentials.json",
@@ -224,6 +230,43 @@ describe("protected-path rules", () => {
       ).toBe("deny");
     },
   );
+
+  it.each(["terraform.tfvars", "envs/prod.auto.tfvars.json"])(
+    "explains how a profile can allow the Terraform variable file %s",
+    (requestedPath) => {
+      expect(
+        pathPolicy.evaluateProtectedPath(requestedPath, {
+          protectedPathRules: defaultProtectedPathRules({
+            runtime: piRuntimeInputs,
+          }),
+        }).rule?.guidance,
+      ).toBe(terraformVariablesGuidance);
+    },
+  );
+
+  it("a profile allow for committed tfvars leaves JSON variable files denied", () => {
+    const policy = {
+      protectedPathRules: [
+        ...defaultProtectedPathRules({ runtime: piRuntimeInputs }),
+        { pattern: "terraform/envs/*.tfvars", decision: "allow" as const },
+      ],
+    };
+
+    expect({
+      tfvars: pathPolicy.evaluateProtectedPath(
+        "terraform/envs/dev.tfvars",
+        policy,
+      ).decision,
+      json: pathPolicy.evaluateProtectedPath(
+        "terraform/envs/dev.tfvars.json",
+        policy,
+      ).decision,
+      otherDirectory: pathPolicy.evaluateProtectedPath(
+        "terraform/other/dev.tfvars",
+        policy,
+      ).decision,
+    }).toEqual({ tfvars: "allow", json: "deny", otherDirectory: "deny" });
+  });
 
   it.each([
     ".env.template",

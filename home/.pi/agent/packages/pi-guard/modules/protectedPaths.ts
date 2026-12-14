@@ -20,6 +20,10 @@ const decisionLogGuidance =
 const credentialGuidance =
   "Pi credentials are protected even when other Pi configuration is readable.";
 
+/** Deny guidance for Terraform variable files, which commonly hold credentials. */
+export const terraformVariablesGuidance =
+  'Terraform variable files often hold credentials, so they are protected by default. If this project\'s variable files are committed, non-secret configuration, ask the user whether to add a narrow protectedPathRules allow to their profile (for example, { "pattern": "terraform/envs/*.tfvars", "decision": "allow" }); do not edit the profile yourself.';
+
 /**
  * Default secret and repository-metadata paths configured by standard
  * profiles, for the runtime the catalog is built for (Pi's credentials live
@@ -196,11 +200,11 @@ export function defaultProtectedPathRules({
       decision: "deny",
       guidance: protectedPathDefaultExplanation,
     },
-    {
-      pattern: "**/*.tfvars",
-      decision: "deny",
-      guidance: protectedPathDefaultExplanation,
-    },
+    ...["**/*.tfvars", "**/*.tfvars.json"].map((pattern) => ({
+      pattern,
+      decision: "deny" as const,
+      guidance: terraformVariablesGuidance,
+    })),
     {
       pattern: "**/*.tfstate",
       decision: "deny",
