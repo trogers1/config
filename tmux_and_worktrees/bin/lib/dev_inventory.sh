@@ -206,16 +206,33 @@ tmux_worktree_picker_header() {
         *-pins) printf 'show unpinned too' ;;
         *) printf 'pinned only' ;;
     esac
+    if tmux_worktree_picker_folded; then
+        printf ' | Ctrl+F: show managed sessions'
+    else
+        printf ' | Ctrl+F: fold managed sessions'
+    fi
+}
+
+# Folding is per picker run: a marker in the picker's private snapshot dir.
+tmux_worktree_picker_folded() {
+    [ -n "${DEV_PICKER_DIR:-}" ] && [ -f "$DEV_PICKER_DIR/folded" ]
 }
 
 tmux_worktree_picker_print_view() {
+    local folded=false
+    if tmux_worktree_picker_folded; then folded=true; fi
     # Color activity rows; keep the validated snapshots plain.
     # fzf --ansi strips the styling from selected output.
-    awk -F '\t' -v view="$1" '
+    # Folding hides managed children (└) unless they have a pending question.
+    # Marks are matched only at the start of the display field ($2), which
+    # begins with the label; session names and paths come after it.
+    awk -F '\t' -v OFS='\t' -v view="$1" -v folded="$folded" '
         NR == 1 {print; next}
         view ~ /-pins$/ && $1 !~ /p$/ {next}
+        folded == "true" && $2 ~ /^└ / && $2 !~ /^└ \? / {next}
         {
-            if (sub(/\t\? /, "\t\033[33m? ") || sub(/\t● /, "\t\033[32m● ")) $0 = $0 "\033[0m"
+            if ($2 ~ /^(└ |◆ )?\? /) $2 = "\033[33m" $2 "\033[0m"
+            else if ($2 ~ /^(└ |◆ )?● /) $2 = "\033[32m" $2 "\033[0m"
             print (view ~ /-pins$/ ? "p" : "") $0
         }
     ' "$2"
@@ -237,7 +254,7 @@ tmux_worktree_pick_inventory() {
     prompt="$(tmux_worktree_picker_prompt "$scope")" || return 1
     if [ "${scope%-pins}" = all ]; then
         header='Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel'
-        picker_args+=(--bind='start:reload(exec bash "$DEV_PICKER_HELPER")')
+        picker_args+=(--bind='start:unbind(ctrl-f)+reload(exec bash "$DEV_PICKER_HELPER")')
         input=/dev/null
     else
         header="$(tmux_worktree_picker_header "$scope")" || return 1
@@ -250,15 +267,16 @@ tmux_worktree_pick_inventory() {
     # spinner, and cancel the entire discovery process group on toggle or exit.
     picker_args+=(--bind='ctrl-a:transform:exec bash "$DEV_PICKER_HELPER" toggle-scope'
         --bind='ctrl-t:transform:exec bash "$DEV_PICKER_HELPER" toggle-pins'
-        --bind='ctrl-p:transform:if [ "${FZF_MATCH_COUNT:-0}" -gt 0 ]; then printf "%s" "change-header(Updating pin…)+unbind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+reload-sync(exec bash \"\$DEV_PICKER_HELPER\" pin {1})"; else printf bell; fi'
-        --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
-        --bind='load:rebind(ctrl-p,ctrl-a,ctrl-t,ctrl-r)+transform:exec bash "$DEV_PICKER_HELPER" loaded')
+        --bind='ctrl-f:transform:exec bash "$DEV_PICKER_HELPER" toggle-fold'
+        --bind='ctrl-p:transform:if [ "${FZF_MATCH_COUNT:-0}" -gt 0 ]; then printf "%s" "change-header(Updating pin…)+unbind(ctrl-p,ctrl-a,ctrl-t,ctrl-r,ctrl-f)+reload-sync(exec bash \"\$DEV_PICKER_HELPER\" pin {1})"; else printf bell; fi'
+        --bind='ctrl-r:change-header(Refreshing branches… | Ctrl+R: refresh)+unbind(ctrl-f)+reload(exec bash "$DEV_PICKER_HELPER" refresh)'
+        --bind='load:rebind(ctrl-p,ctrl-a,ctrl-t,ctrl-r,ctrl-f)+transform:exec bash "$DEV_PICKER_HELPER" loaded')
     if [ "${scope%-pins}" = open ]; then
         tmux_worktree_picker_print_view "$scope" "$snapshot/open" >"$input" || return 1
     fi
     # A cancelled reload may leave an old ALL snapshot; never accept it in a
     # new picker before the new discovery has published its rows.
-    rm -f "$snapshot/error" "$snapshot/pin-error" "$snapshot/all" "$snapshot/all.raw"
+    rm -f "$snapshot/error" "$snapshot/pin-error" "$snapshot/all" "$snapshot/all.raw" "$snapshot/folded"
     selection="$(DEV_PICKER_DIR="$snapshot" DEV_PICKER_HELPER="$SCRIPT_DIR/lib/dev_picker_reload.sh" \
         tmux_worktree_picker_fzf "${picker_args[@]}" <"$input")" || code=$?
     if [ -f "$snapshot/pin-error" ]; then

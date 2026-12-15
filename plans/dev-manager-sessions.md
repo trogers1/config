@@ -58,26 +58,37 @@ From the ADR-388/ADR-382 orchestration session (Claude, 2026-12-04):
 
 ### Phase 1: `dev manager` without messaging
 
-- `dev manager --session NAME [--session NAME ...]` starts or opens a manager
-  dev session. NAME is the dev session name shown in `dev switch`;
+Status: built, except `--manager NAME`, the launch-time summary and
+`--preflight` (see below).
+
+- `dev manager --session NAME [--session NAME ...]` makes the **current** dev
+  session a manager. NAME is the dev session name shown in `dev switch`;
   `--session-id ID` is the escape hatch. Fail loudly on unknown or ambiguous
   names.
-- `dev manager add NAME` and `dev manager remove NAME` change the managed set of
-  the current manager (or of `--manager NAME`).
-- The registry stores a manager record: the managed session set and a state file
-  path. `resume-all` restores the manager along with its children.
-- At launch and on request (`dev manager status`), the manager gets a generated
+- `dev manager add --session NAME` and `dev manager remove --session NAME`
+  change the managed set of the current manager; `remove --path` drops a
+  closed child. `dev manager stop` ends the role and keeps the state file;
+  `--manager-path` reaches a manager whose checkout is no longer registered.
+  Not built: `--manager NAME` to change another running manager.
+- Manager records (managed set and state file path, keyed by checkout path)
+  live in `~/.local/state/dev/managers.json` beside the registry, not inside
+  it, so the registry schema is unchanged. `resume-all` restores sessions by
+  checkout path, which keeps membership intact.
+- The `dev switch` picker marks managers (◆), groups their children (└) after
+  them, and Ctrl+F folds managed sessions without a pending question.
+- On request (`dev manager status`; not built: at launch), the manager gets a generated
   summary of each child: name, worktree, branch, agent and activity
   (working / question / idle). No transcript contents.
 - The manager owns a state file covering stages, dependencies, which session has
   which ticket, steps waiting on Taylor, and open questions. It updates the file
   whenever it learns something.
-  - **Decision needed:** where the file lives. Recommendation: under dev state
-    (`~/.local/state/dev/managers/<name>/state.md`), because a manager spans
-    worktrees and its notes shouldn't end up in an MR.
-- Optional `--preflight` step: run checks named in the repo's config (for
-  example `jira-ticket doctor`, Auth0 and AWS logins) and list every login
-  command Taylor needs to run before any child starts.
+  It lives under dev state (`~/.local/state/dev/managers/<name>/state.md`),
+  because a manager spans worktrees and its notes shouldn't end up in an MR.
+  The `manage-dev-sessions` skill tells the manager's agent how to use it.
+- Not built yet: an optional `--preflight` step that runs checks named in the
+  repo's config (for example `jira-ticket doctor`, Auth0 and AWS logins) and
+  lists every login command Taylor needs to run before any child starts. For
+  now the skill asks the manager to list them up front.
 
 **Experiment:** run ADR-388/382 Stage 2 with a Phase 1 manager. Success means a
 fresh manager can plan the next stage from the state file and `dev manager

@@ -15,6 +15,7 @@ esac
 case "${1:-}" in
     toggle-scope|toggle-pins)
         next="$view"
+        unbind=''
         reload='exec bash "$DEV_PICKER_HELPER" cached'
         if [ "$1" = toggle-pins ]; then
             case "$view" in
@@ -25,12 +26,20 @@ case "${1:-}" in
         elif [[ "$view" = open* ]]; then
             next="all${view#open}"
             reload='exec bash "$DEV_PICKER_HELPER"'
+            unbind='unbind(ctrl-f)+'
             header='Loading available sessions/worktrees… | Ctrl+A: show OPEN sessions | Esc: cancel'
         else
             next="open${view#all}"
             header="$(tmux_worktree_picker_header "$next")"
         fi
-        printf 'change-prompt(%s)+change-header(%s)+reload(%s)' "$(tmux_worktree_picker_prompt "$next")" "$header" "$reload"
+        printf '%schange-prompt(%s)+change-header(%s)+reload(%s)' "$unbind" "$(tmux_worktree_picker_prompt "$next")" "$header" "$reload"
+        exit 0
+        ;;
+    toggle-fold)
+        # Re-render the cached view only; folding never runs discovery.
+        # Ctrl+F is unbound while discovery runs, and load rebinds it.
+        if [ -f "$root/folded" ]; then rm "$root/folded"; else : >"$root/folded"; fi
+        printf 'change-header(%s)+reload(%s)' "$(tmux_worktree_picker_header "$view")" 'exec bash "$DEV_PICKER_HELPER" cached'
         exit 0
         ;;
     loaded)

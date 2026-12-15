@@ -25,6 +25,11 @@ def live_pid(*, pid):
         os.kill(int(pid), 0)  # Ignore stale markers after a hard exit.
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # EPERM means the process exists: agent kernel sandboxes deny signals
+        # to it. A stale marker whose PID was reused by another user's process
+        # also reads as live; this only affects the activity shown.
+        pass
     return True
 
 

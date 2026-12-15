@@ -285,6 +285,44 @@ use `/reload` in the active session. If the agent profile blocks writes to
 the config repository or its sibling worktrees, run `dev learn` yourself
 from the source session's shell pane.
 
+[[managing-sessions]]
+== Managing several sessions
+
+Run `dev manager --session NAME [--session NAME ...]` from any pane of a dev
+session to make it a manager of other dev sessions, for example one session
+per ticket or stacked MR. NAME is the session name shown in `dev switch`;
+`--session-id ID` matches an agent conversation ID instead. Each child must
+be a registered dev session, and has at most one manager. Managers can't
+manage other managers. A running session matches its current tmux name, even
+after a rename.
+
+* `dev manager add --session NAME` and `dev manager remove --session NAME`
+  change what this session manages. A child closed with `dev close` is no
+  longer registered, so remove it with `--path PATH`.
+* `dev manager status` shows the manager's state file and, for each child,
+  its activity (`question`, `working`, `idle`, `saved` when registered but
+  not running, or `closed`), agent, branch, checkout and conversation ID. It
+  reads the same activity markers as the picker, never transcript contents.
+
+The manager's agent keeps `~/.local/state/dev/managers/<name>/state.md` up to
+date: stages, which session has which ticket, steps waiting on Taylor, and
+open questions. A fresh manager, on Claude or Pi, starts from that file and
+`dev manager status` instead of an earlier transcript; the
+`manage-dev-sessions` skill describes the workflow. Membership is stored in
+`~/.local/state/dev/managers.json` by checkout path, so it survives
+`dev resume-all`, and closing and reopening a manager's checkout.
+
+* `dev manager stop` ends the manager role once it manages nothing, and keeps
+  the state file: running `dev manager --session ...` again under the same
+  session name picks the notes back up.
+* If the manager's own checkout was closed or removed, run `remove` and
+  `stop` from anywhere with `--manager-path PATH`.
+
+Membership is coordination, not access control: any process running as you can
+edit `managers.json` or the state file. Messages
+between sessions are not part of `dev manager` yet; see
+`plans/dev-manager-sessions.md`.
+
 == Finding and switching sessions
 
 Run `dev --list` for a read-only inventory shared with `dev switch`:
@@ -355,6 +393,15 @@ uses normal fuzzy ranking. Press *Ctrl+T* to show only pins in the current
 scope. Search and Ctrl+A still work there: OPEN PINS shows live pinned sessions,
 and ALL PINS also includes saved or available pinned checkouts from the regular
 ALL inventory.
+
+A manager session (see <<managing-sessions>>) is marked *◆*, and the sessions it
+manages are listed right after it, marked *└*. The group moves as one: it goes
+to the top if any member has a question, then by the manager's pin and opening
+order. Press *Ctrl+F* to fold managed sessions without a pending question,
+until the picker closes or you return from the Ctrl+X actions menu. A child is
+grouped under its manager only when both are pinned or both are unpinned, so
+pinned-only views never hide a pinned child.
+Ctrl+F waits while sessions are loading or refreshing.
 
 Within the pinned and unpinned groups, known sessions follow their original
 opening order in the saved registry, not alphabetical or most-recently-used
@@ -721,6 +768,8 @@ python3 tests/dev-picker.test.py
 python3 tests/dev-picker.fzf.test.py
 python3 tests/dev-bindings.tmux.test.py
 bash tests/dev-resume.tmux.test.sh
+bash tests/dev-learn.tmux.test.sh
+bash tests/dev-manager.tmux.test.sh
 bash tests/setup.test.sh
 home/.pi/agent/packages/pi-guard-subagents/node_modules/.bin/tsc -p tests/dev-session.tsconfig.json
 ----

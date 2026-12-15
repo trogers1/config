@@ -14,6 +14,7 @@ import signal
 import struct
 import termios
 import fcntl
+import json
 import time
 import unittest
 
@@ -168,6 +169,67 @@ class RealFzfTests(unittest.TestCase):
                     os.killpg(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
         print(f'  saved-order/default + query-ranking: {time.monotonic() - started:.2f}s', flush=True)
+
+    def test_fold_managed_sessions(self):
+        f = self.fixture
+        f.dev(args=['new', str(f.repo)])
+        f.dev(args=['new', str(f.worktree)])
+        # The fake tmux can't identify panes for dev manager, so membership is
+        # written directly; the picker still validates it with the CLI's schema.
+        state = Path(f.env['XDG_STATE_HOME']).resolve() / 'dev'
+        (state / 'managers.json').write_text(json.dumps({'version': 1, 'managers': {str(f.repo): {
+            'children': [str(f.worktree)], 'state_file': str(state / 'managers/boss/state.md')}}}))
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(f.repo)
+            os.execve(str(fixtures.DEV), [str(fixtures.DEV), 'switch'], f.env)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 180, 0, 0))
+        output = bytearray()
+        deadline = time.monotonic() + 10
+
+        def wait_for(*, text, since):
+            while time.monotonic() < deadline:
+                if text in output[since:]:
+                    return
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        output.extend(os.read(fd, 65536))
+                    except OSError as error:
+                        if error.errno == errno.EIO:
+                            break
+                        raise
+            self.fail(f'fzf did not show {text!r}: {bytes(output)!r}')
+
+        try:
+            wait_for(text=b'2/2', since=0)
+            wait_for(text=b'fold managed sessions', since=0)
+            wait_for(text='◆ open'.encode(), since=0)
+            wait_for(text='└ open'.encode(), since=0)
+            for header, count in ((b'show managed sessions', b'1/1'), (b'fold managed sessions', b'2/2')):
+                marker = len(output)
+                os.write(fd, b'\x06')  # Ctrl+F folds, then unfolds.
+                wait_for(text=header, since=marker)
+                wait_for(text=count, since=marker)
+            os.write(fd, b'\x1b')
+            while time.monotonic() < deadline:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    pid = None
+                    self.assertEqual(os.waitstatus_to_exitcode(status), 0, bytes(output))
+                    break
+                if select.select([fd], [], [], 0.05)[0]:
+                    try:
+                        output.extend(os.read(fd, 65536))
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+            else:
+                self.fail(f'dev switch did not exit within ten seconds: {bytes(output)!r}')
+        finally:
+            os.close(fd)
+            if pid:
+                os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
 
     def test_empty_open_toggle_and_retained_query(self):
         self.picker(empty_open=True)

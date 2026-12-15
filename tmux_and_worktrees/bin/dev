@@ -21,6 +21,7 @@ Commands:
                               a linked worktree. Only removal asks to confirm.
                               Ctrl+P pins/unpins the selected checkout.
                               Ctrl+T toggles pinned-only in the current scope.
+                              Ctrl+F folds managed sessions without a question.
                               OPEN reads live tmux metadata only. ALL discovers
                               on demand with a Loading indicator; no Git status
                               scans (use --list for clean/dirty details).
@@ -44,6 +45,12 @@ Commands:
                               Merge a worktree branch and clean it up.
   learn [--session-file PATH] Start a detached Pi retrospective for this dev
                               session or a specific saved transcript.
+  manager --session NAME...  Make this dev session a manager of other dev
+                              sessions, with a state file under dev state.
+  manager add|remove|status|stop
+                              Change or show what this manager manages, or
+                              stop managing.
+                              See dev manager --help.
   resume-all                 Recreate missing registered sessions detached,
                               resuming only their exact recorded agent chats.
   home                       Change this shell to the active session's root.
@@ -136,6 +143,10 @@ case "$command_name" in
     learn)
         shift
         exec python3 "$SCRIPT_DIR/lib/dev_registry.py" learn "$@"
+        ;;
+    manager)
+        shift
+        exec python3 "$SCRIPT_DIR/lib/dev_manager.py" "$@"
         ;;
     resume-all)
         [ "$#" -eq 1 ] || { echo 'Usage: dev resume-all' >&2; exit 1; }
