@@ -30,6 +30,8 @@
       "Bash(*scripts/infra/destroy-preview*)",
       "Bash(*scripts/infra/init-env*)",
       "Bash(*scripts/infra/sync-secrets*)",
+      "Bash(acli)",
+      "Bash(acli *)",
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)"
     ],

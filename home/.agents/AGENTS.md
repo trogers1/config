@@ -25,6 +25,13 @@ skills.
   globs). Avoid `for`/`while` loops and `echo`: run separate commands, and use
   `printf` for separators. Inline values instead of `VAR=...; bash script $VAR`.
 
+## Jira
+
+- Use the `jira-ticket` CLI for every Jira read and write, never `acli`, the
+  browser, or another client. Read
+  `~/.agents/skills/jira-ticket-management/SKILL.md` before creating or changing
+  tickets; writes go through its prepare → approve → execute flow.
+
 ## Review delegation
 
 - Before delegating code review, read the `review-policy` skill. Default to two

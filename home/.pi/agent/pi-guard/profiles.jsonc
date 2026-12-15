@@ -238,6 +238,22 @@
         ],
       },
     },
+    "jira-ticket-only": {
+      "tools": {
+        "bash": [
+          {
+            "pattern": "acli",
+            "decision": "deny",
+            "guidance": "Use the jira-ticket CLI for every Jira read and write (see the jira-ticket-management skill). Other Jira clients bypass its approval flow.",
+          },
+          {
+            "pattern": "acli *",
+            "decision": "deny",
+            "guidance": "Use the jira-ticket CLI for every Jira read and write (see the jira-ticket-management skill). Other Jira clients bypass its approval flow.",
+          },
+        ],
+      },
+    },
     "config-symlink-boundaries": {
       "readPaths": [
         {
@@ -312,6 +328,7 @@
         "builtin:default",
         "ruleset:vitest",
         "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
         "customruleset:config-symlink-boundaries",
       ],
       "sandbox": false,
@@ -623,6 +640,7 @@
         "builtin:tests-hidden",
         "ruleset:vitest",
         "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
         "customruleset:config-symlink-boundaries",
       ],
       "sandbox": {
@@ -658,6 +676,7 @@
         "builtin:tests-only",
         "ruleset:vitest",
         "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
         "customruleset:config-symlink-boundaries",
       ],
       "sandbox": {
@@ -763,6 +782,7 @@
         "builtin:default",
         "ruleset:vitest",
         "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
         "gitlab-skills",
         "customruleset:review-flow",
       ],
@@ -1042,7 +1062,7 @@
     },
     "performance-review": {
       "description": "Performance review profile with GitHub and GitLab access.",
-      "extends": ["builtin:default", "customruleset:infra-mutation-deny"],
+      "extends": ["builtin:default", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
       "sandbox": {
         "network": "allow",
         "extraWritePaths": ["~/.local/state/dev"],
@@ -1068,7 +1088,7 @@
     },
     "socrates": {
       "description": "Read-only Socratic coaching profile.",
-      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny"],
+      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
       "sandbox": {
         "extraWritePaths": ["~/.local/state/dev"],
       },
@@ -1272,7 +1292,7 @@
     },
     "yolo fire": {
       "description": "Read-only profile with a narrow exception for Auth0 environment variable files.",
-      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny"],
+      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
       "emoji": "😱",
       "color": "red",
       "protectedPathRules": [
