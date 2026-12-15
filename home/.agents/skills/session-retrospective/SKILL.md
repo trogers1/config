@@ -18,6 +18,10 @@ passes the recorded source metadata, not a copy of the transcript.
   the source session. Read it in place, extract only the evidence you need,
   and don't copy whole transcripts, credentials, or sensitive output into
   reports, repository files, or other destinations.
+- Gather linked sessions before analysing: `earlier_transcript_paths` from
+  the handoff, sessions the source started, and sessions that messaged it.
+  Read every user message in them in full; don't truncate them. If the user
+  mentions something you can't find, say where you searched.
 - For long JSONL transcripts, first extract user corrections, retries, aborts,
   denied or failed calls, and outcomes with entry numbers or timestamps. Read
   the surrounding turns to establish what actually happened. Distinguish

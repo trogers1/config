@@ -270,7 +270,9 @@ open config session stay unchanged. Approved edits stay on the learning
 branch until merged; use the normal dev workflow to close, merge, or remove it.
 
 The launcher passes the recorded transcript path, session ID, agent, and
-source checkout, not transcript contents. To use a specific Pi or Claude Code
+source checkout, not transcript contents. It also passes the paths of earlier
+transcripts the same agent pane recorded, oldest first, such as the chat
+before a fork, compaction, or new conversation. To use a specific Pi or Claude Code
 transcript, run `dev learn --session-file PATH` (also works outside a dev
 session) or give `/learn` the path. Only the path is forwarded in that case.
 The retrospective reads the source in place and proposes changes before making

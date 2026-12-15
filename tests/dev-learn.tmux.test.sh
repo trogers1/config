@@ -61,21 +61,32 @@ wait_for_file() {
 }
 wait_for_file "$SCRATCH/bound-source"
 registry="$XDG_STATE_HOME/dev/sessions.json"
-cp "$registry" "$SCRATCH/before.registry"
 source_pane="$(tmux display-message -p -t source-dev:shell '#{pane_id}')"
+agent_pane="$(tmux display-message -p -t source-dev:agent '#{pane_id}')"
 source_server="$(tmux display-message -p -t "$source_pane" '#{socket_path},#{pid},0')"
 learn_from_source() { TMUX="$source_server" TMUX_PANE="$source_pane" "$DEV" learn; }
-mv "$transcript" "$SCRATCH/moved.jsonl"
+# A fork, compact or new chat in the same agent pane records a new transcript.
+# Recording it twice must not repeat it, and the first must stay findable.
+later="$SCRATCH/later chat.jsonl"
+printf '%s\n' '{"type":"session","id":"later-id"}' >"$later"
+record_later() {
+    printf '%s' "{\"agent\":\"pi\",\"session_id\":\"later-id\",\"transcript_path\":\"$later\"}" |
+        TMUX="$source_server" TMUX_PANE="$agent_pane" "$DEV" _record-agent pi
+}
+record_later
+record_later
+cp "$registry" "$SCRATCH/before.registry"
+mv "$later" "$SCRATCH/moved.jsonl"
 if learn_from_source >"$SCRATCH/error" 2>&1; then printf 'Expected missing transcript to fail\n' >&2; exit 1; fi
 rg -q 'No readable saved transcript' "$SCRATCH/error"
-mv "$SCRATCH/moved.jsonl" "$transcript"
+mv "$SCRATCH/moved.jsonl" "$later"
 result="$(learn_from_source)"
 [[ "$result" == 'Started learn/source-'*'Open it with dev switch.' ]]
 tmux has-session -t '=source-dev'
 wait_for_file "$SCRATCH/launched.json"
-python3 - "$SCRATCH/launched.json" "$CONFIG" "$SCRATCH/source" "$transcript" <<'PY'
+python3 - "$SCRATCH/launched.json" "$CONFIG" "$SCRATCH/source" "$transcript" "$later" <<'PY'
 import json, pathlib, subprocess, sys
-file, config, source, transcript = sys.argv[1:]
+file, config, source, transcript, later = sys.argv[1:]
 launch = json.loads(pathlib.Path(file).read_text())
 branch = subprocess.check_output(['git', '-C', launch['cwd'], 'branch', '--show-current'], text=True).strip()
 assert branch.startswith('learn/source-'), branch
@@ -85,7 +96,8 @@ prompt = launch['prompt']
 assert '~/.agents/skills/session-retrospective/SKILL.md' in prompt, launch
 assert 'do not send this transcript content' not in prompt, launch
 assert json.loads(prompt.split(separator, 1)[1]) == {
-    'agent': 'pi', 'session_id': 'source-id', 'source_worktree': source, 'transcript_path': transcript,
+    'agent': 'pi', 'session_id': 'later-id', 'source_worktree': source, 'transcript_path': later,
+    'earlier_transcript_paths': [transcript],
 }, launch
 PY
 rm "$SCRATCH/launched.json"
@@ -132,6 +144,7 @@ file, source, transcript = sys.argv[1:]
 launch = json.loads(pathlib.Path(file).read_text())
 assert json.loads(launch['prompt'].split('Handoff metadata: ', 1)[1]) == {
     'agent': 'pi', 'session_id': 'mixed-id', 'source_worktree': source, 'transcript_path': transcript,
+    'earlier_transcript_paths': [],
 }, launch
 PY
 printf 'real tmux dev learn tests passed\n'

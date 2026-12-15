@@ -17,7 +17,7 @@ from dev_launch import STATE, pending_launch_command
 
 LIB = Path(__file__).resolve().parent
 REGISTRY = STATE / "sessions.json"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def empty_registry():
@@ -69,7 +69,7 @@ def load():
 
 def validate(*, data):
     if (not isinstance(data, dict) or type(data.get("version")) is not int
-            or data["version"] not in (1, 2, 3, SCHEMA_VERSION) or not isinstance(data.get("sessions"), dict)):
+            or data["version"] not in (1, 2, 3, 4, SCHEMA_VERSION) or not isinstance(data.get("sessions"), dict)):
         raise ValueError(f"Invalid registry schema: {REGISTRY}; restore its backup before retrying")
     # Old boot metadata no longer governs intent. Migrate without filtering or
     # reordering any records, even when that obsolete metadata is missing/stale.
@@ -89,6 +89,13 @@ def validate(*, data):
         conversation(value=record["conversation"])
         if migrating:
             record.setdefault("launch_manifest", None)
+            record.setdefault("earlier_conversations", [])
+        earlier = record.get("earlier_conversations")
+        if not isinstance(earlier, list):
+            raise ValueError("registry.earlier_conversations must be a list")
+        for item in earlier:
+            if conversation(value=item) is None or item["transcript_path"] is None:
+                raise ValueError("registry.earlier_conversations entries need a saved transcript")
         if "launch_manifest" not in record:
             raise ValueError("registry.launch_manifest is missing")
         manifest = record["launch_manifest"]
@@ -167,6 +174,7 @@ def register(*, args):
             "stage_agent": stage == "true", "agent": agent, "agent_enabled": enabled == "true",
             "pane": binding["pane"] if pane else "", "server": binding["server"],
             "conversation": previous["conversation"] if preserving else None,
+            "earlier_conversations": previous["earlier_conversations"] if preserving else [],
             "launch_manifest": previous["launch_manifest"] if preserving else manifest,
         }
         save(data=data)
@@ -203,6 +211,16 @@ def bind(*, agent):
                 # necessarily the one it was created for; track that agent.
                 record["name"] = binding["name"]
                 record["agent"] = agent
+                # Keep every saved transcript this pane has run, oldest first,
+                # so a retrospective sees work from before a fork, compact or new chat.
+                current = record["conversation"]
+                earlier = [item for item in record["earlier_conversations"]
+                           if item["transcript_path"] != metadata["transcript_path"]]
+                if (current and current["transcript_path"]
+                        and current["transcript_path"] != metadata["transcript_path"]):
+                    earlier = [item for item in earlier
+                               if item["transcript_path"] != current["transcript_path"]] + [current]
+                record["earlier_conversations"] = earlier
                 record["conversation"] = metadata
                 save(data=data)
                 return
@@ -223,7 +241,8 @@ def tracked_learning_source():
     metadata = conversation(value=record["conversation"])
     if not metadata or not metadata["transcript_path"]:
         raise ValueError("No readable saved transcript for this dev session. Start its tracked agent and complete a turn first")
-    return {**metadata, "source_worktree": record["path"]}
+    return {**metadata, "source_worktree": record["path"],
+            "earlier_transcript_paths": [item["transcript_path"] for item in record["earlier_conversations"]]}
 
 
 def learn(*, session_file):
@@ -470,7 +489,7 @@ def main():
                     "name": name, "path": path, "branch": branch, "nvim_command": "",
                     "stage_agent": False, "agent": "", "agent_enabled": True,
                     "pane": "", "server": binding["server"], "conversation": None,
-                    "launch_manifest": None,
+                    "earlier_conversations": [], "launch_manifest": None,
                 }
                 save(data=data)
     elif command == "bind":
