@@ -88,10 +88,13 @@ def sync_directory(*, path):
         os.close(descriptor)
 
 
-def private_file(*, path):
+def private_file(*, path, name="Launch input", require_private=True):
+    """An owned regular file, not a symlink; also mode 0600 when require_private."""
     metadata = path.lstat()
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
-        raise ValueError(f"Launch input must be an owned private regular file (0600): {path}")
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+        raise ValueError(f"{name} must be an owned regular file, not a symlink: {path}")
+    if require_private and stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise ValueError(f"{name} must be an owned private regular file (0600): {path}")
 
 
 def read_manifest(*, manifest_path):

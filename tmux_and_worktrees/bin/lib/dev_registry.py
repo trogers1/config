@@ -157,6 +157,19 @@ def shell(*, script, args):
                            "dev-registry", str(LIB), *args], text=True, capture_output=True, check=True).stdout.rstrip("\n")
 
 
+def open_session(*, path):
+    """Name of the live managed tmux session for a checkout path, or None."""
+    return shell(script='tmux_worktree_find_session_for_worktree_path "$1" || true', args=[path]) or None
+
+
+def slug(*, value, limit=None):
+    """Filesystem- and branch-safe lowercase name; raises when nothing is left."""
+    result = re.sub(r"[^a-z0-9]+", "-", value.lower())[:limit].strip("-")
+    if not result:
+        raise ValueError(f"Cannot derive a name from {value!r}")
+    return result
+
+
 def register(*, args):
     if len(args) not in (8, 9):
         raise ValueError("register requires eight arguments and an optional launch manifest")
@@ -226,10 +239,11 @@ def bind(*, agent):
                 return
 
 
-def tracked_learning_source():
+def tracked_session_record(*, command, role):
+    """Registry record of the tracked agent pane in the caller's tmux session."""
     pane = os.environ.get("TMUX_PANE")
     if not os.environ.get("TMUX") or not pane:
-        raise ValueError("Run dev learn from a pane in the source dev session")
+        raise ValueError(f"Run {command} from a pane in the {role} dev session")
     source = identity(target=pane)
     panes = tmux(args=["list-panes", "-s", "-t", source["pane"], "-F", "#{pane_id}"]).stdout.splitlines()
     with locked(name="registry.lock"):
@@ -237,7 +251,11 @@ def tracked_learning_source():
                    if record["server"] == source["server"] and record["pane"] in panes]
     if len(records) != 1:
         raise ValueError("Could not identify one tracked agent pane in this dev session")
-    record = records[0]
+    return records[0]
+
+
+def tracked_learning_source():
+    record = tracked_session_record(command="dev learn", role="source")
     metadata = conversation(value=record["conversation"])
     if not metadata or not metadata["transcript_path"]:
         raise ValueError("No readable saved transcript for this dev session. Start its tracked agent and complete a turn first")
@@ -254,9 +272,12 @@ def learn(*, session_file):
 
     bin_dir = LIB.parent
     config = bin_dir.parents[1]
-    label = Path(handoff.get("source_worktree", "transcript")).name.lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", label)[:32].strip("-") or "session"
-    branch = f"learn/{slug}-{uuid.uuid4().hex[:12]}"
+    label = Path(handoff.get("source_worktree", "transcript")).name
+    try:
+        name = slug(value=label, limit=32)
+    except ValueError:
+        name = "session"
+    branch = f"learn/{name}-{uuid.uuid4().hex[:12]}"
     # Pi's @file adapter wraps this text, so a leading slash command would
     # not expand. Ask Pi to load the skill rather than duplicating its body.
     prompt = (
@@ -350,7 +371,7 @@ def resume_all(*, path=None):
     for record in records:
         path, name = record["path"], record["name"]
         try:
-            existing = shell(script='tmux_worktree_find_session_for_worktree_path "$1" || true', args=[path])
+            existing = open_session(path=path)
             if existing:
                 print(f"Already open: {existing}")
                 continue

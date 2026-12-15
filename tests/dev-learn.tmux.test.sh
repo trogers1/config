@@ -3,24 +3,15 @@
 # launch arguments and supplies hook metadata so no account or model is needed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REAL_TMUX="$(command -v tmux)"
-SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/dev-learn.XXXXXX")"
-SCRATCH="$(cd "$SCRATCH" && pwd -P)"
-SOCKET="dev-learn-test-$$"
-trap '"$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
-unset TMUX TMUX_PANE DEV_LIFECYCLE_LOCK_FD PI_SUBAGENT_DEPTH
+. "$ROOT/tests/support/dev-real-tmux.sh" dev-learn
 CONFIG="$SCRATCH/config"
 DEV="$CONFIG/tmux_and_worktrees/bin/dev"
-export HOME="$SCRATCH/home" XDG_STATE_HOME="$SCRATCH/state" DEV_TEST_SCRATCH="$SCRATCH" DEV_TEST_CLI="$DEV"
-mkdir -p "$HOME" "$SCRATCH/bin" "$SCRATCH/source" "$CONFIG"
+export DEV_TEST_SCRATCH="$SCRATCH" DEV_TEST_CLI="$DEV"
+mkdir -p "$SCRATCH/source" "$CONFIG"
 # Run the real launcher from an isolated config repo so it can create real
 # branches/worktrees without mutating the checkout running the test.
 cp -R "$ROOT/tmux_and_worktrees" "$CONFIG/"
 git -C "$CONFIG" init -q
-export PATH="$SCRATCH/bin:$PATH"
-printf 'set-option -g default-shell /bin/bash\n' >"$SCRATCH/tmux.conf"
-printf '#!/bin/bash\nexec "%s" -L "%s" -f "%s" "$@"\n' "$REAL_TMUX" "$SOCKET" "$SCRATCH/tmux.conf" >"$SCRATCH/bin/tmux"
-printf 'export PATH=%q\n' "$PATH" >"$HOME/.bash_profile"
 printf '%s\n' '{"defaultAgent":"pi","agents":{"pi":"pi"},"windows":[{"name":"agent","agent":true},{"name":"shell"}]}' >"$SCRATCH/source/devConfig.jsonc"
 cp "$SCRATCH/source/devConfig.jsonc" "$CONFIG/devConfig.jsonc"
 git -C "$CONFIG" add devConfig.jsonc
@@ -45,7 +36,7 @@ time.sleep(60)
 EOF
 # A Claude stand-in that never records, like a pane where Claude was not started.
 printf '#!/bin/sh\nexec sleep 60\n' >"$SCRATCH/bin/claude"
-chmod +x "$SCRATCH/bin/tmux" "$SCRATCH/bin/pi" "$SCRATCH/bin/claude"
+chmod +x "$SCRATCH/bin/pi" "$SCRATCH/bin/claude"
 
 if "$DEV" learn >"$SCRATCH/error" 2>&1; then printf 'Expected learn outside tmux to fail\n' >&2; exit 1; fi
 rg -q 'from a pane in the source dev session' "$SCRATCH/error"
@@ -53,12 +44,6 @@ transcript="$SCRATCH/source chat.jsonl"
 printf '%s\n' '{"type":"session","id":"source-id","marker":"do not send this transcript content"}' >"$transcript"
 cp "$transcript" "$SCRATCH/before.jsonl"
 "$DEV" new --no-attach "$SCRATCH/source" >/dev/null
-wait_for_file() {
-    local attempt
-    for attempt in {1..100}; do [ ! -f "$1" ] || return 0; sleep .05; done
-    printf 'Timed out waiting for %s\n' "$1" >&2
-    return 1
-}
 wait_for_file "$SCRATCH/bound-source"
 registry="$XDG_STATE_HOME/dev/sessions.json"
 source_pane="$(tmux display-message -p -t source-dev:shell '#{pane_id}')"
