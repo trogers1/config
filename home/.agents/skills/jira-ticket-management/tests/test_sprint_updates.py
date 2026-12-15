@@ -67,7 +67,8 @@ class SprintJira(test_existing_ticket.ExistingJira):
             identity = path.rsplit('/', 1)[1]
             sprint = next(s for s in self.sprints if s['id'] == identity)
             return httpx.Response(200, json=sprint)
-        if method == 'POST' and (path.endswith('/issue') and '/sprint/' in path or path == '/rest/agile/1.0/backlog'):
+        sprint_add = path.startswith('/rest/agile/1.0/sprint/') and path.endswith('/issue')
+        if method == 'POST' and (sprint_add or path == '/rest/agile/1.0/backlog/issue'):
             self.requests.append((method, path))
             body = json.loads(request.content)
             assert body == {'issues': ['999']}
@@ -75,7 +76,7 @@ class SprintJira(test_existing_ticket.ExistingJira):
             if self.sprint_failure == 'http':
                 return httpx.Response(403, json={'SECRET': 'private server detail'})
             self.actual[self.sprint_field] = [s for s in self.actual[self.sprint_field] if s['state'] == 'closed']
-            if path.endswith('/issue'):
+            if sprint_add:
                 identity = path.split('/')[-2]
                 self.actual[self.sprint_field].append(copy.deepcopy(next(s for s in self.sprints if s['id'] == identity)))
             if self.sprint_failure == 'history':
@@ -136,7 +137,7 @@ class SprintCliTests(unittest.TestCase):
             self.assertEqual(self.jira.actual[self.jira.sprint_field][0], self.jira.sprints[2])
             self.assertEqual(result['writes'], len(self.jira.sprint_posts) - before)
         self.assertEqual(len(self.jira.sprint_posts), 2)
-        self.assertTrue(self.jira.sprint_posts[-1][0].endswith('/backlog'))
+        self.assertTrue(self.jira.sprint_posts[-1][0] == '/rest/agile/1.0/backlog/issue')
         self.assertEqual(self.jira.puts, [])
 
     def test_multiple_boards_need_context_parallel_active_sprints_select_exact_id(self):

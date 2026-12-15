@@ -154,7 +154,7 @@ def prepare(*, api: Creator, issue_id: str, project_id: str, request: SprintRequ
         expected.discard(request['id'])
     return {'action': request['action'], 'id': request['id'], 'board': board, 'field_id': field,
             'memberships': before, 'expected_ids': sorted(expected),
-            'path': f'sprint/{request["id"]}/issue' if request['action'] == 'add' else 'backlog',
+            'path': f'sprint/{request["id"]}/issue' if request['action'] == 'add' else 'backlog/issue',
             'body': {'issues': [issue_id]}, 'write_needed': needed,
             'side_effects': 'Assignment/backlog is issue-wide, not a generic Sprint field edit. No additional active/future assignment may be displaced; closed history must be preserved.'}
 
