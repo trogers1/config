@@ -124,6 +124,19 @@ DEV_PICKER_DIR="$SCRATCH/picker" view open-pins
 line_is "$SCRATCH/view" 1 '★ open|beta-renamed|-'
 python3 "$LIB/dev_picker_pins.py" "$SCRATCH/beta" >/dev/null
 rm "$SCRATCH/picker/folded"
+
+# Pinning only the manager keeps its unpinned children grouped under it; the
+# pins view shows the manager alone.
+python3 "$LIB/dev_picker_pins.py" "$SCRATCH/boss" >/dev/null
+view open
+line_is "$SCRATCH/view" 1 '◆ ★ open|boss-dev|-'
+line_is "$SCRATCH/view" 2 '└ ? open|alpha-renamed|-'
+line_is "$SCRATCH/view" 3 '└ open|beta-renamed|-'
+line_is "$SCRATCH/view" 4 'open|early-dev|-'
+DEV_PICKER_DIR="$SCRATCH/picker" view open-pins
+line_is "$SCRATCH/view" 1 '◆ ★ open|boss-dev|-'
+line_is "$SCRATCH/view" 2 'OPEN sessions | Ctrl+A: show ALL | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
+python3 "$LIB/dev_picker_pins.py" "$SCRATCH/boss" >/dev/null
 in_pane "$alpha_agent" "$DEV" _question end "$$"
 
 fails_with 'remove them with dev manager remove before dev manager stop' manage stop

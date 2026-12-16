@@ -428,7 +428,7 @@ do not add to the tmux question count.
 Press *Ctrl+P* to pin or unpin the highlighted checkout. The picker stays open
 and shows *Updating pin…* while the change is saved. Pins are marked *★* and
 persist across picker launches, session closes, and tmux restarts. With an
-empty query, pins appear first (nearest the prompt at the bottom); typing still
+empty query, pins appear first (just below the prompt at the top); typing still
 uses normal fuzzy ranking. Press *Ctrl+T* to show only pins in the current
 scope. Search and Ctrl+A still work there: OPEN PINS shows live pinned sessions,
 and ALL PINS also includes saved or available pinned checkouts from the regular
@@ -438,9 +438,9 @@ A manager session (see <<managing-sessions>>) is marked *◆*, and the sessions 
 manages are listed right after it, marked *└*. The group moves as one: it goes
 to the top if any member has a question, then by the manager's pin and opening
 order. Press *Ctrl+F* to fold managed sessions without a pending question,
-until the picker closes or you return from the Ctrl+X actions menu. A child is
-grouped under its manager only when both are pinned or both are unpinned, so
-pinned-only views never hide a pinned child.
+until the picker closes or you return from the Ctrl+X actions menu. An unpinned
+child stays grouped under its manager. A pinned child is grouped only when its
+manager is pinned too, so pinned-only views never hide a pinned child.
 Ctrl+F waits while sessions are loading or refreshing.
 
 Within the pinned and unpinned groups, known sessions follow their original

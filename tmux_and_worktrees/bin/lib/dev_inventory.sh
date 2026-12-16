@@ -249,7 +249,8 @@ tmux_worktree_pick_inventory() {
     local snapshot="$1" scope="$2" query="$3" selection="" row="" found=false code=0 index="" pins=""
     local snapshot_raw="" snapshot_display="" action=connect
     local header="" prompt="" input="$1/input"
-    local picker_args=(--no-multi --ansi --delimiter=$'\t' --with-nth=2..
+    # Top-down layout: a manager's └ children read directly below it.
+    local picker_args=(--no-multi --ansi --layout=reverse --delimiter=$'\t' --with-nth=2..
         --header-lines=1 --query="$query" --print-query --expect=ctrl-x)
     prompt="$(tmux_worktree_picker_prompt "$scope")" || return 1
     if [ "${scope%-pins}" = all ]; then

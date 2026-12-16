@@ -50,10 +50,12 @@ def render(*, raw, prefix, pins, activity, managers):
             raise ValueError(f'dev inventory: expected five nonempty fields in row {number}')
     # Git status is intentionally absent: neither picker scope needs checkout scans.
     listed = {row[4] for row in rows}
-    # A child is grouped only when its manager is in this inventory view with
-    # the same pin state, so pinned-only views never show an orphaned child.
+    # A child is grouped only when its manager is in this inventory view. A
+    # pinned child also needs a pinned manager, so pinned-only views never show
+    # an orphaned child; an unpinned child of a pinned manager stays grouped and
+    # is simply absent from pinned-only views.
     owner = {child: manager for manager, children in managers.items() if manager in listed
-             for child in children if (child in pins) == (manager in pins)}
+             for child in children if child not in pins or manager in pins}
     entries = []
     for number, (kind, session, branch, _, path) in enumerate(rows, 1):
         pinned = path in pins
