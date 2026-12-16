@@ -64,7 +64,7 @@ if [ -n "$session_name" ]; then
 fi
 
 session_name="$preferred_session_name"
-if tmux has-session -t "$session_name" 2>/dev/null; then
+if tmux has-session -t "=$session_name" 2>/dev/null; then
     session_name="$(tmux_worktree_make_session_name "${preferred_session_name}-$(tmux_worktree_path_checksum "$project_path")")"
 fi
 

@@ -96,6 +96,19 @@ status` alone, without opening an earlier transcript.
 
 ### Phase 2: `dev message`
 
+Status: built, without a manager/child restriction: any dev session can
+message any other. It differs from the plan below in three ways:
+
+- The inbox is its own small Python implementation (`dev_message.py`), not
+  shared with pi-guard-subagents, whose inbox lives in its TypeScript runtime.
+- Pi delivers with `sendMessage` as a labelled custom message rather than
+  `sendUserMessage`, so it is never presented as Taylor's prompt.
+- The spike found a supported wake-up: a Claude `asyncRewake` hook on
+  SessionStart and Stop waits for mail and exits 2, which wakes an idle
+  session. No `send-keys` is used.
+
+The `manage-dev-sessions` skill covers when a manager messages children.
+
 - `dev message NAME "text"` writes a message file to the target session's inbox
   under dev state, using the same write-then-rename and claim/ack approach as
   pi-guard-subagents. If possible, take that logic out of pi-guard-subagents

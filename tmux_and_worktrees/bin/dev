@@ -17,8 +17,9 @@ Commands:
                               Ctrl+A toggles OPEN / ALL sessions and worktrees,
                               preserving the search query (even with no OPEN).
                               Ctrl+R refreshes recorded branches immediately.
-                              Ctrl+X opens actions to close sessions or remove
-                              a linked worktree. Only removal asks to confirm.
+                              Ctrl+X opens actions to close or rename a
+                              session, or remove a linked worktree. Only
+                              removal asks to confirm.
                               Ctrl+P pins/unpins the selected checkout.
                               Ctrl+T toggles pinned-only in the current scope.
                               Ctrl+F folds managed sessions without a question.
@@ -43,6 +44,10 @@ Commands:
                               Remove a worktree, its session, and local branch.
   merge [branch|path] [target] [--keep]
                               Merge a worktree branch and clean it up.
+  rename [--path PATH] NAME  Rename this (or PATH's) open or saved dev session.
+                              The name is kept across save and resume, and
+                              synced with the Claude/Pi session title, which
+                              can rename it too (/rename, /name).
   learn [--session-file PATH] Start a detached Pi retrospective for this dev
                               session or a specific saved transcript.
   manager --session NAME...  Make this dev session a manager of other dev
@@ -51,6 +56,10 @@ Commands:
                               Change or show what this manager manages, or
                               stop managing.
                               See dev manager --help.
+  message NAME TEXT         Send TEXT to another dev session's agent, labelled
+                              with this session as the sender. Idle agents
+                              start a turn. NAME 'manager' is this session's
+                              manager. See dev message --help.
   resume-all                 Recreate missing registered sessions detached,
                               resuming only their exact recorded agent chats.
   home                       Change this shell to the active session's root.
@@ -140,6 +149,17 @@ case "$command_name" in
         shift
         exec python3 "$SCRIPT_DIR/lib/dev_registry.py" bind "$@"
         ;;
+    _agent-title)
+        shift
+        exec python3 "$SCRIPT_DIR/lib/dev_registry.py" agent-title "$@"
+        ;;
+    rename)
+        shift
+        case "${1:-}" in
+            -h|--help) exec python3 "$SCRIPT_DIR/lib/dev_registry.py" rename --help ;;
+        esac
+        exec python3 "$SCRIPT_DIR/lib/dev_registry.py" run python3 "$SCRIPT_DIR/lib/dev_registry.py" rename "$@"
+        ;;
     learn)
         shift
         exec python3 "$SCRIPT_DIR/lib/dev_registry.py" learn "$@"
@@ -148,7 +168,19 @@ case "$command_name" in
         shift
         exec python3 "$SCRIPT_DIR/lib/dev_manager.py" "$@"
         ;;
+    message)
+        shift
+        exec python3 "$SCRIPT_DIR/lib/dev_message.py" send "$@"
+        ;;
+    _inbox)
+        shift
+        exec python3 "$SCRIPT_DIR/lib/dev_message.py" inbox "$@"
+        ;;
     resume-all)
+        # Usage needs no state, so it doesn't take the lifecycle lock.
+        case "${2:-}" in
+            -h|--help) echo 'Usage: dev resume-all'; exit 0 ;;
+        esac
         [ "$#" -eq 1 ] || { echo 'Usage: dev resume-all' >&2; exit 1; }
         run_lifecycle_command python3 "$SCRIPT_DIR/lib/dev_registry.py" resume-all
         ;;

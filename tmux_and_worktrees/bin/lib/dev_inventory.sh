@@ -7,12 +7,12 @@ tmux_worktree_refresh_branches() {
     sessions="$(tmux list-sessions -F '#{session_name}')" || return 1
     while IFS= read -r session; do
         [ -n "$session" ] || continue
-        checkout_path="$(tmux_worktree_get_session_worktree_path "=$session" || true)"
+        checkout_path="$(tmux_worktree_get_session_worktree_path "$session" || true)"
         [ -n "$checkout_path" ] || continue
         info="$(tmux_worktree_checkout_info "$checkout_path" - picker)" || return 1
         IFS=$'\t' read -r branch status <<<"$info"
         [ "$status" = ready ] || continue
-        if [ "$(tmux_worktree_get_session_worktree_path "=$session" || true)" = "$checkout_path" ]; then
+        if [ "$(tmux_worktree_get_session_worktree_path "$session" || true)" = "$checkout_path" ]; then
             tmux set-environment -t "=$session" DTREE_BRANCH "$branch" || return 1
         fi
     done <<<"$sessions"
@@ -349,11 +349,12 @@ tmux_worktree_picker_progress() {
 }
 
 tmux_worktree_picker_actions() {
-    local snapshot="$1" kind="$2" checkout_path="$3" choice="" repo_root="" checkout_root=""
-    local question="" progress="" branch="" confirm="" log="$1/action.log"
-    local close='Close session(s)' remove='Remove worktree…' cancel='Cancel'
+    local snapshot="$1" kind="$2" checkout_path="$3" session="$4" choice="" repo_root="" checkout_root=""
+    local question="" progress="" branch="" confirm="" name="" log="$1/action.log"
+    local close='Close session(s)' rename='Rename session…' remove='Remove worktree…' cancel='Cancel'
     local choices=("$cancel") command=()
     if [ "$kind" = open ]; then choices+=("$close"); fi
+    case "$kind" in open|saved) choices+=("$rename") ;; esac
     # Only show removal for a linked checkout. dev kill revalidates the target
     # and enforces its dirty/protected-branch checks at execution time.
     if checkout_root="$(git -C "$checkout_path" rev-parse --show-toplevel 2>/dev/null)" &&
@@ -363,7 +364,7 @@ tmux_worktree_picker_actions() {
         choices+=("$remove")
     fi
     local header="$checkout_path"
-    if [ "${#choices[@]}" -eq 1 ]; then header+=$'\nNo close or remove action is available for this entry.'; fi
+    if [ "${#choices[@]}" -eq 1 ]; then header+=$'\nNo close, rename or remove action is available for this entry.'; fi
     choice="$(printf '%s\n' "${choices[@]}" | tmux_worktree_picker_menu Actions --header="$header")" || return $?
     case "$choice" in
         ''|"$cancel") return 0 ;;
@@ -371,6 +372,15 @@ tmux_worktree_picker_actions() {
             [ "$kind" = open ] || { echo 'dev switch: only open sessions can be closed' >&2; return 1; }
             progress='Closing sessions…'
             command=(close --path "$checkout_path")
+            ;;
+        "$rename")
+            case "$kind" in open|saved) ;; *) echo 'dev switch: only open or saved sessions can be renamed' >&2; return 1 ;; esac
+            # Free-text entry: Enter accepts the typed name, Esc/Ctrl-C cancels.
+            name="$(tmux_worktree_picker_menu 'New name' --query="$session" --bind='enter:accept-or-print-query' \
+                --header="$checkout_path"$'\nRename '"$session"'. Enter: rename | Esc: cancel' </dev/null)" || return $?
+            if [ -z "$name" ] || [ "$name" = "$session" ]; then return 0; fi
+            progress='Renaming session…'
+            command=(rename --path "$checkout_path" -- "$name")
             ;;
         "$remove")
             tmux_worktree_session_is_excluded "$remove" "${choices[@]}" || { echo 'dev switch: not a linked worktree' >&2; return 1; }
@@ -420,10 +430,11 @@ tmux_worktree_switch_inventory() (
             IFS=$'\t' read -r kind session branch status checkout_path
         } <<<"$result"
         if [ "$action" = connect ]; then break; fi
-        origin="$(tmux_worktree_current_session_name)"
-        tmux_worktree_picker_actions "$snapshot" "$kind" "$checkout_path" || return $?
+        # By ID, which survives renaming the launching session.
+        origin="$(tmux_worktree_current_session_id)"
+        tmux_worktree_picker_actions "$snapshot" "$kind" "$checkout_path" "$session" || return $?
         # Closing the launching session may switch or detach the tmux client.
-        if [ -n "$origin" ] && ! tmux has-session -t "=$origin" 2>/dev/null; then return 0; fi
+        if [ -n "$origin" ] && ! tmux has-session -t "$origin" 2>/dev/null; then return 0; fi
     done
     rm -rf "$snapshot"
     trap - EXIT

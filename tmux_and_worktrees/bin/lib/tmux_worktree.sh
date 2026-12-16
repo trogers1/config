@@ -122,6 +122,8 @@ tmux_worktree_path_checksum() {
     printf '%s\n' "${checksum%% *}"
 }
 
+# Session-name helpers take bare names and target them with tmux's exact-match
+# "=" prefix, so a name is never read as a prefix, pattern or $/%/@ ID.
 tmux_worktree_attach_or_switch() {
     local session_name="$1"
 
@@ -129,9 +131,9 @@ tmux_worktree_attach_or_switch() {
     unset DEV_LIFECYCLE_LOCK_FD
 
     if [ -n "${TMUX:-}" ]; then
-        tmux_worktree_registry external tmux switch-client -t "$session_name"
+        tmux_worktree_registry external tmux switch-client -t "=$session_name"
     else
-        tmux_worktree_registry external tmux attach-session -t "$session_name"
+        tmux_worktree_registry external tmux attach-session -t "=$session_name"
     fi
 }
 
@@ -141,12 +143,19 @@ tmux_worktree_current_session_name() {
     fi
 }
 
+# The current session's ID, which stays the same across renames.
+tmux_worktree_current_session_id() {
+    if [ -n "${TMUX:-}" ]; then
+        tmux display-message -p '#{session_id}' 2>/dev/null || true
+    fi
+}
+
 tmux_worktree_get_session_env() {
     local session_name="$1"
     local env_name="$2"
     local env_line=""
 
-    env_line="$(tmux show-environment -t "$session_name" "$env_name" 2>/dev/null || true)"
+    env_line="$(tmux show-environment -t "=$session_name" "$env_name" 2>/dev/null || true)"
     case "$env_line" in
         "$env_name"=*)
             printf '%s\n' "${env_line#*=}"
@@ -166,11 +175,11 @@ tmux_worktree_set_session_metadata() {
     local worktree_path="$2"
     local branch="${3:-}"
 
-    tmux set-environment -t "$session_name" DTREE_WORKTREE_PATH "$worktree_path"
+    tmux set-environment -t "=$session_name" DTREE_WORKTREE_PATH "$worktree_path"
     if [ -n "$branch" ]; then
-        tmux set-environment -t "$session_name" DTREE_BRANCH "$branch"
+        tmux set-environment -t "=$session_name" DTREE_BRANCH "$branch"
     else
-        tmux set-environment -u -t "$session_name" DTREE_BRANCH 2>/dev/null || true
+        tmux set-environment -u -t "=$session_name" DTREE_BRANCH 2>/dev/null || true
     fi
 }
 
@@ -208,7 +217,7 @@ tmux_worktree_collect_sessions_for_worktree_path() {
     while IFS= read -r session_name; do
         [ -n "$session_name" ] || continue
 
-        session_path="$(tmux_worktree_get_session_worktree_path "=$session_name" || true)"
+        session_path="$(tmux_worktree_get_session_worktree_path "$session_name" || true)"
         if [ "$session_path" = "$target_path" ] || { [ -n "$preferred_session_name" ] && [ "$session_name" = "$preferred_session_name" ]; }; then
             printf '%s\n' "$session_name"
         fi
@@ -288,7 +297,7 @@ tmux_worktree_kill_sessions_for_worktree_path() {
     if [ -n "$current_session_name" ] && tmux_worktree_session_is_excluded "$current_session_name" "${matches[@]}"; then
         fallback_session_name="$(tmux_worktree_find_last_used_managed_session "${matches[@]}" || true)"
         if [ -n "$fallback_session_name" ]; then
-            tmux_worktree_registry external tmux switch-client -t "$fallback_session_name"
+            tmux_worktree_registry external tmux switch-client -t "=$fallback_session_name"
         fi
     fi
 
@@ -425,7 +434,7 @@ tmux_worktree_create_standard_session() (
     trap '
         status=$?
         if [ "$completed" = false ] && [ "$created_first_window" = true ] && [ "$dispatched" = false ]; then
-            tmux kill-session -t "$session_name" || { echo "Failed to roll back partial session $session_name" >&2; status=1; }
+            tmux kill-session -t "=$session_name" || { echo "Failed to roll back partial session $session_name" >&2; status=1; }
             if [ "$registered" = true ]; then
                 tmux_worktree_registry restore "$worktree_path" "$checkpoint" || { echo "Failed to restore registry after creation failure: $worktree_path" >&2; status=1; }
             fi
@@ -453,7 +462,7 @@ tmux_worktree_create_standard_session() (
             first_pane="$pane"
             tmux_worktree_set_session_metadata "$session_name" "$worktree_path" "$branch"
         else
-            pane="$(tmux_worktree_registry external tmux new-window -t "$session_name:" -n "$window_name" -c "$worktree_path" -P -F '#{pane_id}')"
+            pane="$(tmux_worktree_registry external tmux new-window -t "=$session_name:" -n "$window_name" -c "$worktree_path" -P -F '#{pane_id}')"
         fi
         if [[ ! "$pane" =~ ^%[0-9]+$ ]]; then
             echo "tmux did not return a pane ID for window $window_name" >&2

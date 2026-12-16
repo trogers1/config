@@ -10,27 +10,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 unset DEV_PICKER_DIR
 DEV="$ROOT/tmux_and_worktrees/bin/dev"
 LIB="$ROOT/tmux_and_worktrees/bin/lib"
-export DEV_TEST_SCRATCH="$SCRATCH" DEV_TEST_CLI="$DEV"
-cat >"$SCRATCH/bin/pi" <<'EOF'
-#!/usr/bin/env python3
-import json, os, pathlib, subprocess, time
-scratch = pathlib.Path(os.environ['DEV_TEST_SCRATCH'])
-name = pathlib.Path(os.getcwd()).name
-transcript = scratch / f'{name}.jsonl'
-transcript.write_text('{"type":"session"}\n')
-subprocess.run([os.environ['DEV_TEST_CLI'], '_record-agent', 'pi'], check=True, text=True,
-               input=json.dumps({'agent': 'pi', 'session_id': f'{name}-id', 'transcript_path': str(transcript)}))
-(scratch / f'{name}.bound').touch()
-time.sleep(300)
-EOF
-chmod +x "$SCRATCH/bin/pi"
-
-fails_with() {
-    local expected="$1"
-    shift
-    if "$@" >"$SCRATCH/error" 2>&1; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi
-    rg -q --fixed-strings -- "$expected" "$SCRATCH/error" || { cat "$SCRATCH/error" >&2; exit 1; }
-}
+dev_test_pi_standin
+dev_test_home  # The Pi subagent check runs the real dev-session extension.
 # Line N of a file must equal the expected text exactly.
 line_is() {
     local actual
@@ -41,15 +22,7 @@ line_is() {
 fails_with 'from a pane in the manager dev session' "$DEV" manager status
 
 # early opens first, so the manager's group only leads when it has a question.
-for name in early boss alpha beta; do
-    mkdir -p "$SCRATCH/$name"
-    printf '%s\n' '{"defaultAgent":"pi","agents":{"pi":"pi"},"windows":[{"name":"agent","agent":true},{"name":"shell"}]}' >"$SCRATCH/$name/devConfig.jsonc"
-    "$DEV" new --no-attach "$SCRATCH/$name" >/dev/null
-done
-for name in early boss alpha beta; do wait_for_file "$SCRATCH/$name.bound"; done
-server="$(tmux display-message -p -t boss-dev:shell '#{socket_path},#{pid},0')"
-in_pane() { local pane="$1"; shift; TMUX="$server" TMUX_PANE="$pane" "$@"; }
-pane() { tmux display-message -p -t "$1" '#{pane_id}'; }
+dev_test_sessions early boss alpha beta
 boss="$(pane boss-dev:shell)"
 early="$(pane early-dev:shell)"
 alpha="$(pane alpha-dev:shell)"
@@ -101,6 +74,22 @@ if command -v sandbox-exec >/dev/null; then
 else
     printf 'SKIP: sandboxed status (EPERM) check needs sandbox-exec (macOS)\n'
 fi
+
+# A Pi subagent runs in its own pane of the session while the parent waits;
+# its turn keeps the session working, and ending it leaves the session idle.
+# (tests/support/pi-dev-working.mjs holds the turn open until released.)
+subagent="$(tmux split-window -d -P -F '#{pane_id}' -t beta-renamed:agent 'sleep 600')"
+(in_pane "$subagent" env PI_SUBAGENT_DEPTH=1 node "$ROOT/tests/support/pi-dev-working.mjs" \
+    "$SCRATCH/turn.started" "$SCRATCH/turn.release" >"$SCRATCH/turn.log" 2>&1; printf '%s' $? >"$SCRATCH/turn.done") &
+wait_for_file "$SCRATCH/turn.started" 300 || { cat "$SCRATCH/turn.log" >&2; exit 1; }
+manage status >"$SCRATCH/status"
+rg -q '^  beta-renamed	working' "$SCRATCH/status" || { cat "$SCRATCH/status" "$SCRATCH/turn.log" >&2; exit 1; }
+: >"$SCRATCH/turn.release"
+wait_for_file "$SCRATCH/turn.done" 300
+[ "$(cat "$SCRATCH/turn.done")" = 0 ] || { cat "$SCRATCH/turn.log" >&2; exit 1; }
+manage status >"$SCRATCH/status"
+rg -q '^  beta-renamed	idle' "$SCRATCH/status" || { cat "$SCRATCH/status" >&2; exit 1; }
+tmux kill-pane -t "$subagent"
 
 # Picker view: the manager is marked, its children follow it, and a question
 # lifts the whole group above early. Folding hides quiet children only.

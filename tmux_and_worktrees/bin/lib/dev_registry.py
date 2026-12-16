@@ -11,13 +11,14 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import uuid
 
-from dev_launch import STATE, pending_launch_command
+from dev_launch import STATE, pending_launch_command, state_directory, state_path
 
 LIB = Path(__file__).resolve().parent
 REGISTRY = STATE / "sessions.json"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def empty_registry():
@@ -26,10 +27,7 @@ def empty_registry():
 
 @contextlib.contextmanager
 def locked(*, name):
-    if not STATE.is_absolute():
-        raise ValueError("XDG_STATE_HOME must be an absolute path")
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (STATE / name).open("a", encoding="utf-8") as lock:
+    with (state_directory() / name).open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield lock
@@ -69,7 +67,7 @@ def load():
 
 def validate(*, data):
     if (not isinstance(data, dict) or type(data.get("version")) is not int
-            or data["version"] not in (1, 2, 3, 4, SCHEMA_VERSION) or not isinstance(data.get("sessions"), dict)):
+            or data["version"] not in (1, 2, 3, 4, 5, SCHEMA_VERSION) or not isinstance(data.get("sessions"), dict)):
         raise ValueError(f"Invalid registry schema: {REGISTRY}; restore its backup before retrying")
     # Old boot metadata no longer governs intent. Migrate without filtering or
     # reordering any records, even when that obsolete metadata is missing/stale.
@@ -90,12 +88,22 @@ def validate(*, data):
         if migrating:
             record.setdefault("launch_manifest", None)
             record.setdefault("earlier_conversations", [])
+            record.setdefault("agent_title", None)
         earlier = record.get("earlier_conversations")
         if not isinstance(earlier, list):
             raise ValueError("registry.earlier_conversations must be a list")
         for item in earlier:
             if conversation(value=item) is None or item["transcript_path"] is None:
                 raise ValueError("registry.earlier_conversations entries need a saved transcript")
+        # The session title last synced with this conversation's agent; see sync_agent_title.
+        if "agent_title" not in record:
+            raise ValueError("registry.agent_title is missing")
+        synced = record["agent_title"]
+        if synced is not None:
+            if not isinstance(synced, dict) or set(synced) != {"session_id", "title"}:
+                raise ValueError("registry.agent_title must be null or {session_id, title}")
+            text(value=synced["session_id"], name="registry.agent_title.session_id")
+            text(value=synced["title"], name="registry.agent_title.title")
         if "launch_manifest" not in record:
             raise ValueError("registry.launch_manifest is missing")
         manifest = record["launch_manifest"]
@@ -189,13 +197,13 @@ def register(*, args):
             "conversation": previous["conversation"] if preserving else None,
             "earlier_conversations": previous["earlier_conversations"] if preserving else [],
             "launch_manifest": previous["launch_manifest"] if preserving else manifest,
+            "agent_title": previous["agent_title"] if preserving else None,
         }
         save(data=data)
 
 
 def bind(*, agent):
-    # Non-tmux agents and subagents are intentionally outside this registry.
-    if not os.environ.get("TMUX") or not os.environ.get("TMUX_PANE") or os.environ.get("PI_SUBAGENT_DEPTH", "0") != "0":
+    if not tracked_agent_environment():
         return
     if agent == "claude":
         payload = json.load(sys.stdin)
@@ -218,25 +226,270 @@ def bind(*, agent):
         binding = identity(target=os.environ["TMUX_PANE"], optional=True)
         if binding is None:
             return
-        for record in data["sessions"].values():
-            if all(record[k] == binding[k] for k in ("pane", "server")):
-                # The pane runs whichever agent was started in it, not
-                # necessarily the one it was created for; track that agent.
-                record["name"] = binding["name"]
-                record["agent"] = agent
-                # Keep every saved transcript this pane has run, oldest first,
-                # so a retrospective sees work from before a fork, compact or new chat.
-                current = record["conversation"]
-                earlier = [item for item in record["earlier_conversations"]
-                           if item["transcript_path"] != metadata["transcript_path"]]
-                if (current and current["transcript_path"]
-                        and current["transcript_path"] != metadata["transcript_path"]):
-                    earlier = [item for item in earlier
-                               if item["transcript_path"] != current["transcript_path"]] + [current]
-                record["earlier_conversations"] = earlier
-                record["conversation"] = metadata
-                save(data=data)
-                return
+        record = pane_record(data=data, binding=binding)
+        if record is None:
+            return
+        # The pane runs whichever agent was started in it, not
+        # necessarily the one it was created for; track that agent.
+        record["name"] = binding["name"]
+        record["agent"] = agent
+        # Keep every saved transcript this pane has run, oldest first,
+        # so a retrospective sees work from before a fork, compact or new chat.
+        current = record["conversation"]
+        earlier = [item for item in record["earlier_conversations"]
+                   if item["transcript_path"] != metadata["transcript_path"]]
+        if (current and current["transcript_path"]
+                and current["transcript_path"] != metadata["transcript_path"]):
+            earlier = [item for item in earlier
+                       if item["transcript_path"] != current["transcript_path"]] + [current]
+        record["earlier_conversations"] = earlier
+        record["conversation"] = metadata
+        save(data=data)
+
+
+def registry_sessions():
+    with locked(name="registry.lock"):
+        return load()["sessions"]
+
+
+def resolve(*, sessions, names, session_ids):
+    """Checkout paths for dev session names and conversation IDs, each matching exactly one.
+
+    A name matches a live session's current tmux name, or the recorded name of
+    a registered session that is not running.
+    """
+    current = {path: session_name(path=path, record=record) for path, record in sessions.items()} if names else {}
+    paths = []
+    for kind, wanted in [("name", name) for name in names] + [("session ID", sid) for sid in session_ids]:
+        if kind == "name":
+            matches = [path for path in sessions if current[path] == wanted]
+        else:
+            matches = [path for path, record in sessions.items()
+                       if record["conversation"] and record["conversation"]["session_id"] == wanted]
+        if len(matches) != 1:
+            found = "No" if not matches else f"{len(matches)}"
+            raise ValueError(f"{found} registered dev sessions with {kind} {wanted!r}; check dev switch or dev --list")
+        paths.append(matches[0])
+    return list(dict.fromkeys(paths))
+
+
+def session_name(*, path, record):
+    """A dev session's current name: its live tmux name, else its recorded name."""
+    return open_session(path=path) or record["name"]
+
+
+# dev message's name for this session's manager, so no session may use it.
+MANAGER_ALIAS = "manager"
+RESERVED_NAMES = (MANAGER_ALIAS,)
+# Characters tmux can't use in a session name; tmux_worktree_make_session_name
+# turns them into '-' for generated names.
+TMUX_UNSAFE = ":./"
+# A leading character that tmux reads as an option or a $session, @window,
+# %pane or =exact target rather than as part of a name.
+TMUX_TARGET_PREFIXES = "-$%@="
+# Characters that can fake a line break, reorder or hide displayed text, or
+# can't be encoded (lone surrogates from undecodable argv bytes). Joiners such
+# as U+200D (emoji sequences) and the soft hyphen stay allowed.
+BIDI_CONTROLS = {*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C}
+INVISIBLE = {0x200B, 0xFEFF}
+
+
+def bad_character(*, value, allow_newlines):
+    """The first character of value that names and messages refuse, or None."""
+    allowed = "\n\t" if allow_newlines else ""
+    for character in value:
+        code = ord(character)
+        if character in allowed:
+            continue
+        if (code < 32 or 0x7F <= code <= 0x9F or code in BIDI_CONTROLS or code in INVISIBLE
+                or 0xD800 <= code <= 0xDFFF or unicodedata.category(character) in ("Zl", "Zp")):
+            return character
+    return None
+
+
+def session_name_error(*, name):
+    """Why name can't be a dev session name, or None when it can."""
+    if not name.strip() or name != name.strip():
+        return "use a non-empty name without surrounding spaces"
+    if any(character in TMUX_UNSAFE for character in name):
+        return f"use a name without {', '.join(map(repr, TMUX_UNSAFE))}"
+    bad = bad_character(value=name, allow_newlines=False)
+    if bad is not None:
+        return f"it contains U+{ord(bad):04X}; use a name without control, bidi, invisible or line-separator characters"
+    if name[0] in TMUX_TARGET_PREFIXES:
+        return f"don't start a name with any of {' '.join(TMUX_TARGET_PREFIXES)}"
+    if name in RESERVED_NAMES:
+        return f"{name!r} is reserved by dev message; choose another name"
+    return None
+
+
+def rename_locked(*, data, path, name):
+    """Rename a session in tmux and in data; the caller holds registry.lock and saves.
+
+    Returns a one-line summary.
+    """
+    error = session_name_error(name=name)
+    if error is not None:
+        raise ValueError(f"Invalid session name {name!r}: {error}")
+    record = data["sessions"].get(path)
+    live = open_session(path=path)
+    if record is None and live is None:
+        raise ValueError(f"No open or saved dev session for {path}")
+    current = live or record["name"]
+    if current == name:
+        return f"Already named {name}"
+    # Names address sessions in dev switch, dev manager and dev message,
+    # and a saved session resumes under its recorded name.
+    for other, existing in data["sessions"].items():
+        if other != path and session_name(path=other, record=existing) == name:
+            raise ValueError(f"{name!r} is already the name of the dev session at {other}")
+    if tmux(args=["has-session", "-t", f"={name}"], check=False).returncode == 0:
+        raise ValueError(f"tmux session name {name!r} is already in use")
+    if live:
+        tmux(args=["rename-session", "-t", f"={live}", "--", name])
+    if record is not None:
+        record["name"] = name
+    return f"Renamed {current} to {name}"
+
+
+def rename(*, path, name):
+    """Rename an open or saved dev session: its tmux session and its recorded name.
+
+    Updating the record keeps the new name across save and resume. The agent
+    picks up the name through sync_agent_title.
+    """
+    with locked(name="registry.lock"):
+        data = load()
+        summary = rename_locked(data=data, path=path, name=name)
+        save(data=data)
+    return summary
+
+
+def agent_title_name(*, title):
+    """The dev session name for an agent title: tmux-unsafe characters become '-'."""
+    return "".join("-" if character in TMUX_UNSAFE else character for character in title.strip())
+
+
+def sync_agent_title(*, session_id, title, provisional):
+    """Keep this pane's agent session title and its dev session name the same.
+
+    The dev name is the source of truth. A title that changed since the last
+    sync of this conversation was renamed in the agent (Claude /rename, Pi
+    /name), so it renames the dev session. Anything else, including a new or
+    resumed conversation's own title, is replaced by the dev name. A
+    provisional sync only proposes the title and records nothing, for when the
+    agent might not apply it (Claude SessionStart); the next sync confirms it.
+    Returns (title the agent should set or None, message for the user or None).
+
+    Runs under registry.lock only, not lifecycle.lock: a prompt or SessionStart
+    hook must never wait behind a dev tree or resume-all launching this agent.
+    """
+    if not tracked_agent_environment():
+        return None, None
+    text(value=session_id, name="agent session_id")
+    binding = identity(target=os.environ["TMUX_PANE"], optional=True)
+    if binding is None:
+        return None, None
+    with locked(name="registry.lock"):
+        data = load()
+        record = pane_record(data=data, binding=binding)
+        if record is None:
+            return None, None
+        live = binding["name"]
+        synced = record["agent_title"]
+        last = synced["title"] if synced and synced["session_id"] == session_id else None
+        pending = bool(title) and last is not None and title not in (last, live)
+        if pending and provisional:
+            # A rename made in the agent since the last sync (Claude /rename
+            # before exiting). Proposing the dev name would overwrite it, so
+            # leave it for the first prompt to apply and record.
+            return None, None
+        name, wanted, message = live, (live if title != live else None), None
+        if pending:
+            candidate = agent_title_name(title=title)
+            try:
+                rename_locked(data=data, path=record["path"], name=candidate)
+            except (ValueError, subprocess.CalledProcessError) as error:
+                detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+                message = f"Kept dev session name {live}: {detail}"
+            else:
+                name, wanted = candidate, (candidate if candidate != title else None)
+                message = f"Renamed dev session {live} to {candidate} from the agent title"
+        remembered = {"session_id": session_id, "title": name}
+        if not provisional and (record["agent_title"] != remembered or name != live):
+            record["agent_title"] = remembered
+            save(data=data)
+    return wanted, message
+
+
+def agent_title(*, agent):
+    """Hook adapter for sync_agent_title. Claude passes its SessionStart or
+    UserPromptSubmit input (only session_id, session_title and the event are
+    used) and gets hook output; Pi passes {session_id, title} and gets
+    {title, message}. Prints nothing when there is nothing to do."""
+    payload = json.load(sys.stdin)
+    if not isinstance(payload, dict):
+        raise ValueError("Agent title input must be a JSON object")
+    title = payload.get("session_title" if agent == "claude" else "title")
+    if title is not None:
+        text(value=title, name="agent title", empty=True)
+    if agent == "claude":
+        event = payload.get("hook_event_name")
+        if event not in ("SessionStart", "UserPromptSubmit"):
+            raise ValueError("Claude title hook requires SessionStart or UserPromptSubmit input")
+        if payload.get("agent_id") is not None:
+            return
+        # Claude may not apply a SessionStart title, so only a prompt confirms it.
+        wanted, message = sync_agent_title(session_id=payload.get("session_id"), title=title,
+                                           provisional=event == "SessionStart")
+        output = {}
+        if wanted is not None:
+            output["hookSpecificOutput"] = {"hookEventName": event, "sessionTitle": wanted}
+        if message is not None:
+            output["systemMessage"] = message
+    else:
+        wanted, message = sync_agent_title(session_id=payload.get("session_id"), title=title, provisional=False)
+        output = {key: value for key, value in (("title", wanted), ("message", message)) if value is not None}
+    if output:
+        print(json.dumps(output))
+
+
+def current_session_path():
+    if not os.environ.get("TMUX"):
+        raise ValueError("Run dev rename inside a dev session, or pass --path PATH")
+    session = tmux(args=["display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#S"]).stdout.strip()
+    path = shell(script='tmux_worktree_get_session_worktree_path "$1" || true', args=[session])
+    if not path:
+        raise ValueError(f"tmux session {session!r} is not a dev session; pass --path PATH")
+    return path
+
+
+def tracked_agent_environment():
+    """Whether this process could be a dev session's tracked agent: in a tmux
+    pane and not a subagent. Non-tmux agents and subagents are outside the
+    registry."""
+    return (bool(os.environ.get("TMUX") and os.environ.get("TMUX_PANE"))
+            and os.environ.get("PI_SUBAGENT_DEPTH", "0") == "0")
+
+
+def pane_record(*, data, binding):
+    """The registry record whose tracked agent pane is binding's pane, or None."""
+    records = [record for record in data["sessions"].values()
+               if all(record[k] == binding[k] for k in ("pane", "server"))]
+    if len(records) > 1:
+        raise ValueError(f"Pane {binding['pane']} is tracked by {len(records)} dev sessions")
+    return records[0] if records else None
+
+
+def own_agent_record():
+    """Registry record whose tracked agent pane is this pane, or None outside one."""
+    if not tracked_agent_environment():
+        return None
+    binding = identity(target=os.environ["TMUX_PANE"], optional=True)
+    if binding is None:
+        return None
+    with locked(name="registry.lock"):
+        return pane_record(data=load(), binding=binding)
 
 
 def tracked_session_record(*, command, role):
@@ -307,8 +560,7 @@ def forget(*, path):
 
 
 def inventory():
-    if not STATE.is_absolute():
-        raise ValueError("XDG_STATE_HOME must be an absolute path")
+    state_path()
     if not REGISTRY.exists():
         return
     with locked(name="registry.lock"):
@@ -505,12 +757,13 @@ def main():
         with locked(name="registry.lock"):
             data = load()
             if path not in data["sessions"]:
-                binding = identity(target=name)
+                # Exact session name: a bare name could match a longer session by prefix.
+                binding = identity(target=f"={name}:")
                 data["sessions"][path] = {
                     "name": name, "path": path, "branch": branch, "nvim_command": "",
                     "stage_agent": False, "agent": "", "agent_enabled": True,
                     "pane": "", "server": binding["server"], "conversation": None,
-                    "earlier_conversations": [], "launch_manifest": None,
+                    "earlier_conversations": [], "launch_manifest": None, "agent_title": None,
                 }
                 save(data=data)
     elif command == "bind":
@@ -519,6 +772,16 @@ def main():
         parser = argparse.ArgumentParser(prog="dev learn", description="Launch a retrospective for this dev session or a specified transcript.")
         parser.add_argument("--session-file", metavar="PATH", help="Saved Pi or Claude transcript; defaults to the tracked dev session")
         learn(session_file=parser.parse_args(args).session_file)
+    elif command == "rename":
+        parser = argparse.ArgumentParser(prog="dev rename", description="Rename an open or saved dev session. The new name is kept across save and resume.")
+        parser.add_argument("--path", metavar="PATH", help="Checkout of the session to rename; defaults to the current dev session")
+        parser.add_argument("name", metavar="NAME")
+        parsed = parser.parse_args(args)
+        print(rename(path=os.path.abspath(parsed.path) if parsed.path else current_session_path(), name=parsed.name))
+    elif command == "agent-title":
+        parser = argparse.ArgumentParser(prog="dev _agent-title", description="Sync this agent pane's session title with its dev session name (hooks only).")
+        parser.add_argument("agent", choices=("claude", "pi"))
+        agent_title(agent=parser.parse_args(args).agent)
     elif command == "forget":
         forget(path=args[0])
     elif command == "list":

@@ -243,13 +243,13 @@ grep -Fqx 'send-keys -t proj-feat-staged:nvim nvim C-m' "$FAKE_TMUX_DIR/log" || 
 reset_log
 (cd "$PROJ" && "$DEV" tree --no-attach --agent bogus feat-bogus >/dev/null 2>"$TMP_DIR/err") || fail 'unknown agent failed'
 assert_contains "$(cat "$TMP_DIR/err")" "warning: agent 'bogus' is not available"
-grep -Fqx "new-window -t proj-feat-bogus: -n agent -c $WT_ROOT/feat-bogus" "$FAKE_TMUX_DIR/log" || fail 'unknown agent dropped the agent window'
+grep -Fqx "new-window -t =proj-feat-bogus: -n agent -c $WT_ROOT/feat-bogus" "$FAKE_TMUX_DIR/log" || fail 'unknown agent dropped the agent window'
 if grep -Fq 'send-keys -t proj-feat-bogus:agent' "$FAKE_TMUX_DIR/log"; then fail 'unknown agent window ran a command'; fi
 
 # Interactive mode still attaches.
 reset_log
 (cd "$PROJ" && "$DEV" tree feat >/dev/null 2>&1)
-grep -Fqx 'attach-session -t proj-feat' "$FAKE_TMUX_DIR/log" || fail 'interactive dev tree did not attach'
+grep -Fqx 'attach-session -t =proj-feat' "$FAKE_TMUX_DIR/log" || fail 'interactive dev tree did not attach'
 
 # dev new accepts --agent too.
 mkdir "$TMP_DIR/plain"
@@ -400,7 +400,7 @@ for repo in noagent piagent; do
     out="$(printf '{"name":"hooked","cwd":"%s"}' "$TMP_DIR/$repo" | bash "$CREATE_HOOK" 2>"$TMP_DIR/err")"
     assert_equals "$out" "$TMP_DIR/$repo-worktrees/hooked"
     assert_contains "$(cat "$TMP_DIR/err")" "warning: agent 'claude' is not available in main:devConfig.jsonc"
-    grep -Fqx "new-window -t $repo-hooked: -n term -c $TMP_DIR/$repo-worktrees/hooked" "$FAKE_TMUX_DIR/log" || fail "$repo hook did not open the configured windows"
+    grep -Fqx "new-window -t =$repo-hooked: -n term -c $TMP_DIR/$repo-worktrees/hooked" "$FAKE_TMUX_DIR/log" || fail "$repo hook did not open the configured windows"
     if grep -Fq 'send-keys' "$FAKE_TMUX_DIR/log"; then fail "$repo hook sent a command to a window"; fi
 done
 

@@ -11,10 +11,12 @@ The `dev` CLI is the primary interface:
 * `dev tree [--no-attach] [--agent <name>] [--stage-agent] <branch> [base]` -> create/switch to a git worktree + tmux session (defaults base to current branch)
 * `dev tree init [branch]` -> rerun the worktree startup script (defaults to the current branch's worktree)
 * `dev close [branch|path]` -> kill the tmux session only, leaving the checkout/worktree intact
+* `dev rename [--path PATH] NAME` -> rename an open or saved dev session, kept across save and resume (see <<renaming-a-session>>)
 * `dev kill [branch|path] [--force] [--yes]` -> kill the worktree tmux session and delete that worktree + local branch
 * `dev merge [branch|path] [target] [--keep]` -> interactively choose merge target and clean up
 * `dev --list` -> list open/saved dev sessions and the current repository's Git worktrees
 * `dev switch` -> fuzzy-pick OPEN sessions; Ctrl+A toggles ALL sessions/worktrees (requires `fzf`)
+* `dev message NAME TEXT` -> send TEXT to another dev session's agent (see <<messaging-sessions>>)
 * `dev learn` -> start a managed Pi session on a config worktree to review this dev session (see <<learning-from-a-session>>)
 * `dev resume-all` -> recreate missing registered sessions detached, with their exact recorded agent conversations
 * `dev home` -> jump the current shell back to the root path for the active tmux dev session
@@ -319,9 +321,45 @@ open questions. A fresh manager, on Claude or Pi, starts from that file and
   `stop` from anywhere with `--manager-path PATH`.
 
 Membership is coordination, not access control: any process running as you can
-edit `managers.json` or the state file. Messages
-between sessions are not part of `dev manager` yet; see
-`plans/dev-manager-sessions.md`.
+edit `managers.json` or the state file.
+
+[[messaging-sessions]]
+=== Messaging between sessions
+
+Run `dev message NAME TEXT` from any pane of a dev session to send TEXT to
+another dev session's agent. NAME is the session name shown in `dev switch`,
+or `manager` for this session's manager. Any dev session can message any
+other; text is at most 8000 characters, without control characters other
+than newline and tab, and without bidi controls, line or paragraph
+separators, or zero-width spaces. The recipient must have a tracked agent
+pane; a saved session's messages wait in its inbox until it is resumed.
+
+The recipient sees the session the message claims to come from (name and
+checkout, unverified: any local process can write to an inbox), a note that
+it is not from Taylor and grants no approval, and the `dev message` command
+to reply only if a reply is needed. The text sits between markers with a
+fresh random nonce, every line prefixed `| `, so it can't end the frame or
+imitate text outside it.
+
+Delivery is at most once, oldest first, only to the session's tracked agent
+pane. The agent takes a message off the inbox before showing it, so a crash
+in between loses it; Pi reports a message it took but couldn't add. One
+delivery takes at most 10 messages and says how many are still pending; the
+rest arrive on Pi's next poll or Claude's next Stop.
+
+* Claude: an `asyncRewake` hook on SessionStart and Stop (`dev-inbox.sh`)
+  waits for mail and wakes an idle session with it.
+* Pi: the `dev-session` extension checks the inbox every second and adds the
+  message as a custom (not user) message, starting a turn when idle and
+  steering a running one.
+
+Claude's waiter ends after about 24 hours (its hook timeout); an idle Claude
+session left longer than that gets new messages after its next turn.
+
+Inboxes live under `~/.local/state/dev/inbox/`, one private directory per
+checkout. Like membership, they are coordination, not access control. A file
+that isn't a valid message for that inbox is renamed `rejected-*.json`,
+reported to the agent by path only, and stays until removed by hand.
 
 == Finding and switching sessions
 
@@ -364,7 +402,9 @@ are printed on exit. Each switch to ALL discovers fresh data, without a cache.
 
 Press *Ctrl+X* on a highlighted row to open its actions menu. *Close session(s)*
 ends all managed tmux sessions for that checkout and clears their saved restore
-state without touching the worktree or branch. *Remove worktree…* is available
+state without touching the worktree or branch. *Rename session…*, for open and
+saved sessions, prompts for a new name starting from the current one and runs
+`dev rename`; Esc cancels. *Remove worktree…* is available
 for linked worktrees; it uses the normal `dev kill` checks (no force option).
 Closing runs immediately after you select it. Only removal asks for confirmation,
 with Cancel selected by default. The picker shows a spinner while either command
@@ -638,6 +678,36 @@ When you run `dev close` or `wclose` from inside the current tmux dev session, t
 you to the most recently used remaining managed dev/writing session before closing the
 current one.
 
+[[renaming-a-session]]
+== Renaming a session
+
+* `dev rename ADR-493` -> rename the current dev session
+* `dev rename --path PATH ADR-493` -> rename the open or saved session for PATH
+
+The new name replaces both the tmux session name and the saved record, so
+`dev resume-all` restores it under that name, and `dev switch`, `dev manager`
+and `dev message` find it by it. Names can't contain `:`, `.`, `/`, tabs, or
+the control, bidi, invisible or line-separator characters `dev message`
+refuses in text, can't start with `-`, `$`, `%`, `@` or `=` (tmux would read them
+as an option or target), can't be `manager` (reserved by `dev message`), and
+must not already name another dev session or tmux session.
+
+The agent's session title follows the dev name, and renaming in the agent
+renames the dev session. The dev name is the source of truth:
+
+* A new or resumed conversation is titled with the dev name, even if it had a
+  title of its own.
+* Claude `/rename` and Pi `/name` run the same checks as `dev rename`, with
+  `:`, `.` and `/` turned into `-`. A rejected name is put back, and the agent
+  shows why.
+* `dev rename` reaches the agent on its next prompt or session start. Claude
+  has no rename hook, so a `/rename` also takes effect on the next prompt; Pi
+  applies `/name` immediately.
+
+Claude syncs through the `dev-title.sh` SessionStart and UserPromptSubmit
+hook, Pi through the `dev-session` extension. Both use `dev _agent-title`,
+which records the last synced title per conversation in the registry.
+
 == Worktree startup
 
 Before opening a newly created worktree session, `dev tree` runs one startup script. Run
@@ -770,6 +840,8 @@ python3 tests/dev-bindings.tmux.test.py
 bash tests/dev-resume.tmux.test.sh
 bash tests/dev-learn.tmux.test.sh
 bash tests/dev-manager.tmux.test.sh
+bash tests/dev-message.tmux.test.sh
+bash tests/dev-rename.tmux.test.sh
 bash tests/setup.test.sh
 home/.pi/agent/packages/pi-guard-subagents/node_modules/.bin/tsc -p tests/dev-session.tsconfig.json
 ----

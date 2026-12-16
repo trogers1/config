@@ -11,7 +11,7 @@ if (!process.env.DEV_LIFECYCLE_FIXTURE) {
   const fixture = mkdtempSync(join(tmpdir(), "dev-pi-lifecycle-"));
   try {
     mkdirSync(join(fixture, "bin"));
-    writeFileSync(join(fixture, "bin/dev"), '#!/bin/sh\n[ "$1" = _record-agent ] && [ "$2" = pi ] || exit 1\nnode -e \'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>require("fs").appendFileSync(process.env.DEV_LIFECYCLE_FIXTURE+"/records",s+"\\n"))\'\n');
+    writeFileSync(join(fixture, "bin/dev"), '#!/bin/sh\n# Like real dev for this untracked fake pane: no inbox, no title to sync.\n[ "$1 $2" = "_inbox path" ] && echo null && exit 0\n[ "$1 $2" = "_agent-title pi" ] && exit 0\n[ "$1" = _record-agent ] && [ "$2" = pi ] || exit 1\nnode -e \'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>require("fs").appendFileSync(process.env.DEV_LIFECYCLE_FIXTURE+"/records",s+"\\n"))\'\n');
     chmodSync(join(fixture, "bin/dev"), 0o755);
     const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
       env: { ...process.env, HOME: fixture, PI_CODING_AGENT_DIR: join(fixture, "agent"), DEV_LIFECYCLE_FIXTURE: fixture, TMUX: "/fake/tmux,1,0", TMUX_PANE: "%1", PI_SUBAGENT_DEPTH: "0" },

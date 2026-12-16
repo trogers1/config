@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 
+from dev_launch import state_path
 from dev_registry import STATE, locked, text, write_state_json
 
 
@@ -16,8 +17,7 @@ def validate_path(*, path):
 
 
 def load_pins():
-    if not STATE.is_absolute():
-        raise ValueError('XDG_STATE_HOME must be an absolute path')
+    state_path()
     try:
         data = json.loads(PINS.read_text(encoding='utf-8'))
     except FileNotFoundError:

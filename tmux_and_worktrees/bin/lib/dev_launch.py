@@ -75,8 +75,21 @@ def executable(*, agent):
     return str(Path(found).resolve())
 
 
+def state_path():
+    """The dev state directory's path, for callers that only read it."""
+    if not STATE.is_absolute():
+        raise ValueError("XDG_STATE_HOME must be an absolute path")
+    return STATE
+
+
+def state_directory():
+    """The dev state directory, created private if missing, for callers that write."""
+    state_path().mkdir(parents=True, exist_ok=True, mode=0o700)
+    return STATE
+
+
 def launches_root():
-    root = (absolute_path(value=STATE, name="dev state") / "launches").resolve()
+    root = (state_directory() / "launches").resolve()
     return absolute_path(value=root, name="launch directory")
 
 
@@ -97,16 +110,45 @@ def private_file(*, path, name="Launch input", require_private=True):
         raise ValueError(f"{name} must be an owned private regular file (0600): {path}")
 
 
+class FileTooLarge(ValueError):
+    """read_private refused a file longer than its limit."""
+
+
+def read_private(*, path, name="Launch input", limit=None):
+    """Bytes of an owned private (0600) regular file, opened without following
+    a symlink and checked on the open file, so it can't be swapped in between.
+    With limit, a file longer than limit bytes is refused."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ValueError(f"{name} must be an owned private regular file (0600), not a symlink: {path}") from error
+    with os.fdopen(descriptor, "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600):
+            raise ValueError(f"{name} must be an owned private regular file (0600): {path}")
+        if limit is None:
+            return source.read()
+        content = source.read(limit + 1)
+        if len(content) > limit:
+            raise FileTooLarge(f"{name} is larger than {limit} bytes: {path}")
+        return content
+
+
+def private_directory(*, path, name):
+    """An owned directory, not a symlink, with mode 0700."""
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+        raise ValueError(f"{name} must be owned and private (0700): {path}")
+
+
 def read_manifest(*, manifest_path):
     path = absolute_path(value=manifest_path, name="launch manifest")
     root = launches_root()
     if path.name != MANIFEST_NAME or path.parent.parent != root or path != path.resolve():
         raise ValueError(f"Launch manifest must be in a unique directory under {root}")
-    metadata = path.parent.lstat()
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
-        raise ValueError(f"Launch directory must be owned and private (0700): {path.parent}")
-    private_file(path=path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    private_directory(path=path.parent, name="Launch directory")
+    data = json.loads(read_private(path=path).decode("utf-8"))
     if (not isinstance(data, dict) or set(data) != {"version", "agent", "prompt_file", "prompt_sha256", "agent_profile"}
             or type(data["version"]) is not int or data["version"] != SCHEMA_VERSION
             or not isinstance(data["agent"], str) or data["agent"] not in FRESH_COMMANDS):
@@ -124,8 +166,7 @@ def read_manifest(*, manifest_path):
         if data["prompt_file"] != PROMPT_NAME or not isinstance(data["prompt_sha256"], str):
             raise ValueError(f"Invalid launch prompt schema: {path}")
         prompt_path = path.parent / PROMPT_NAME
-        private_file(path=prompt_path)
-        snapshot = prompt_path.read_bytes()
+        snapshot = read_private(path=prompt_path)
         prompt = prompt_text(value=snapshot.decode("utf-8"))
         if hashlib.sha256(snapshot).hexdigest() != data["prompt_sha256"]:
             raise ValueError(f"Launch prompt snapshot has changed: {prompt_path}")

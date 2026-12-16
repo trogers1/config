@@ -321,6 +321,32 @@ class DevBindingTests(unittest.TestCase):
                 self.assertEqual(branch, b'')
                 os.write(master, b'\x1b')
                 time.sleep(0.4)
+                # Rename the attached session from its Actions menu. The name
+                # prompt starts from the current name. This lives in the
+                # existing scenario because it needs the same attached client
+                # and key bindings, which take most of a scenario's runtime.
+                # Rename rules themselves are covered by dev-rename.tmux.test.sh.
+                output.clear()
+                os.write(master, b'\x02w')
+                wait_for(predicate=lambda: shown(text=b'open  bindings') and b'1/1' in output,
+                         reason='picker did not reopen for rename')
+                output.clear()
+                os.write(master, b'\x18')
+                wait_for(predicate=lambda: b'Actions>' in output and shown(text='Rename session…'.encode()),
+                         reason='rename action menu did not open')
+                output.clear()
+                os.write(master, b'\x1b[B\x1b[B\r')
+                wait_for(predicate=lambda: shown(text=b'New name> bindings') and shown(text=b'Rename bindings.'),
+                         reason='rename prompt did not start from the current name')
+                output.clear()
+                os.write(master, b'\x15renamed\r')
+                wait_for(predicate=lambda: shown(text=b'open  renamed') and b'1/1' in output,
+                         reason='picker did not refresh with the new name')
+                self.assertEqual(command(args=['list-sessions', '-F', '#S']).splitlines(), ['decoy', 'renamed'])
+                self.assertEqual(command(args=['display-message', '-c', os.ttyname(slave), '-p', '#{client_session}']),
+                                 'renamed')
+                os.write(master, b'\x1b')
+                time.sleep(0.4)
                 # Failure must be visible on the initiating client, not swallowed
                 # by the background job. Normal cases above always used real dev/fzf.
                 dev.write_text('#!/bin/sh\necho "test picker startup failure" >&2\nexit 47\n')

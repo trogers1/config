@@ -8,14 +8,13 @@ transcript contents.
 import argparse
 import json
 from pathlib import Path
-import stat
-import os
 import subprocess
 import sys
 
 from dev_agent_activity import ACTIVITY_OPTIONS, active_sessions
-from dev_launch import private_file, write_private
-from dev_registry import STATE, load, locked, open_session, slug, text, tracked_session_record, write_state_json
+from dev_launch import private_directory, private_file, state_directory, state_path, write_private
+from dev_registry import (STATE, locked, open_session, registry_sessions, resolve, slug, text,
+                          tracked_session_record, write_state_json)
 
 MANAGERS = STATE / "managers.json"
 MANAGER_FILES = STATE / "managers"
@@ -50,8 +49,7 @@ def absolute(*, value, name):
 
 
 def state_root():
-    if not STATE.is_absolute():
-        raise ValueError("XDG_STATE_HOME must be an absolute path")
+    state_path()
     return MANAGER_FILES.resolve()
 
 
@@ -106,35 +104,8 @@ def save_managers(*, data):
     write_state_json(path=MANAGERS, data=validate(data=data))
 
 
-def registry_sessions():
-    with locked(name="registry.lock"):
-        return load()["sessions"]
-
-
 def owner_of(*, data, path):
     return next((manager for manager, entry in data["managers"].items() if path in entry["children"]), None)
-
-
-def resolve(*, sessions, names, session_ids):
-    """Checkout paths for dev session names and conversation IDs, each matching exactly one.
-
-    A name matches a live session's current tmux name, or the recorded name of
-    a registered session that is not running.
-    """
-    live = {path: open_session(path=path) for path in sessions} if names else {}
-    paths = []
-    for kind, wanted in [("name", name) for name in names] + [("session ID", sid) for sid in session_ids]:
-        if kind == "name":
-            matches = [path for path, record in sessions.items()
-                       if (live[path] or record["name"]) == wanted]
-        else:
-            matches = [path for path, record in sessions.items()
-                       if record["conversation"] and record["conversation"]["session_id"] == wanted]
-        if len(matches) != 1:
-            found = "No" if not matches else f"{len(matches)}"
-            raise ValueError(f"{found} registered dev sessions with {kind} {wanted!r}; check dev switch or dev --list")
-        paths.append(matches[0])
-    return list(dict.fromkeys(paths))
 
 
 def current_manager():
@@ -159,11 +130,10 @@ def check_state_file(*, path):
 
 def ensure_state_file(*, path, name):
     """Create the state file privately, or keep an existing one (and its notes)."""
+    state_directory()  # mkdir(parents=True) would give a missing STATE the umask mode, not 0700.
     state_root().mkdir(parents=True, exist_ok=True, mode=0o700)
     path.parent.mkdir(exist_ok=True, mode=0o700)
-    metadata = path.parent.lstat()
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
-        raise ValueError(f"Manager directory must be owned and private (0700): {path.parent}")
+    private_directory(path=path.parent, name="Manager directory")
     try:
         write_private(path=path, content=STATE_TEMPLATE.format(name=name).encode("utf-8"))
     except FileExistsError:

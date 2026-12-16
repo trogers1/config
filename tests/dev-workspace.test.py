@@ -263,6 +263,24 @@ for version, metadata in ((1, None), (2, None), (2, "darwin:1:0"),
     for path, saved in previous["sessions"].items():
         assert {k: v for k, v in migrated["sessions"][path].items() if k not in ("pane", "server")} == {
             k: v for k, v in saved.items() if k not in ("pane", "server")}
+# Records from before title sync (v5) gain agent_title null; a current-schema
+# record without it is corrupt and is refused without rewriting the file.
+for version, accepted in ((5, True), (registry.SCHEMA_VERSION, False)):
+    reset()
+    data = json.loads(json.dumps(previous))
+    data["version"] = version
+    for record in data["sessions"].values():
+        del record["agent_title"]
+    registry.REGISTRY.write_text(json.dumps(data, indent=2) + "\n")
+    before = registry.REGISTRY.read_bytes()
+    result = run(args=[DEV, "resume-all"], success=accepted)
+    if accepted:
+        migrated = json.loads(registry.REGISTRY.read_text())
+        assert migrated["version"] == registry.SCHEMA_VERSION
+        assert [record["agent_title"] for record in migrated["sessions"].values()] == [None] * len(previous["sessions"])
+    else:
+        assert "registry.agent_title is missing" in result.stderr, result.stderr
+        assert registry.REGISTRY.read_bytes() == before
 reset(version=1)
 terminal(args=["new", projects[0]], answer="yes", success=True)
 assert list(read()["sessions"]) == [str(projects[0])]
