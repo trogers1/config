@@ -161,6 +161,12 @@ check_pi_version() {
   version_at_least "${pi_version%%$'\n'*}" "$pi_minimum" || die "Pi $pi_version is too old; Pi $pi_minimum or newer is required. Update it explicitly (managed installs: pi update); setup will not replace or uninstall it."
 }
 
+check_native_dev() {
+  local native="$HOME/.local/opt/dev/bin/dev"
+  [[ -f "$native" && -x "$native" ]] ||
+    warn "Native dev missing: build the dev repo with ./build.sh and link target/release/dev to $native for tmux and agent hooks."
+}
+
 preflight() {
   case "$(uname -s)" in Darwin|Linux) ;; *) die "This installer supports macOS and Linux only; use setup.ps1 for native Windows." ;; esac
   require_command bash "Install the current macOS Bash or run from a Bash-compatible shell."
@@ -697,6 +703,7 @@ verify_block() {
 }
 
 install_all() {
+  check_native_dev
   local item
   preflight
   legacy_state_present && die "Legacy installer state detected; no files were changed. Run ./scripts/setup/migrate-legacy.sh, then rerun ./setup.sh."
@@ -746,6 +753,7 @@ uninstall_all() {
 }
 
 show_status() {
+  check_native_dev
   local item
   reject_linked_target_ancestors
   for item in "${PI_LINKS[@]}"; do status_item "$REPO_DIR/home/.pi/agent/$item" "$PI_DIR/$item" "Pi $item"; done

@@ -3,7 +3,8 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+SOCKET="setup-hooks-$$"
+trap 'tmux -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
 export XDG_STATE_HOME="$TMP_DIR/state"
 unset TMUX TMUX_PANE DEV_LIFECYCLE_LOCK_FD
 
@@ -102,32 +103,17 @@ settings_command() { python3 -c 'import json, sys; print(json.load(open(sys.argv
 create_command="$(settings_command WorktreeCreate)"
 remove_command="$(settings_command WorktreeRemove)"
 record_command="$(settings_command SessionStart)"
+# Exercise the installed launcher with a native executable in the temporary home.
+DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
+HOME="$HOME_DIR" . "$REPO_DIR/tests/support/dev-native.sh"
 # The installed metadata hook ignores agents outside tmux without creating state.
 printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"test"}' | HOME="$HOME_DIR" bash -c "$record_command"
 assert_absent "$XDG_STATE_HOME/dev/sessions.json"
 HOOK_BIN="$TMP_DIR/hook-bin"
 HOOK_REPO="$(mkdir -p "$TMP_DIR/hook-repos/proj" && cd "$TMP_DIR/hook-repos/proj" && pwd -P)"
 mkdir -p "$HOOK_BIN"
-cat >"$HOOK_BIN/tmux" <<'EOF'
-#!/usr/bin/env bash
-case "$1" in
-  new-session|new-window)
-    counter="$HOME/.setup-test-pane-counter"
-    count=0
-    if [ -f "$counter" ]; then read -r count <"$counter"; fi
-    count=$((count + 1))
-    printf '%s\n' "$count" >"$counter"
-    printf '%%%s\n' "$count"
-    ;;
-  display-message)
-    case "${!#}" in
-      '#{pane_id}') echo '%1' ;;
-      *) printf 'proj-hooked\t%%1\t/fake/tmux\t123\n' ;;
-    esac
-    ;;
-  has-session|show-environment) exit 1 ;;
-esac
-EOF
+# Native session creation queries the real pane and server identities.
+printf '#!/bin/bash\nexec "%s" -L "%s" -f /dev/null "$@"\n' "$(command -v tmux)" "$SOCKET" >"$HOOK_BIN/tmux"
 chmod +x "$HOOK_BIN/tmux"
 run_worktree_hook() { HOME="$HOME_DIR" PATH="$HOOK_BIN:$PATH" GIT_CONFIG_GLOBAL=/dev/null bash -c "$1"; }
 git -C "$HOOK_REPO" init -q -b main

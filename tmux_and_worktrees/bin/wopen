@@ -10,12 +10,18 @@ if [ ! -d "$target_path" ]; then
     exit 1
 fi
 
-. "$SCRIPT_DIR/lib/tmux_worktree.sh"
+project_path="$(cd -- "$target_path" && pwd -P)"
+if git -C "$project_path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    project_path="$(git -C "$project_path" rev-parse --show-toplevel)"
+fi
 
-tmux_worktree_require_tmux
-
-project_path="$(tmux_worktree_resolve_project_path "$target_path")"
-session_name="$(tmux_worktree_find_session_for_worktree_path "$project_path" || true)"
+# Only change Neovim's theme in an already running checkout. Let dev create
+# and attach new sessions, including their configured writing command.
+session_name="$("$SCRIPT_DIR/dev" status --json | node -e '
+    const rows = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const live = rows.find(row => row.id && row.path === process.argv[1]);
+    if (live) process.stdout.write(live.name);
+' -- "$project_path")"
 
 if [ -n "$session_name" ]; then
     pane_current_command="$(tmux list-panes -t "=$session_name:nvim" -F '#{pane_current_command}' 2>/dev/null || true)"
@@ -26,8 +32,10 @@ if [ -n "$session_name" ]; then
         tmux send-keys -t "=$session_name:nvim" "env NVIM_CONTEXT=writing NVIM_BACKGROUND=light NVIM_COLORSCHEME=shine nvim" C-m
     fi
 
-    tmux_worktree_attach_or_switch "$session_name"
-    exit 0
+    if [[ -n "${TMUX:-}" ]]; then
+        exec tmux switch-client -t "=$session_name"
+    fi
+    exec tmux attach-session -t "=$session_name"
 fi
 
 exec "$SCRIPT_DIR/dev" new --nvim-command 'env NVIM_CONTEXT=writing NVIM_BACKGROUND=light NVIM_COLORSCHEME=shine nvim' "$project_path"

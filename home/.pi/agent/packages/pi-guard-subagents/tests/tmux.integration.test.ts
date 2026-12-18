@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChildCommand } from "../extensions/interactive/launcher.ts";
 import { parentSessionId } from "./helpers.ts";
@@ -74,7 +74,9 @@ describe("installed Pi guarded child lifecycle", () => {
 		const sessionId = randomUUID();
 		const loadoutPath = join(work, "loadout.json");
 		const terminalPath = `${loadoutPath}.terminal.json`;
-		const dev = join(process.cwd(), "../../../../../tmux_and_worktrees/bin/dev");
+		// Resolve before the child switches to its isolated HOME.
+		const dev = process.env.DEV_NATIVE_BINARY ?? join(homedir(), ".local/opt/dev/bin/dev");
+		fs.accessSync(dev, fs.constants.X_OK);
 		let socketPath = "";
 		let providerRequests = 0;
 		const workingDuringRequests: string[] = [];

@@ -1,27 +1,17 @@
 #!/usr/bin/env bash
 # Public dev manager CLI with real tmux on a private socket and real dev
 # sessions. A Pi stand-in supplies hook metadata so no account or model is
-# needed. The picker is checked through its view pipeline (inventory, format,
-# print view) on the same tmux server; the Ctrl+F binding itself is driven
-# through real fzf in dev-picker.fzf.test.py.
+# needed. Manager grouping in the dev switch picker is not covered here: the
+# picker has no non-interactive public view.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/tests/support/dev-real-tmux.sh" dev-manager
-unset DEV_PICKER_DIR
 DEV="$ROOT/tmux_and_worktrees/bin/dev"
-LIB="$ROOT/tmux_and_worktrees/bin/lib"
 dev_test_pi_standin
 dev_test_home  # The Pi subagent check runs the real dev-session extension.
-# Line N of a file must equal the expected text exactly.
-line_is() {
-    local actual
-    actual="$(sed -n "$2p" "$1")"
-    [ "$actual" = "$3" ] || { printf 'Line %s of %s: expected %q, got %q\n' "$2" "$1" "$3" "$actual" >&2; cat "$1" >&2; exit 1; }
-}
 
 fails_with 'from a pane in the manager dev session' "$DEV" manager status
 
-# early opens first, so the manager's group only leads when it has a question.
 dev_test_sessions early boss alpha beta
 boss="$(pane boss-dev:shell)"
 early="$(pane early-dev:shell)"
@@ -90,53 +80,6 @@ wait_for_file "$SCRATCH/turn.done" 300
 manage status >"$SCRATCH/status"
 rg -q '^  beta-renamed	idle' "$SCRATCH/status" || { cat "$SCRATCH/status" >&2; exit 1; }
 tmux kill-pane -t "$subagent"
-
-# Picker view: the manager is marked, its children follow it, and a question
-# lifts the whole group above early. Folding hides quiet children only.
-mkdir -p "$SCRATCH/picker"
-view() {
-    in_pane "$boss" bash -euc '
-        . "$1/tmux_worktree.sh"; . "$1/dev_inventory.sh"
-        tmux_worktree_inventory open >"$2/open.raw"
-        python3 "$1/dev_picker_format.py" "$2/open.raw" o >"$2/open"
-        tmux_worktree_picker_print_view "$3" "$2/open" | sed -E "s/\x1b\[[0-9;]*m//g" | cut -f2- | sed -E "1d; s/ {2,}/|/g" | cut -d"|" -f1-3
-        tmux_worktree_picker_header "$3"
-    ' view "$LIB" "$SCRATCH/picker" "$1" >"$SCRATCH/view"
-}
-view open
-line_is "$SCRATCH/view" 1 '◆ open|boss-dev|-'
-line_is "$SCRATCH/view" 2 '└ ? open|alpha-renamed|-'
-line_is "$SCRATCH/view" 3 '└ open|beta-renamed|-'
-line_is "$SCRATCH/view" 4 'open|early-dev|-'
-rg -q 'Ctrl\+F: fold managed sessions' "$SCRATCH/view"
-touch "$SCRATCH/picker/folded"
-DEV_PICKER_DIR="$SCRATCH/picker" view open
-line_is "$SCRATCH/view" 2 '└ ? open|alpha-renamed|-'
-line_is "$SCRATCH/view" 3 'open|early-dev|-'
-rg -q 'Ctrl\+F: show managed sessions' "$SCRATCH/view"
-
-# A child pinned without its manager is not grouped, so pins views never show
-# an orphaned child and folding can't hide it.
-python3 "$LIB/dev_picker_pins.py" "$SCRATCH/beta" >/dev/null
-view open
-line_is "$SCRATCH/view" 3 '★ open|beta-renamed|-'
-DEV_PICKER_DIR="$SCRATCH/picker" view open-pins
-line_is "$SCRATCH/view" 1 '★ open|beta-renamed|-'
-python3 "$LIB/dev_picker_pins.py" "$SCRATCH/beta" >/dev/null
-rm "$SCRATCH/picker/folded"
-
-# Pinning only the manager keeps its unpinned children grouped under it; the
-# pins view shows the manager alone.
-python3 "$LIB/dev_picker_pins.py" "$SCRATCH/boss" >/dev/null
-view open
-line_is "$SCRATCH/view" 1 '◆ ★ open|boss-dev|-'
-line_is "$SCRATCH/view" 2 '└ ? open|alpha-renamed|-'
-line_is "$SCRATCH/view" 3 '└ open|beta-renamed|-'
-line_is "$SCRATCH/view" 4 'open|early-dev|-'
-DEV_PICKER_DIR="$SCRATCH/picker" view open-pins
-line_is "$SCRATCH/view" 1 '◆ ★ open|boss-dev|-'
-line_is "$SCRATCH/view" 2 'OPEN sessions | Ctrl+A: show ALL | Ctrl+R: refresh | Ctrl+X: actions | Esc: cancel'
-python3 "$LIB/dev_picker_pins.py" "$SCRATCH/boss" >/dev/null
 in_pane "$alpha_agent" "$DEV" _question end "$$"
 
 fails_with 'remove them with dev manager remove before dev manager stop' manage stop

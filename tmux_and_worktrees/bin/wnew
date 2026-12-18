@@ -1,9 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$SCRIPT_DIR/lib/tmux_worktree.sh"
-
 target_path="${1:-$(pwd)}"
 ghostty_font="${GHOSTTY_WRITING_FONT:-GoMono Nerd Font}"
 ghostty_theme="${GHOSTTY_WRITING_THEME:-Builtin Light}"
@@ -13,9 +10,9 @@ if [ ! -d "$target_path" ]; then
     exit 1
 fi
 
-project_path="$(tmux_worktree_resolve_project_path "$target_path")"
+project_path="$(cd -- "$target_path" && pwd -P)"
 
 exec env -u TMUX -u NVIM_CONTEXT -u NVIM_BACKGROUND -u NVIM_COLORSCHEME open -na Ghostty.app --args \
     --font-family="$ghostty_font" \
     --theme="$ghostty_theme" \
-    -e zsh -lc "unset TMUX NVIM_CONTEXT NVIM_BACKGROUND NVIM_COLORSCHEME; exec \"$HOME/bin/wopen\" \"$project_path\""
+    -e zsh -lc 'unset TMUX NVIM_CONTEXT NVIM_BACKGROUND NVIM_COLORSCHEME; exec "$HOME/bin/wopen" "$1"' wnew "$project_path"

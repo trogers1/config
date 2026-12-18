@@ -1,6 +1,29 @@
 = Dev Config: tmux + git worktrees
 
-This directory contains a portable tmux/worktree workflow you can copy into its own repo.
+This directory integrates tmux, shell shortcuts and agent hooks with the
+https://github.com/trogers1/dev[native dev CLI]. There is no Python fallback.
+
+== Native installation
+
+From a checkout of the dev repository (not config), with Rust, Node 24+,
+tmux, Git, fzf, Python 3 and ripgrep installed:
+
+[source,bash]
+----
+npm --prefix web ci
+./build.sh
+mkdir -p "$HOME/.local/opt/dev/bin"
+ln -s "$PWD/target/release/dev" "$HOME/.local/opt/dev/bin/dev"
+----
+
+Run config's `./setup.sh` for the shell and tmux integration. Setup doesn't build
+or update the binary. Rebuilding that release path updates the linked command.
+Restart the dashboard to pick up a new build; tmux itself need not restart.
+
+Back up the dev state directory before migrating. To roll back to Python,
+revert the native-only config cutover commit first and then remove the native
+symlink. This does not restore state. Keep the executable available for
+already staged commands and scheduled refreshes that refer to it directly.
 
 == What it sets up
 
@@ -33,7 +56,7 @@ Writing-mode `nvim` overrides are passed explicitly by `wopen`/`wnew`, so plain
 `dev new` does not depend on inherited shell environment for editor mode.
 
 Each dev session opens tmux windows from `devConfig.jsonc`.
-By default, this subsystem uses `tmux_and_worktrees/devConfig.jsonc`:
+The default is embedded from `devConfig.jsonc` in the native dev repository:
 
 [source,jsonc]
 ----
@@ -360,6 +383,40 @@ Inboxes live under `~/.local/state/dev/inbox/`, one private directory per
 checkout. Like membership, they are coordination, not access control. A file
 that isn't a valid message for that inbox is renamed `rejected-*.json`,
 reported to the agent by path only, and stays until removed by hand.
+
+== Session dashboard and attention queue
+
+`dev board` opens your browser. Use `dev board --no-open` for just the URL. The server runs in the
+foreground on loopback until Ctrl+C. It picks a free port unless you pass
+`--port PORT`. Keep the URL private: its fragment contains the access token
+for this run, including access to manager handoffs and session switching.
+No frontend build or package install is required.
+
+The board refreshes every three seconds. Filter sessions by activity or search
+by name, agent, branch, checkout or report. *Needs you* stays unfiltered;
+select an item to reveal its session. *Handoff* reads the selected manager's
+state file on demand. *Switch* changes the attached tmux client to an open
+session, not necessarily the pane with the question. With multiple clients,
+use `dev switch` in the desired terminal instead. Use it for saved sessions too.
+
+`dev status` lists sessions, including saved sessions and closed members of
+manager groups. `dev attention` shows only pending Pi dialogs and explicit
+requests, with dialogs first. Both accept `--json` for the same session rows
+used by the board. Neither reads transcripts. Idle does not imply finished.
+
+From a pane in a dev session, you or an agent can report a milestone:
+
+[source,shell]
+----
+dev report --stage planned --summary 'Plan in plans/auth.md' --needs 'Review plan'
+dev report --stage implementing --summary 'Adding refresh token rotation'
+dev report --clear
+----
+
+Each update replaces the previous one. Omitting `--needs` clears the reported
+request; `--clear` removes the entire report. Neither dismisses a Pi question.
+Reports survive renames but disappear when the tmux session ends. They are
+notes, not approvals or verified results. Keep secrets out of reports.
 
 == Finding and switching sessions
 
@@ -718,8 +775,8 @@ It uses the first non-empty project-specific script it finds in the main checkou
 * `.worktree-init.sh`
 * `scripts/worktree-init.sh`
 
-Otherwise, it runs the bundled example script,
-`bin/lib/worktree-init-example.sh`. The example:
+Otherwise, it runs the native CLI’s embedded initializer. See
+`bin/lib/worktree-init-example.sh` for an editable example. The example:
 
 * symlinks `.env` from the main checkout when it exists
 * runs `npm ci` when `package-lock.json` exists
@@ -821,49 +878,15 @@ those worktrees by branch or path.
 
 == Verification
 
-From the repository root, after installing bundled package dependencies:
+From config with Pi dependencies installed and the native checkout alongside it:
 
 [source,bash]
 ----
-# Narrow launch/recovery or profile checks (each uses its own fake environment):
-DEV_TEST_FOCUSED_ONLY=true bash tests/dev.test.sh
-DEV_TEST_AGENT_PROFILE_ONLY=true bash tests/dev.test.sh
 node tests/generate-agent-config.test.mjs
-# Uses installed Pi (1.3+) SDK lifecycle, no LLM calls:
 node tests/dev-session.lifecycle.test.mjs
-
-# Broader regressions (the full dev suite takes about 3–4 minutes):
-bash tests/dev.test.sh
-python3 tests/dev-picker.test.py
-python3 tests/dev-picker.fzf.test.py
-python3 tests/dev-bindings.tmux.test.py
-bash tests/dev-resume.tmux.test.sh
-bash tests/dev-learn.tmux.test.sh
-bash tests/dev-manager.tmux.test.sh
-bash tests/dev-message.tmux.test.sh
-bash tests/dev-rename.tmux.test.sh
-bash tests/setup.test.sh
-home/.pi/agent/packages/pi-guard-subagents/node_modules/.bin/tsc -p tests/dev-session.tsconfig.json
+(cd ../dev && DEV_CONFIG_REPO="$OLDPWD" ./check.sh)
 ----
 
-The dev tests use isolated HOME/XDG state and fake tmux. The picker suite also
-uses fake fzf and real throwaway Git worktrees, times each test, and bounds each
-command to eight seconds (90 seconds for the suite). It verifies saved opening
-order across reuse, close/reopen, recovery, and pretracking sessions, selected-only
-recovery, and that attachment occurs after lifecycle lock release, without a
-live tmux server or user registry/transcripts. The real-fzf smoke uses a
-controlling pseudo-terminal with isolated HOME/XDG and fake tmux, tests OPEN/ALL
-reloads in both directions (including an empty OPEN scope), unchanged state
-while toggling, retained queries, selection after reload, opening-order default
-selection, and standard nonempty-query match ranking. It requires fzf
-and is bounded to ten seconds per picker / thirty seconds for the suite.
-`python3 tests/dev-picker-loading.fzf.test.py` adds real-fzf PTY flows with
-blocked fake discovery: zero initial Git probes and one registry ordering read,
-Loading and native spinner visible before release, fresh ALL data with retained queries, actionable
-failure, and rapid toggle/cancel without leaked discovery processes. It uses
-isolated HOME/XDG and bounded process groups (50-second suite limit).
-The binding smoke test uses an
-isolated tmux server and attached pseudo-terminal to exercise both prefixes
-through `dev switch`, with a cancelling fake fzf. The real-tmux recovery smoke
-test uses a private server/socket and synthetic agent processes through the
-actual lifecycle adapters; it does not call an LLM or access user transcripts.
+The native suite supplies its debug binary to the config integration tests
+under isolated homes on private tmux servers. Set `BOARD_CHROME` to a Chrome
+executable to include browser checks.

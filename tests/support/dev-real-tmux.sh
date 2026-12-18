@@ -9,6 +9,8 @@ SCRATCH="$(cd "$SCRATCH" && pwd -P)"
 SOCKET="$1-test-$$"
 trap '"$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
 unset TMUX TMUX_PANE DEV_LIFECYCLE_LOCK_FD PI_SUBAGENT_DEPTH
+# Resolve the installed native CLI from the real HOME before isolating it.
+DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
 export HOME="$SCRATCH/home" XDG_STATE_HOME="$SCRATCH/state"
 mkdir -p "$HOME" "$SCRATCH/bin"
 . "$(dirname "${BASH_SOURCE[0]}")/dev-native.sh"

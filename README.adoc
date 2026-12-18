@@ -52,6 +52,9 @@ legacy state and exits before changing files.
 
 == Shared dev + Pi setup (macOS/Linux)
 
+For the tmux workflow, first link:tmux_and_worktrees/README.adoc#_native_installation[install the native dev executable].
+The shared installer supplies its launcher and agent hooks, not the executable.
+
 The safe shared Pi and non-writing tmux/worktree workflow is installed with:
 
 [source,bash]

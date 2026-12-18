@@ -8,6 +8,8 @@ REAL_TMUX="$(command -v tmux)"
 # `cd ""`, which stays in the current directory for the trap to delete.
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dev-resume-test.XXXXXX")" || { printf 'FAIL: could not create a scratch directory\n' >&2; exit 1; }
 TMP_DIR="$(cd "$TMP_DIR" && pwd -P)" || { printf 'FAIL: could not resolve the scratch directory\n' >&2; exit 1; }
+# Resolve the installed native CLI from the real HOME before isolating it.
+DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
 export HOME="$TMP_DIR/home" XDG_STATE_HOME="$TMP_DIR/state"
 export TEST_REPO_DIR="$REPO_DIR" TEST_DIR="$TMP_DIR"
 SOCKET="dev-resume-test-$$"
