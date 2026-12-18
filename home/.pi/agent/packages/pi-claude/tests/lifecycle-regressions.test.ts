@@ -3,12 +3,13 @@ import { isAbsolute, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Type } from "typebox";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import type { AssistantMessage, ImageContent, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
 import { DeliverySchema, PayloadSchema } from "../extensions/transcript.ts";
 import { parseJson, parseOrThrow } from "../extensions/validation.ts";
 import {
+  HISTORY_USAGE,
   IN_FLIGHT_TEXT,
   PROMPT,
   RESPONSE_TEXT,
@@ -17,6 +18,7 @@ import {
   THINKING_SIGNATURE,
   THINKING_TEXT,
   WRITE_ARGS,
+  READ_DEFINITION,
   WRITE_DEFINITION,
 } from "./contract.ts";
 import {
@@ -26,6 +28,7 @@ import {
   nativeSessionTurns,
   observations,
   PAYLOAD_SECRETS,
+  type Observation,
   type Scenario,
 } from "./fixtures/fake-sdk.ts";
 import {
@@ -46,6 +49,7 @@ import {
 import {
   checkLatestClaudeSession,
   NATIVE_SESSION_CHECK_FAILED,
+  UNKNOWN_TOOL_OUTCOME_TEXT,
 } from "../extensions/reconstruction/index.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => ({
@@ -518,20 +522,12 @@ test("retained OpenAI tool-call IDs survive compaction and a switch to the bridg
   // Synthetic OpenAI Responses shape: `<call id>|<item id>`, invalid on Claude's wire.
   const callId = `call_${"a".repeat(24)}|fc_${"b".repeat(60)}`;
   const historicalWrite = { path: "openai-history.txt", content: "already written" };
-  const usage = {
-    input: 1,
-    output: 1,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 2,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  } satisfies Usage;
   const openai = {
     role: "assistant",
     api: "openai-responses",
     provider: "openai",
     model: "gpt-5",
-    usage,
+    usage: HISTORY_USAGE,
     stopReason: "stop",
     content: [{ type: "text", text: "OpenAI answered the first turn." }],
     timestamp: 1,
@@ -752,6 +748,236 @@ test("a later Pi process forks a checkpoint whose history has Pi tool calls and 
   expect(continued?.options.resume).toBe(original?.sessionId);
   expect(continued?.options.resumeSessionAt).toBe(original?.nativeLast);
   expect(continued?.options.forkSession).toBe(true);
+});
+
+/** A saved session as Pi leaves it when it stops during a parallel tool batch:
+ * the read's result was recorded, the write's never was. */
+function interruptedHistory({ history }: { history: SessionManager }) {
+  const bridge = {
+    role: "assistant",
+    api: "claude-code",
+    provider: CLAUDE_BRIDGE_PROVIDER,
+    model: "claude-sonnet-4-6",
+    usage: HISTORY_USAGE,
+  } satisfies Pick<AssistantMessage, "role" | "api" | "provider" | "model" | "usage">;
+  const write = { path: "interrupted-write.txt", content: "outcome unknown" };
+  const calls = { write: "toolu_interrupted_write", read: "toolu_completed_read" };
+  const readOutput = "Actual recorded read output.";
+  history.appendMessage({ role: "user", content: "start the interrupted work", timestamp: 0 });
+  history.appendMessage({
+    ...bridge,
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "Writing and reading in parallel." },
+      { type: "toolCall", id: calls.write, name: WRITE_DEFINITION.name, arguments: write },
+      {
+        type: "toolCall",
+        id: calls.read,
+        name: READ_DEFINITION.name,
+        arguments: { path: "notes.txt" },
+      },
+    ],
+    timestamp: 1,
+  });
+  history.appendMessage({
+    role: "toolResult",
+    toolCallId: calls.read,
+    toolName: READ_DEFINITION.name,
+    isError: false,
+    content: [{ type: "text", text: readOutput }],
+    timestamp: 2,
+  });
+  return { bridge, write, calls, readOutput };
+}
+
+const unknownOutcomeResults = ({ observation }: { observation?: Observation }) =>
+  (observation?.resumedRecords ?? []).flatMap((record) =>
+    record.type === "user" && Array.isArray(record.message.content)
+      ? record.message.content.flatMap((block) =>
+          block.type === "tool_result" && block.is_error ? [block] : [],
+        )
+      : [],
+  );
+
+test("a later Pi process sends a tool call Pi never recorded a result for as interrupted with unknown outcome, without running it", async () => {
+  processRoot ??= createSessionRoot();
+  const layout = sessionLayout({ root: processRoot });
+  const saved = SessionManager.create(layout.workspace, layout.sessions);
+  const { bridge, write, calls, readOutput } = interruptedHistory({ history: saved });
+  // An earlier attempt after the restart already failed on the incomplete batch.
+  saved.appendMessage({ role: "user", content: "first retry after restart", timestamp: 3 });
+  saved.appendMessage({
+    ...bridge,
+    stopReason: "error",
+    errorMessage: "pi-claude: incomplete tool results before next conversation message",
+    content: [],
+    timestamp: 4,
+  });
+  const file = saved.getSessionFile();
+  if (!file) throw new Error("Pi did not save the interrupted session");
+  const before = readFileSync(file, "utf8");
+  const notify = vi.fn();
+  configureFake({ next: "text" });
+  active = await createTestSession({
+    root: processRoot,
+    history: SessionManager.open(file, layout.sessions),
+    extensions: [
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          vi.spyOn(ctx.ui, "notify").mockImplementation(notify);
+        });
+      },
+    ],
+  });
+  const run = active;
+  try {
+    await run.session.prompt(CONTINUE_PROMPT);
+    successful({ run });
+    const [first] = observations;
+    if (!first) throw new Error("the recovered prompt sent no query");
+    const results = first.resumedRecords.flatMap((record) =>
+      record.type === "user" && Array.isArray(record.message.content)
+        ? record.message.content.flatMap((block) => (block.type === "tool_result" ? [block] : []))
+        : [],
+    );
+    expect(results).toEqual([
+      {
+        type: "tool_result",
+        tool_use_id: calls.read,
+        is_error: false,
+        content: [{ type: "text", text: readOutput }],
+      },
+      {
+        type: "tool_result",
+        tool_use_id: calls.write,
+        is_error: true,
+        content: [{ type: "text", text: UNKNOWN_TOOL_OUTCOME_TEXT }],
+      },
+    ]);
+    // History is replayed, never dispatched again, and nothing claims the write ran.
+    expect(first.batches).toEqual([]);
+    expect(existsSync(join(run.cwd, write.path))).toBe(false);
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /recorded-unknown-tool-outcomes at history index 1 \(toolUse\).*unknown outcome: 1; retained tool results: 1$/,
+      ),
+      "warning",
+    );
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringMatching(/excluded-empty-attempt at history index 4 \(error\)/),
+      "warning",
+    );
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(write.content);
+    // Pi's saved session only grows: no result is ever written for the write.
+    expect(readFileSync(file, "utf8").startsWith(before)).toBe(true);
+    expect(
+      run.session.messages.filter(
+        (message) => message.role === "toolResult" && message.toolCallId === calls.write,
+      ),
+    ).toEqual([]);
+    // The projection is stable, so the next prompt resumes the new native checkpoint.
+    await run.session.prompt("a later prompt after recovery");
+    successful({ run });
+    expect(observations.at(-1)?.options.resume).toBe(first.sessionId);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("a tool batch in the recovered conversation reaches the same Claude query with steering, and the next prompt resumes it", async () => {
+  const history = SessionManager.inMemory();
+  const { calls } = interruptedHistory({ history });
+  const gate = steeringGate();
+  const run = await setup({ scenario: "parked", history, extensions: [gate.extension] });
+  await gate.steer({ run, prompt: CONTINUE_PROMPT });
+  successful({ run });
+  // The new batch ran once through Pi and its result joined the running query.
+  expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
+  expect(observations).toHaveLength(1);
+  const [turn] = observations;
+  expect(turn?.interrupted).toBe(false);
+  expect(turn?.batches).toHaveLength(1);
+  expect(turn?.inputs).toHaveLength(2);
+  expect(unknownOutcomeResults({ observation: turn }).map((block) => block.tool_use_id)).toEqual([
+    calls.write,
+  ]);
+  await run.session.prompt("Continue after the recovered, steered run.");
+  successful({ run });
+  expect(observations).toHaveLength(2);
+  expect(observations[1]?.options.resume).toBe(turn?.sessionId);
+  expect(observations[1]?.resumedRecords).toEqual([]);
+  expect(
+    run.session.messages.filter(
+      (message) => message.role === "toolResult" && message.toolCallId === calls.write,
+    ),
+  ).toEqual([]);
+});
+
+test("a payload hook's edit of an unknown-outcome result is sent but not kept, so the next request rebuilds", async () => {
+  const history = SessionManager.inMemory();
+  const { calls } = interruptedHistory({ history });
+  const edited = "Hook-edited unknown outcome.";
+  const run = await setup({
+    history,
+    extensions: [
+      (pi) => {
+        pi.on("before_provider_request", (event) => {
+          const payload = outbound({ payload: event.payload });
+          if ("kind" in payload) return;
+          return parseJson({
+            text: JSON.stringify(payload).replaceAll(
+              JSON.stringify(UNKNOWN_TOOL_OUTCOME_TEXT),
+              JSON.stringify(edited),
+            ),
+            schema: PayloadSchema,
+            source: "edited unknown outcome fixture",
+          });
+        });
+      },
+    ],
+  });
+  await run.session.prompt(CONTINUE_PROMPT);
+  successful({ run });
+  await run.session.prompt("a later prompt after the edited recovery");
+  successful({ run });
+  expect(observations).toHaveLength(2);
+  for (const observation of observations) {
+    expect(unknownOutcomeResults({ observation })).toEqual([
+      {
+        type: "tool_result",
+        tool_use_id: calls.write,
+        is_error: true,
+        content: [{ type: "text", text: edited }],
+      },
+    ]);
+    expect(JSON.stringify(observation.resumedRecords)).not.toContain(UNKNOWN_TOOL_OUTCOME_TEXT);
+  }
+  // The checkpoint fingerprints the unedited projection, so it is never reused.
+  expect(isAbsolute(observations[1]?.options.resume ?? "")).toBe(true);
+  expect(JSON.stringify(run.session.messages)).not.toContain(edited);
+  expect(
+    run.session.messages.filter(
+      (message) => message.role === "toolResult" && message.toolCallId === calls.write,
+    ),
+  ).toEqual([]);
+});
+
+test("an invalid tool pairing after an interrupted batch still fails before Claude starts", async () => {
+  const history = SessionManager.inMemory();
+  const { calls } = interruptedHistory({ history });
+  history.appendMessage({
+    role: "toolResult",
+    toolCallId: calls.write,
+    toolName: READ_DEFINITION.name,
+    isError: false,
+    content: [{ type: "text", text: "A result recorded under the wrong tool name." }],
+    timestamp: 3,
+  });
+  const run = await setup({ history });
+  await run.session.prompt(CONTINUE_PROMPT);
+  expect(lastAssistant(run).stopReason).toBe("error");
+  expect(lastAssistant(run).errorMessage).toContain("wrong-name tool result");
+  expect(observations).toEqual([]);
 });
 
 test("a saved checkpoint whose native IDs are not UUIDs fails loudly when its session opens", async () => {

@@ -192,24 +192,57 @@ function applyHistory({
     throw new Error("pi-claude: unsupported payload history role");
   });
 }
-export function prepareHistory({ templates }: { templates: ConversationMessage[] }) {
-  const projected = projectRecoveryHistory({ messages: templates });
+/** Projects `templates` for Claude. `aligned` is Pi's history with the payload's
+ * edits applied: outbound-only unknown-outcome results are never part of it. */
+export function prepareHistory({
+  templates,
+  pendingPrompt,
+  liveToolTurn,
+}: {
+  templates: ConversationMessage[];
+  /** A Pi user prompt follows `templates` in this request. */
+  pendingPrompt: boolean;
+  /** Index in `templates` of the tool turn whose results this request delivers. */
+  liveToolTurn?: number;
+}) {
+  const projected = projectRecoveryHistory({ messages: templates, pendingPrompt, liveToolTurn });
+  const kept = projected.origins.flatMap((origin) =>
+    origin.kind === "history" ? [origin.index] : [],
+  );
+  const keptSet = new Set(kept);
   const excluded = new Set(
+    templates.flatMap((_message, index) => (keptSet.has(index) ? [] : [index])),
+  );
+  const reported = new Set(
     projected.diagnostics
       .filter((entry) => entry.action === "excluded-empty-attempt")
       .map((entry) => entry.messageIndex),
   );
-  const indexes = templates.flatMap((_message, index) => (excluded.has(index) ? [] : [index]));
-  if (indexes.length !== projected.messages.length)
+  if (
+    projected.origins.length !== projected.messages.length ||
+    kept.some((index, position) => {
+      const previous = kept[position - 1];
+      return previous !== undefined && index <= previous;
+    }) ||
+    excluded.size !== reported.size ||
+    [...excluded].some((index) => !reported.has(index))
+  )
     throw new Error("pi-claude: recovery projection changed an unexpected history structure");
   return {
     ...projected,
     apply({ history }: { history: Static<typeof HistorySchema> }) {
       const outbound = applyHistory({ templates: projected.messages, history });
-      let offset = 0;
-      const aligned = templates.map((message, index) =>
-        excluded.has(index) ? message : outbound[offset++],
+      const edited = new Map<number, ConversationMessage | undefined>(
+        projected.origins.flatMap((origin, position) =>
+          origin.kind === "history" ? [[origin.index, outbound[position]]] : [],
+        ),
       );
+      const aligned = templates.map((message, index) => {
+        if (excluded.has(index)) return message;
+        const replacement = edited.get(index);
+        if (!replacement) throw new Error("pi-claude: payload history lost a Pi message");
+        return replacement;
+      });
       return { outbound, aligned };
     },
   };

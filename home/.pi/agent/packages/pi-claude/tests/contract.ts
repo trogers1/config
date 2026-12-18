@@ -4,6 +4,7 @@ import {
   createReadToolDefinition,
   createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { Usage } from "@earendil-works/pi-ai";
 import type {
   NonNullableUsage,
   SDKAssistantMessage,
@@ -39,6 +40,15 @@ const SDK_FULL_USAGE = {
   service_tier: "standard",
   speed: "standard",
 } satisfies NonNullableUsage;
+/** Usage of an assistant message written directly into a Pi history fixture. */
+export const HISTORY_USAGE = {
+  input: 1,
+  output: 1,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 2,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+} satisfies Usage;
 export const WRITE_DEFINITION = createWriteToolDefinition(process.cwd());
 export const READ_DEFINITION = createReadToolDefinition(process.cwd());
 export const WRITE_ARGS = { path: "handoff.txt", content: "written by Pi" } satisfies Parameters<

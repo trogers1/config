@@ -428,18 +428,31 @@ export const PiConversationSchema = Type.Array(
   ]),
 );
 
-export const RecoveryDiagnosticSchema = Type.Object(
-  {
-    messageIndex: Type.Integer({ minimum: 0 }),
-    stopReason: failedStopReason,
-    action: Type.Union([
-      Type.Literal("excluded-empty-attempt"),
-      Type.Literal("preserved-interrupted-attempt"),
-    ]),
-    excludedUnresolvedToolCalls: Type.Integer({ minimum: 0 }),
-    retainedToolResults: Type.Integer({ minimum: 0 }),
-    excludedIncompleteThinking: Type.Integer({ minimum: 0 }),
-  },
-  closed,
-);
+export const RecoveryDiagnosticSchema = Type.Union([
+  Type.Object(
+    {
+      messageIndex: Type.Integer({ minimum: 0 }),
+      stopReason: failedStopReason,
+      action: Type.Union([
+        Type.Literal("excluded-empty-attempt"),
+        Type.Literal("preserved-interrupted-attempt"),
+      ]),
+      excludedUnresolvedToolCalls: Type.Integer({ minimum: 0 }),
+      retainedToolResults: Type.Integer({ minimum: 0 }),
+      excludedIncompleteThinking: Type.Integer({ minimum: 0 }),
+    },
+    closed,
+  ),
+  /** A successful tool turn whose results were never recorded before a later user prompt. */
+  Type.Object(
+    {
+      messageIndex: Type.Integer({ minimum: 0 }),
+      stopReason: Type.Literal("toolUse"),
+      action: Type.Literal("recorded-unknown-tool-outcomes"),
+      unknownOutcomeToolCalls: Type.Integer({ minimum: 1 }),
+      retainedToolResults: Type.Integer({ minimum: 0 }),
+    },
+    closed,
+  ),
+]);
 export type RecoveryDiagnostic = Static<typeof RecoveryDiagnosticSchema>;

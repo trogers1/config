@@ -297,7 +297,12 @@ export function createSessionProvider({
         owned = existing;
         existing.parked = false; // reserve before awaiting an inspection hook
         const added = [...results, ...steering];
-        const prepared = prepareHistory({ templates: [...existing.wire, ...added] });
+        const prepared = prepareHistory({
+          templates: [...existing.wire, ...added],
+          pendingPrompt: false,
+          // The parked batch these results answer is the wire's last message.
+          liveToolTurn: existing.wire.length - 1,
+        });
         const prefixLength = prepared.messages.length - added.length;
         const priorHistory = prepared.messages.slice(0, prefixLength);
         reportRecovery({ binding, diagnostics: prepared.diagnostics });
@@ -377,7 +382,7 @@ export function createSessionProvider({
         const effective = effectiveHistory({ source, state });
         const templates = last?.role === "user" ? effective.slice(0, -1) : effective;
         const effectiveCurrent = effective.at(-1);
-        const prepared = prepareHistory({ templates });
+        const prepared = prepareHistory({ templates, pendingPrompt: last?.role === "user" });
         reportRecovery({ binding, diagnostics: prepared.diagnostics });
         const current =
           effectiveCurrent?.role === "user"
@@ -899,7 +904,8 @@ export function createSessionProvider({
               authoritative: historyIdentity({ messages: generation.baseline }),
               identity: generation.identity,
               wire: historyIdentity({
-                messages: prepareHistory({ templates: generation.wire }).messages,
+                messages: prepareHistory({ templates: generation.wire, pendingPrompt: false })
+                  .messages,
               }),
               systemPrompt: fingerprint({ value: generation.systemPrompt }),
             } satisfies Checkpoint;
@@ -997,8 +1003,12 @@ function reportRecovery({
   diagnostics: RecoveryDiagnostic[];
 }) {
   for (const diagnostic of diagnostics) {
+    const counts =
+      diagnostic.action === "recorded-unknown-tool-outcomes"
+        ? `tool calls without a result in this history, sent to Claude with unknown outcome: ${diagnostic.unknownOutcomeToolCalls}; retained tool results: ${diagnostic.retainedToolResults}`
+        : `excluded unresolved tools: ${diagnostic.excludedUnresolvedToolCalls}; retained tool results: ${diagnostic.retainedToolResults}; excluded incomplete thinking: ${diagnostic.excludedIncompleteThinking}`;
     binding.warn({
-      message: `pi-claude: recovery ${diagnostic.action} at history index ${diagnostic.messageIndex} (${diagnostic.stopReason}); excluded unresolved tools: ${diagnostic.excludedUnresolvedToolCalls}; retained tool results: ${diagnostic.retainedToolResults}; excluded incomplete thinking: ${diagnostic.excludedIncompleteThinking}`,
+      message: `pi-claude: recovery ${diagnostic.action} at history index ${diagnostic.messageIndex} (${diagnostic.stopReason}); ${counts}`,
     });
   }
 }

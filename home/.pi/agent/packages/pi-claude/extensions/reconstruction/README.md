@@ -52,8 +52,8 @@ Supported conversation content:
 Unsupported history fails before creating files: system records, text/tool
 signatures without a Claude representation, namespaced tools, deferred assistant
 turns, unprojected empty failed attempts, empty successful assistant content,
-malformed IDs, missing or
-repeated results, steering interleaved with pending tools, duplicate tool IDs,
+malformed IDs, missing results (other than the projected interrupted calls
+below) or repeated results, steering interleaved with pending tools, duplicate tool IDs,
 and missing SDK name mappings. Pi accounting, diagnostics, tool details and
 nested execution metadata are not model content; no native Claude attachments
 or file snapshots are invented from them. Native attachments absent from the Pi
@@ -81,13 +81,17 @@ operations, which are not supplied here.
 
 ## Explicit recovery projection
 
-The provider calls `projectRecoveryHistory({ messages })` from `index.ts` before
-constructing its complete outbound payload. It returns:
+The provider calls `projectRecoveryHistory({ messages, pendingPrompt, liveToolTurn })`
+from `index.ts` before constructing its complete outbound payload. `pendingPrompt`
+(default `false`) says a Pi user prompt follows `messages` in this request;
+`liveToolTurn` is the index of the tool turn whose results the request is
+delivering. It returns:
 
 ```ts
 {
   messages: ConversationMessage[];
   diagnostics: RecoveryDiagnostic[];
+  origins: ProjectionOrigin[]; // per projected message: history index or unknown-outcome result
 }
 ```
 
@@ -97,7 +101,7 @@ schema when validating unknown transformed history. The existing reconstruction
 signature and return value are unchanged. Diagnostics must be surfaced by the
 provider; recovery is not a hidden writer fallback.
 
-Only Pi's explicit `error` and `aborted` assistant attempts are projected:
+Pi's explicit `error` and `aborted` assistant attempts are projected:
 
 - Empty transport attempts are excluded, with an indexed diagnostic, so a later
   real user prompt does not inherit a permanently unusable empty assistant.
@@ -118,14 +122,47 @@ Only Pi's explicit `error` and `aborted` assistant attempts are projected:
 - Structurally valid unresolved calls belonging to that explicitly failed
   attempt are excluded and counted. Their execution outcome is **unknown**;
   recovery neither claims they did not execute nor fabricates a tool result.
-- Ordinary incomplete tool turns are never repaired, even if a later unrelated
-  empty cancellation marker exists. Without an attributable failed attempt,
-  missing outcomes remain an explicit unsafe-history failure. Actual recorded
-  cancellation/error tool results can always complete an otherwise valid pair.
+- Actual recorded cancellation/error tool results can always complete an
+  otherwise valid pair.
 
-Diagnostics contain only zero-based message index, failed stop reason, action,
-excluded-unresolved-call count, retained-result count, and excluded
-incomplete-thinking count. They do not contain
+A successful (`toolUse`) turn can also lack results. Pi records a result for
+every call it finishes, aborts, blocks or skips, so this usually means Pi
+stopped while the call ran. Two other shapes look the same at projection time:
+navigating to a tool-use entry whose results are on another branch, and a
+context edit that deletes a recorded result. The provider cannot tell these
+apart, so it never claims a cause and treats every such call as having an
+unknown outcome. The turn itself stays as recorded:
+
+- When the turn's recorded results are followed by a user message (in
+  `messages`, after any excluded empty attempts, or the pending prompt), each
+  unanswered call gets an **outbound-only** tool result: `isError: true` with
+  the fixed `UNKNOWN_TOOL_OUTCOME_TEXT`, which says the outcome is unknown,
+  that the tool may or may not have run or may still be running, and not to
+  assume success or failure.
+  It is placed after the turn's recorded results, which stay verbatim and in
+  order. Nothing is replayed, and Pi's transcript and session file are never
+  changed; the provider recomputes the projection for every request, so
+  `aligned`/wire state never contains these results.
+- Any other gap still fails: no later user prompt (history ending in the gap,
+  or a later assistant turn), the `liveToolTurn` whose results Pi is
+  delivering now (steering after its partial batch is not a later prompt), and
+  every ordinary ID/name/order check. A wrong-name, duplicate, unknown or
+  out-of-place result is never recovered around; the pairing check reports it.
+- Pi's own provider transform (pi-ai `transformMessages`) repairs gaps with a
+  "No result provided" error, but is not reused: it also repairs gaps before a
+  later assistant turn, stamps `Date.now()` (which would break `historyIdentity`
+  checkpoint fingerprints; these results reuse the turn's timestamp), and does
+  not say the outcome is unknown.
+- A payload hook may edit these results like any other. The edit is sent, but
+  not kept: `aligned` never contains them, and a native checkpoint fingerprints
+  the unedited projection. A hook that changes them therefore makes the next
+  request rebuild its native session instead of resuming it, which is a safe
+  cache miss.
+
+Diagnostics contain only zero-based message index, stop reason, action and
+counts: for failed attempts, excluded-unresolved-call, retained-result and
+excluded incomplete-thinking counts; for `recorded-unknown-tool-outcomes`,
+unknown-outcome call and retained-result counts. They do not contain
 prompts, arguments, tool outputs, transport error text, or signatures. The
 `excluded-empty-attempt` action describes an empty **projected** attempt; its
 excluded-call count distinguishes a transport-only failure from unresolved calls.

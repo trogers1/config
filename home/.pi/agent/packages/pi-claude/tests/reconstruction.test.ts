@@ -19,6 +19,7 @@ import type {
   Message,
   TextContent,
   ThinkingContent,
+  ToolCall,
   Usage,
 } from "@earendil-works/pi-ai";
 import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/interactive/provider-extensions.ts";
@@ -26,6 +27,7 @@ import {
   checkLatestClaudeSession,
   reconstructSession,
   projectRecoveryHistory,
+  UNKNOWN_TOOL_OUTCOME_TEXT,
   type ConversationMessage,
 } from "../extensions/reconstruction/index.ts";
 import {
@@ -759,7 +761,7 @@ describe("owned Claude session reconstruction", () => {
     expect(completed.content).toEqual([{ type: "text", text: "Actual completed file contents." }]);
   });
 
-  it("recovers cancellation after completed tool results but refuses unsafe ordinary gaps and malformed failed fragments", async () => {
+  it("recovers cancellation after completed tool results but refuses gaps with no later prompt and malformed failed fragments", async () => {
     const options = await setup();
     const call = {
       ...assistant,
@@ -804,8 +806,29 @@ describe("owned Claude session reconstruction", () => {
         )
       ).length,
     ).toBe(5);
-    expect(() => projectRecoveryHistory({ messages: [user, call, cancelled, user] })).toThrow(
-      "incomplete tool results",
+    // A later user prompt shows the unanswered call ended; its outcome is unknown.
+    // This gap used to be refused (see the unknown-outcome tests below).
+    const gap = projectRecoveryHistory({ messages: [user, call, cancelled, user] });
+    expect(gap.messages).toEqual([
+      user,
+      call,
+      {
+        role: "toolResult",
+        toolCallId: "toolu_cancelled",
+        toolName: "read",
+        isError: true,
+        content: [{ type: "text", text: UNKNOWN_TOOL_OUTCOME_TEXT }],
+        timestamp: call.timestamp,
+      },
+      user,
+    ]);
+    expect(gap.diagnostics.map(({ messageIndex, action }) => [messageIndex, action])).toEqual([
+      [1, "recorded-unknown-tool-outcomes"],
+      [2, "excluded-empty-attempt"],
+    ]);
+    // Without a later user prompt, nothing shows the unanswered call ended.
+    expect(() => projectRecoveryHistory({ messages: [user, call, cancelled] })).toThrow(
+      "conversation ends with incomplete tool results",
     );
     const failedCall = { ...call, stopReason: "error" } satisfies ConversationMessage;
     expect(() =>
@@ -865,6 +888,205 @@ describe("owned Claude session reconstruction", () => {
     await expect(
       reconstructSession({ ...options, messages: unsupported.messages }),
     ).rejects.toThrow("unsupported thinking");
+  });
+
+  describe("a tool turn whose results Pi never recorded before a later prompt", () => {
+    const bash = ({ id }: { id: string }): ToolCall => ({
+      type: "toolCall",
+      id,
+      name: "bash",
+      arguments: { command: `printf ${id}` },
+    });
+    const turn = ({ calls }: { calls: ToolCall[] }) =>
+      ({
+        ...assistant,
+        stopReason: "toolUse",
+        content: [{ type: "text", text: "Running the commands." }, ...calls],
+      }) satisfies ConversationMessage;
+    const recorded = ({ id, name = "bash" }: { id: string; name?: string }) =>
+      ({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        isError: false,
+        content: [{ type: "text", text: `Actual output of ${id}.` }],
+        timestamp: timestamp + 2,
+      }) satisfies ConversationMessage;
+    const unknown = ({ id, name = "bash" }: { id: string; name?: string }) => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      isError: true,
+      content: [{ type: "text", text: UNKNOWN_TOOL_OUTCOME_TEXT }],
+      timestamp: assistant.timestamp,
+    });
+    const later = { ...user, content: "Continue after the restart." } satisfies ConversationMessage;
+    const failedRetry = {
+      ...assistant,
+      stopReason: "error",
+      content: [],
+      errorMessage: "pi-claude: conversation ends with incomplete tool results",
+    } satisfies ConversationMessage;
+
+    it("sends each unanswered parallel call to Claude as an error with unknown outcome, never as success", async () => {
+      const options = await setup();
+      const interrupted = turn({ calls: [bash({ id: "toolu_a" }), bash({ id: "toolu_b" })] });
+      const messages = validateMessages({ messages: [user, interrupted, later, assistant] });
+      const original = structuredClone(messages);
+      const recovered = projectRecoveryHistory({ messages });
+      expect(recovered.messages).toEqual([
+        user,
+        interrupted,
+        unknown({ id: "toolu_a" }),
+        unknown({ id: "toolu_b" }),
+        later,
+        assistant,
+      ]);
+      expect(UNKNOWN_TOOL_OUTCOME_TEXT).toContain("outcome is unknown");
+      expect(recovered.diagnostics).toEqual([
+        {
+          messageIndex: 1,
+          stopReason: "toolUse",
+          action: "recorded-unknown-tool-outcomes",
+          unknownOutcomeToolCalls: 2,
+          retainedToolResults: 0,
+        },
+      ]);
+      for (const diagnostic of recovered.diagnostics)
+        parseOrThrow({
+          schema: RecoveryDiagnosticSchema,
+          value: diagnostic,
+          source: "recovery test diagnostic",
+        });
+      expect(JSON.stringify(recovered.diagnostics)).not.toContain("printf");
+      // Pi's history is untouched; only the outbound projection gains the results.
+      expect(messages).toEqual(original);
+      const records = await readRecords(
+        await reconstructSession({ ...options, messages: recovered.messages }),
+      );
+      expect(records.map((record) => record.message.content)).toEqual([
+        user.content,
+        [
+          { type: "text", text: "Running the commands." },
+          { type: "tool_use", id: "toolu_a", name: "bash", input: { command: "printf toolu_a" } },
+          { type: "tool_use", id: "toolu_b", name: "bash", input: { command: "printf toolu_b" } },
+        ],
+        ...["toolu_a", "toolu_b"].map((id) => [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            is_error: true,
+            content: [{ type: "text", text: UNKNOWN_TOOL_OUTCOME_TEXT }],
+          },
+        ]),
+        later.content,
+        assistant.content,
+      ]);
+    });
+
+    it("keeps recorded results verbatim and in order, adding unknown outcomes only for the missing calls", () => {
+      const interrupted = turn({
+        calls: [bash({ id: "toolu_a" }), bash({ id: "toolu_b" }), bash({ id: "toolu_c" })],
+      });
+      const completed = { ...recorded({ id: "toolu_c" }), isError: true };
+      const messages = validateMessages({
+        messages: [user, interrupted, completed, recorded({ id: "toolu_a" }), later],
+      });
+      const recovered = projectRecoveryHistory({ messages });
+      expect(recovered.messages).toEqual([
+        user,
+        interrupted,
+        completed,
+        recorded({ id: "toolu_a" }),
+        unknown({ id: "toolu_b" }),
+        later,
+      ]);
+      expect(recovered.diagnostics).toEqual([
+        {
+          messageIndex: 1,
+          stopReason: "toolUse",
+          action: "recorded-unknown-tool-outcomes",
+          unknownOutcomeToolCalls: 1,
+          retainedToolResults: 2,
+        },
+      ]);
+    });
+
+    it("treats the pending prompt as the later prompt only when the caller says one follows", () => {
+      const interrupted = turn({ calls: [{ ...bash({ id: "toolu_read" }), name: "read" }] });
+      const messages = validateMessages({ messages: [user, interrupted] });
+      expect(projectRecoveryHistory({ messages, pendingPrompt: true }).messages).toEqual([
+        user,
+        interrupted,
+        unknown({ id: "toolu_read", name: "read" }),
+      ]);
+      for (const pendingPrompt of [false, undefined])
+        expect(() => projectRecoveryHistory({ messages, pendingPrompt })).toThrow(
+          "conversation ends with incomplete tool results",
+        );
+    });
+
+    it("recovers past failed retries and later turns already in history, reporting each separately", () => {
+      const interrupted = turn({ calls: [bash({ id: "toolu_a" })] });
+      const cancelledRetry = {
+        ...failedRetry,
+        stopReason: "aborted",
+      } satisfies ConversationMessage;
+      const messages = validateMessages({
+        messages: [user, interrupted, cancelledRetry, later, failedRetry, later, assistant],
+      });
+      const recovered = projectRecoveryHistory({ messages, pendingPrompt: true });
+      expect(recovered.messages).toEqual([
+        user,
+        interrupted,
+        unknown({ id: "toolu_a" }),
+        later,
+        later,
+        assistant,
+      ]);
+      expect(
+        recovered.diagnostics.map(({ messageIndex, action }) => [messageIndex, action]),
+      ).toEqual([
+        [1, "recorded-unknown-tool-outcomes"],
+        [2, "excluded-empty-attempt"],
+        [4, "excluded-empty-attempt"],
+      ]);
+      expect(JSON.stringify(recovered)).not.toContain(failedRetry.errorMessage);
+    });
+
+    it("still rejects invalid pairings, gaps without a later prompt, and the batch being delivered", () => {
+      const interrupted = turn({ calls: [bash({ id: "toolu_a" }), bash({ id: "toolu_b" })] });
+      const cases: [readonly ConversationMessage[], string][] = [
+        [[user, interrupted, recorded({ id: "toolu_a", name: "read" }), later], "wrong-name"],
+        [[user, interrupted, recorded({ id: "toolu_x" }), later], "wrong-name"],
+        [
+          [user, interrupted, recorded({ id: "toolu_a" }), recorded({ id: "toolu_a" }), later],
+          "duplicate",
+        ],
+        [[user, interrupted, later, recorded({ id: "toolu_a" })], "unmatched"],
+        [[user, interrupted, assistant, later], "incomplete tool results before next"],
+        [[user, interrupted, later, interrupted, later], "duplicate tool use ID"],
+      ];
+      for (const [messages, error] of cases) {
+        expect(() => projectRecoveryHistory({ messages, pendingPrompt: true })).toThrow(error);
+      }
+      expect(() =>
+        projectRecoveryHistory({
+          messages: [user, interrupted, recorded({ id: "toolu_a" })],
+          pendingPrompt: false,
+        }),
+      ).toThrow("conversation ends with incomplete tool results");
+      // Steering after a partial live batch is not a later prompt: the batch is in flight.
+      expect(() =>
+        projectRecoveryHistory({
+          messages: [user, interrupted, recorded({ id: "toolu_a" }), later],
+          liveToolTurn: 1,
+        }),
+      ).toThrow("incomplete tool results before next");
+      expect(() =>
+        projectRecoveryHistory({ messages: [user, interrupted, later], liveToolTurn: 0 }),
+      ).toThrow("live tool turn is not a tool-use assistant message");
+    });
   });
 
   it("excludes this provider's unsigned thinking from failed attempts, keeping signed thinking, text and successful turns", async () => {

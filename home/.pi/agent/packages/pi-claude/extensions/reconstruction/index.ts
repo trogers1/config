@@ -11,7 +11,7 @@ import {
   parseOrThrow,
   validateJsonObject,
 } from "../validation.ts";
-export { projectRecoveryHistory } from "./recovery.ts";
+export { projectRecoveryHistory, UNKNOWN_TOOL_OUTCOME_TEXT } from "./recovery.ts";
 import { assertToolPairing } from "./pairing.ts";
 export type { ConversationMessage } from "./schema.ts";
 import {
