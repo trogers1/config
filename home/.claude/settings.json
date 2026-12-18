@@ -96,6 +96,10 @@
           {
             "type": "command",
             "command": "exec bash \"$HOME/.claude/hooks/dev-title.sh\""
+          },
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
           }
         ]
       }
@@ -112,6 +116,10 @@
             "command": "exec bash \"$HOME/.claude/hooks/dev-inbox.sh\"",
             "asyncRewake": true,
             "timeout": 86400
+          },
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
           }
         ]
       }
@@ -122,6 +130,10 @@
           {
             "type": "command",
             "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" end"
+          },
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
           }
         ]
       }
@@ -152,6 +164,10 @@
           {
             "type": "command",
             "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" end"
+          },
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
           }
         ]
       }
@@ -172,6 +188,57 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/worktree-remove.sh\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^AskUserQuestion$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec bash \"$HOME/.claude/hooks/dev-working.sh\" event"
           }
         ]
       }

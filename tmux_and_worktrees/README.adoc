@@ -406,6 +406,14 @@ manager groups. `dev attention` shows only pending Pi dialogs and explicit
 requests, with dialogs first. Both accept `--json` for the same session rows
 used by the board. Neither reads transcripts. Idle does not imply finished.
 
+Claude Code's primary session hooks mark AskUserQuestion and permission
+requests as questions. Tool completion, denial and turn boundaries dismiss
+the corresponding markers. StopFailure records an error; an explicitly
+interrupted tool records an interruption. A normal Stop clears health without
+clearing milestones. SessionEnd alone is not proof of interruption or success.
+An abrupt exit or cancel without a matching hook can leave stale status.
+These hooks require a native build supporting `_claude-event`.
+
 From a pane in a dev session, you or an agent can report a milestone:
 
 [source,shell]
