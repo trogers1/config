@@ -395,8 +395,10 @@ No frontend build or package install is required.
 The board refreshes every three seconds. Filter sessions by activity or search
 by name, agent, branch, checkout or report. *Needs you* stays unfiltered;
 select an item to reveal its session. *Handoff* reads the selected manager's
-state file on demand. *Switch* changes the attached tmux client to an open
-session, not necessarily the pane with the question. With multiple clients,
+state file on demand. *Open* takes the attached tmux client to the tracked agent pane
+when available, otherwise the session’s current window. On macOS it brings
+Ghostty forward for xterm-ghostty clients; use `dev board --terminal-app NAME`
+to choose another application, or `--terminal-app none` to disable activation. With multiple clients,
 use `dev switch` in the desired terminal instead. Use it for saved sessions too.
 
 `dev status` lists sessions, including saved sessions and closed members of
