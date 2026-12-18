@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentActivityOutcome, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -119,8 +119,29 @@ export default function (pi: ExtensionAPI): void {
 	});
 	pi.on("session_info_changed", (_event, ctx) => syncTitle({ ctx }));
 	pi.on("before_agent_start", (_event, ctx) => syncTitle({ ctx }));
-	pi.on("agent_start", (_event, ctx) => markWorking({ ctx, action: "start" }));
-	pi.on("agent_settled", (_event, ctx) => markWorking({ ctx, action: "end" }));
+	// Pi can retry or continue after agent_end. Publish only the outcome of
+	// the final run. Escape may skip agent_before_settle entirely.
+	let outcome: AgentActivityOutcome | undefined;
+	let healthWarningShown = false;
+	pi.on("agent_start", (_event, ctx) => {
+		outcome = undefined;
+		markWorking({ ctx, action: "start" });
+	});
+	pi.on("agent_before_settle", (event) => {
+		outcome = event.outcome;
+	});
+	pi.on("agent_settled", (event, ctx) => {
+		markWorking({ ctx, action: "end" });
+		if (!trackedPane({ ctx })) return;
+		const final = event.aborted ? "aborted" : outcome;
+		if (!final) return; // No observed outcome: don't clear an earlier failure.
+		const health = { completed: "clear", error: "error", aborted: "interrupted" } satisfies Record<AgentActivityOutcome, string>;
+		const result = spawnSync(dev, ["_health", health[final]], { stdio: "ignore", timeout: 1500 });
+		if (result.status !== 0 && !healthWarningShown) {
+			ctx.ui.notify("dev: could not update agent health; check the installed dev version", "warning");
+		}
+		healthWarningShown = result.status !== 0;
+	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		stopInbox();
 		markWorking({ ctx, action: "end" });
