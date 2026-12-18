@@ -30,6 +30,7 @@ fi
 printf '%s\n' "$*" >"$TEST_DIR/pi-argv"
 if [ "$#" -eq 0 ]; then
     node "$TEST_REPO_DIR/tests/dev-session.test.mjs" "$TEST_DIR/exact conversation.jsonl"
+    touch "$TEST_DIR/initial-hooks-complete"
 else
     node "$TEST_REPO_DIR/tests/dev-session.test.mjs" "$TEST_DIR/exact conversation.jsonl" "$TEST_DIR/post-resume.jsonl"
 fi
@@ -66,6 +67,16 @@ PY
     exit 1
 }
 wait_for_binding pi-test-0
+# Title sync can write the registry after conversation binding. Snapshot
+# only after the whole initial session_start handler has finished.
+for attempt in {1..100}; do
+    [ ! -e "$TMP_DIR/initial-hooks-complete" ] || break
+    sleep 0.1
+done
+[ -e "$TMP_DIR/initial-hooks-complete" ] || {
+    printf 'FAIL: initial Pi hooks did not finish\n' >&2
+    exit 1
+}
 cp "$XDG_STATE_HOME/dev/sessions.json" "$TMP_DIR/before.json"
 tmux kill-server
 cmp "$TMP_DIR/before.json" "$XDG_STATE_HOME/dev/sessions.json"
