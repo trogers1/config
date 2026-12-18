@@ -15,6 +15,7 @@ cleanup() { "$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$
 trap cleanup EXIT
 unset TMUX TMUX_PANE PI_SUBAGENT_DEPTH DEV_LIFECYCLE_LOCK_FD
 mkdir -p "$HOME/bin" "$TMP_DIR/bin" "$TMP_DIR/project"
+. "$REPO_DIR/tests/support/dev-native.sh"
 printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$DEV" >"$HOME/bin/dev"
 printf '#!/usr/bin/env bash\nexec "%s" -L "%s" -f "%s/tmux.conf" "$@"\n' "$REAL_TMUX" "$SOCKET" "$TMP_DIR" >"$TMP_DIR/bin/tmux"
 printf 'set-option -g default-shell /bin/bash\n' >"$TMP_DIR/tmux.conf"

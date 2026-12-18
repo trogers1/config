@@ -11,6 +11,7 @@ trap '"$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true; rm -rf "$SCRATC
 unset TMUX TMUX_PANE DEV_LIFECYCLE_LOCK_FD PI_SUBAGENT_DEPTH
 export HOME="$SCRATCH/home" XDG_STATE_HOME="$SCRATCH/state"
 mkdir -p "$HOME" "$SCRATCH/bin"
+. "$(dirname "${BASH_SOURCE[0]}")/dev-native.sh"
 export PATH="$SCRATCH/bin:$PATH"
 printf 'set-option -g default-shell /bin/bash\n' >"$SCRATCH/tmux.conf"
 printf '#!/bin/bash\nexec "%s" -L "%s" -f "%s" "$@"\n' "$REAL_TMUX" "$SOCKET" "$SCRATCH/tmux.conf" >"$SCRATCH/bin/tmux"
