@@ -59,6 +59,11 @@ once, so ask again if a reply you expect never comes.
 
 ## While managing
 
+- Follow the global dev board milestone guidance. Report the manager's overall
+  outcome, remaining blockers and next decision, not a copy of every child
+  update. Ask each independent child to keep its own card current. Continue
+  using the handoff and messages; a report does not notify a parent.
+
 - Run `dev manager status` to see which children have a pending question,
   are working, are idle, or are no longer running. Tell Taylor about pending
   questions; they are answered in the child's own pane. When a child goes

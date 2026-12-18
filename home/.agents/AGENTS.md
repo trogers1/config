@@ -25,6 +25,26 @@ skills.
   globs). Avoid `for`/`while` loops and `echo`: run separate commands, and use
   `printf` for separators. Inline values instead of `VAR=...; bash script $VAR`.
 
+## Dev board milestones
+
+For substantive work as the primary agent in a dev tmux session, keep your
+session's board card current. Skip this outside dev, in nested workers and
+reviewers, or when the task's read-only or tool restrictions preclude it.
+Use the installed `dev report` from your own session, not another pane.
+For example:
+
+    dev report --stage implementing --summary 'Login validation added; testing session expiry next'
+    dev report --stage planned --summary 'Auth plan ready' --needs 'Approve the session expiry policy'
+
+Report meaningful transitions (planning, planned, implementing, reviewing,
+verifying, blocked, complete), not every turn or tool. Say what changed and
+what comes next. Only set `--needs` for a specific decision or action from
+Taylor. Replace the report without that flag when resolved. Leave a verified
+outcome at completion; use `dev report --clear` to remove obsolete context.
+Use short plain text, no credentials, private prompts or raw tool output.
+A report is not approval, a manager message, or evidence that CI passed.
+If reporting fails, mention it once; never work around a denied command.
+
 ## Jira
 
 - Use the `jira-ticket` CLI for every Jira read and write, never `acli`, the

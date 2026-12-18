@@ -6,6 +6,10 @@ description: >-
 ---
 
 
+As the primary agent, follow the global dev board milestone guidance. Report
+when the review is ready and any concrete decision needed. Read-only reviewers
+must not update the board.
+
 Apply the canonical testing standards in `~/.agents/snippets/tests.md` and
 `~/.agents/snippets/testchanges.md`; the shared review policy below requires every
 reviewer to read them in full. I also like

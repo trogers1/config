@@ -13,6 +13,9 @@ plan, or reading a ticket is not approval. If no path or explicit approval was
 provided, ask for it and stop before coding. Do not infer approval from the plan's
 contents. Resolve relative paths from the current repository, not this skill.
 
+Follow the global dev board milestone guidance after approval. Distinguish
+implementation, verification, and the final verified outcome or blocker.
+
 1. Read the specified approved plan completely. A missing, unreadable, or
    permission-denied plan is a blocker; report its path and stop.
 2. Establish the current repository, worktree, branch, committed HEAD, and dirty
