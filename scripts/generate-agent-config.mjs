@@ -122,6 +122,12 @@ function frontmatter({ fields }) {
   ].join("\n");
 }
 
+// Pi-only fixed models; keep the shared worker prompt, tools and guard profile.
+const PI_WORKERS = {
+  "worker-opus": "claude-bridge/opus",
+  "worker-sol": "openai/gpt-6.2-sol",
+};
+
 function renderAgent({ file }) {
   const { meta, body } = parseFrontmatter(
     file,
@@ -141,17 +147,27 @@ function renderAgent({ file }) {
       throw new Error(`${file}: no Claude mapping for tool ${t}`);
     return CLAUDE_TOOLS[t];
   });
-  return {
-    pi:
+  function piAgent({ name, model }) {
+    return (
       frontmatter({
         fields: {
-          name: meta.name,
+          name,
           description: meta.description,
           tools: tools?.join(", "),
-          tier: meta.tier,
+          tier: model ? undefined : meta.tier,
+          model,
           profile: meta.profile,
         },
-      }) + body,
+      }) + body
+    );
+  }
+  return {
+    pi: piAgent({ name: meta.name }),
+    piWorkers: meta.name === "worker"
+      ? Object.entries(PI_WORKERS).map(([name, model]) => [
+          `${name}.md`, piAgent({ name, model }),
+        ])
+      : [],
     claude:
       frontmatter({
         fields: {
@@ -205,6 +221,9 @@ function expectedOutputs({ skillNames }) {
   )) {
     const rendered = renderAgent({ file });
     outputs.set(join(PI_AGENTS_DIR, file), { content: rendered.pi });
+    for (const [worker, content] of rendered.piWorkers) {
+      outputs.set(join(PI_AGENTS_DIR, worker), { content });
+    }
     outputs.set(join(CLAUDE_AGENTS_DIR, file), { content: rendered.claude });
   }
   return outputs;

@@ -41,5 +41,7 @@
   "home/.pi/agent/packages/pi-guard-subagents/agents/planner.md",
   "home/.pi/agent/packages/pi-guard-subagents/agents/reviewer.md",
   "home/.pi/agent/packages/pi-guard-subagents/agents/scout.md",
+  "home/.pi/agent/packages/pi-guard-subagents/agents/worker-opus.md",
+  "home/.pi/agent/packages/pi-guard-subagents/agents/worker-sol.md",
   "home/.pi/agent/packages/pi-guard-subagents/agents/worker.md"
 ]
