@@ -1,6 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 
+# One opt-in for the shell wrapper, Pi and Claude's direct hook calls.
+native_dev="${HOME:?}/.local/opt/dev/bin/dev"
+if [[ -L "$native_dev" ]]; then
+    [[ -x "$native_dev" && ! "$native_dev" -ef "${BASH_SOURCE[0]}" ]] || {
+        printf 'Broken native dev link: %s\n' "$native_dev" >&2
+        exit 1
+    }
+    exec "$native_dev" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
