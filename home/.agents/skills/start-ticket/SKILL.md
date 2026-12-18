@@ -182,8 +182,10 @@ or route blocked operations through another tool/process/host. Missing or denied
 access is a blocker to report, not an invitation to bypass it.
 
 Keep this session's local dev board card current using the global milestone
-guidance. Report a ready plan as planned with the decision needed, not as
-implementation started. A board update never replaces the approval gate.
+guidance. At the plan gate use `--stage planned` with a concrete
+`--needs 'Approve …'` request. At implementation handoff follow the shared
+implementation discipline, including any outstanding QA or review. A board
+update never replaces the approval gate.
 
 No Jira mutations, automatic dependency installation, commit, push, pull/merge
 request, merge, or deployment. Keep completion/blocker reports in this new session;

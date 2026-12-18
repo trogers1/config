@@ -7,8 +7,9 @@ description: >-
 
 
 As the primary agent, follow the global dev board milestone guidance. Report
-when the review is ready and any concrete decision needed. Read-only reviewers
-must not update the board.
+the agent review loop as `reviewing`, `review-fixes`, or `re-review`. Only
+hand off to `your-review` when Taylor must act, naming the decision or review
+target in `--needs`. Read-only reviewers must not update the board.
 
 Apply the canonical testing standards in `~/.agents/snippets/tests.md` and
 `~/.agents/snippets/testchanges.md`; the shared review policy below requires every

@@ -29,6 +29,8 @@ If only part of the goal is chunky, orchestrate that part and do the rest yourse
 As orchestrator, follow the global dev board milestone guidance. Publish the
 overall integration and review state from the parent only. Nested workers
 must not replace the session report. Worker completion is not verification.
+Keep the review/fix loop in Agent review. After integration, check for any
+remaining Taylor review or QA and report that handoff instead of completion.
 
 ### 1. Establish the run directory and plan
 

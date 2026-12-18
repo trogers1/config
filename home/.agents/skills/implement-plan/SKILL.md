@@ -14,7 +14,8 @@ provided, ask for it and stop before coding. Do not infer approval from the plan
 contents. Resolve relative paths from the current repository, not this skill.
 
 Follow the global dev board milestone guidance after approval. Distinguish
-implementation, verification, and the final verified outcome or blocker.
+implementation, verification, and the handoff or verified outcome specified
+in the shared implementation discipline.
 
 1. Read the specified approved plan completely. A missing, unreadable, or
    permission-denied plan is a blocker; report its path and stop.

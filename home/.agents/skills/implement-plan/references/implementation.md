@@ -47,6 +47,13 @@ skip planning at ticket kickoff. It does not itself grant authorization.
 
 ## Same-session outcome
 
+Before the final response, reconcile the board with the remaining acceptance
+steps under the global dev board guidance. If Taylor still needs to test a
+preview, use `ready-for-qa` with `--needs` naming the surface and behavior to
+check. For a requested code review use `your-review` with the review target.
+Do not overwrite a pending handoff with `complete` when summarizing. After
+feedback, report the next actual step (fixes, verification, or completion).
+
 Report implemented behavior, changed files, checks with results/timings and
 omissions, remaining risks, and blockers. Explicitly say work is uncommitted.
 Report blockers in the coding session too; do not create a watcher, send parent

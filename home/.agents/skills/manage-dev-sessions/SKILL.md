@@ -63,6 +63,9 @@ once, so ask again if a reply you expect never comes.
   outcome, remaining blockers and next decision, not a copy of every child
   update. Ask each independent child to keep its own card current. Continue
   using the handoff and messages; a report does not notify a parent.
+  Track pending Taylor review/QA separately from implementation and agent
+  review. If a child reports completion but still requests QA, ask it to
+  correct its own card. Never infer acceptance or edit the child's report.
 
 - Run `dev manager status` to see which children have a pending question,
   are working, are idle, or are no longer running. Tell Taylor about pending
