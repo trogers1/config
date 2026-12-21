@@ -5,20 +5,39 @@ https://github.com/trogers1/dev[native dev CLI]. There is no Python fallback.
 
 == Native installation
 
-From a checkout of the dev repository (not config), with Rust, Node 24+,
-tmux, Git, fzf, Python 3 and ripgrep installed:
+From config, run `./setup.sh`. With no native selection, setup uses Homebrew's
+`trogers1/tap/dev`, installing it if missing. The tap publishes for Apple Silicon
+macOS and x86_64 Linux. You need Homebrew on PATH for this mode, not a Rust
+toolchain or a dev checkout. Shared Pi dependencies are separate.
 
 [source,bash]
 ----
-npm --prefix web ci
-./build.sh
-mkdir -p "$HOME/.local/opt/dev/bin"
-ln -s "$PWD/target/release/dev" "$HOME/.local/opt/dev/bin/dev"
+./setup.sh --dry-run
+./setup.sh --dev-homebrew             # explicitly select the published build
+./setup.sh --verify
 ----
 
-Run config's `./setup.sh` for the shell and tmux integration. Setup doesn't build
-or update the binary. Rebuilding that release path updates the linked command.
-Restart the dashboard to pick up a new build; tmux itself need not restart.
+For a local build, use a trusted dev checkout with Rust, Node 24+, npm,
+Git, tmux, fzf, Python 3 and ripgrep. From config with sibling checkouts:
+
+[source,bash]
+----
+(cd ../dev && npm --prefix web ci && ./build.sh)
+./setup.sh --dev-binary "$HOME/Code/dev/target/release/dev"
+----
+
+Setup and verification probe `dev version --json` offline. They require a
+schema-1 dev response with a semantic version and the Claude event, health,
+milestone and board workspace capabilities. Extra capabilities are accepted.
+Setup preserves existing selections and rejects incompatible builds; rebuild
+locally, switch explicitly, or run `brew upgrade trogers1/tap/dev` as appropriate.
+`--status` diagnoses without installing. `--dry-run` does not invoke Homebrew.
+
+The launcher and hooks share `~/.local/opt/dev/bin/dev`. Setup switches this
+symlink only after validation, never overwrites regular files, and leaves the
+binary and selection intact on uninstall. No Homebrew lookup runs per command.
+A local release rebuild changes the linked command immediately; a running
+dashboard needs a restart to load a replacement. Do not restart tmux.
 
 Back up the dev state directory before migrating. To roll back to Python,
 revert the native-only config cutover commit first and then remove the native

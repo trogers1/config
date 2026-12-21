@@ -52,8 +52,11 @@ legacy state and exits before changing files.
 
 == Shared dev + Pi setup (macOS/Linux)
 
-For the tmux workflow, first link:tmux_and_worktrees/README.adoc#_native_installation[install the native dev executable].
-The shared installer supplies its launcher and agent hooks, not the executable.
+On a fresh machine with Homebrew, shared setup installs `trogers1/tap/dev`
+automatically (Apple Silicon macOS or x86_64 Linux). No Rust toolchain is
+needed. It keeps a compatible existing installation. To switch explicitly,
+run `./setup.sh --dev-homebrew` or `./setup.sh --dev-binary /absolute/path/to/dev`.
+See link:tmux_and_worktrees/README.adoc#_native_installation[native installation].
 
 The safe shared Pi and non-writing tmux/worktree workflow is installed with:
 
@@ -71,7 +74,7 @@ installer additionally links the complete Claude settings and the global
 `CLAUDE.md`/Pi `AGENTS.md` instructions. It does not install or link Cursor, Git, Ghostty,
 Neovim, OpenCode, or shell dotfiles. `wopen`, `wnew`, and `wclose` are excluded.
 
-Before changing configuration it requires `tmux` (3.5+), `git`, `python3`, and
+The Homebrew formula brings tmux and fzf. Shared setup requires `tmux` (3.5+), `git`, `python3`, and
 `node`/`npm` (Node 22.19+). Existing Pi must be 1.3+. The managed tmux block uses `extended-keys on`
 and `extended-keys-format csi-u`, which requires tmux 3.5 or newer.
 Restart the tmux server after upgrading/configuring it (save work first);

@@ -64,8 +64,10 @@ printf '{"kind":"pi-managed-install","schemaVersion":1,"layout":"releases-v1"}\n
 printf '%s\n' "$PI_MINIMUM" >"$PI_CODING_AGENT_DIR/install/current-version"
 EOF
 chmod +x "$BIN"/{node,uname,npm,tmux,playwright,curl,sh}
+# This suite isolates the Pi installer; never install Homebrew in test homes.
+DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
 run_setup() {
-  HOME="$CASE_HOME" TMPDIR="$CASE_HOME/tmp" PATH="$BIN" PLAYWRIGHT_BIN="$BIN/playwright" XDG_STATE_HOME="$CASE_HOME/state" /bin/bash "$REPO_DIR/setup.sh" "$@" >"$TEMP/output" 2>&1
+  HOME="$CASE_HOME" TMPDIR="$CASE_HOME/tmp" PATH="$BIN" PLAYWRIGHT_BIN="$BIN/playwright" XDG_STATE_HOME="$CASE_HOME/state" /bin/bash "$REPO_DIR/setup.sh" --dev-binary "$DEV_NATIVE_BINARY" "$@" >"$TEMP/output" 2>&1
 }
 new_case() { CASE_HOME="$TEMP/$1"; mkdir -p "$CASE_HOME/tmp"; }
 check_cleaned() {

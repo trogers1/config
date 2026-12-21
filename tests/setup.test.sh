@@ -23,7 +23,7 @@ PY
 FAKE_BIN="$TMP_DIR/tool-bin"
 HOME_DIR="$TMP_DIR/home"
 mkdir -p "$FAKE_BIN" "$HOME_DIR"
-for command_name in uname git python3 tmux pi node npm npx nvim lazygit; do
+for command_name in uname git tmux pi node npm npx nvim lazygit; do
   cat >"$FAKE_BIN/$command_name" <<EOF
 #!/usr/bin/env bash
 case "$command_name" in
@@ -49,6 +49,25 @@ cat >"$FAKE_BIN/playwright" <<'EOF'
 EOF
 chmod +x "$FAKE_BIN/playwright"
 
+# Never mutate the host Homebrew installation. Stand in only for distribution;
+# use the real native binary, including its capability contract and hooks.
+export DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
+[[ "$DEV_NATIVE_BINARY" = /* && -x "$DEV_NATIVE_BINARY" ]] || fail 'set DEV_NATIVE_BINARY to a compatible absolute executable'
+cat >"$FAKE_BIN/brew" <<'EOF'
+#!/bin/bash
+set -eu
+prefix="$HOME/fake brew/opt/dev"
+case "$*" in
+  '--prefix --installed trogers1/tap/dev')
+    [ -x "$prefix/bin/dev" ] || exit 1
+    printf '%s\n' "$prefix" ;;
+  'install trogers1/tap/dev')
+    mkdir -p "$prefix/bin"
+    ln -s "$DEV_NATIVE_BINARY" "$prefix/bin/dev" ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$FAKE_BIN/brew"
 run_shared() {
   HOME="$HOME_DIR" PATH="$FAKE_BIN:$PATH" PLAYWRIGHT_BIN="$FAKE_BIN/playwright" "$REPO_DIR/setup.sh" "$@"
 }
@@ -65,6 +84,13 @@ if TEST_PI_VERSION=1.2.9 run_shared >/dev/null 2>&1; then fail 'accepted Pi belo
 if TEST_TMUX_VERSION=3.4 run_shared >/dev/null 2>&1; then fail 'accepted tmux without CSI-u format'; fi
 assert_absent "$HOME_DIR/.pi"
 
+# A preview must neither install Homebrew packages nor select a binary.
+native="$HOME_DIR/.local/opt/dev/bin/dev"
+formula="$HOME_DIR/fake brew/opt/dev/bin/dev"
+run_shared --dry-run >/dev/null
+assert_absent "$native"
+assert_absent "$formula"
+
 # Shared install owns only its explicit resources and preserves user profiles.
 mkdir -p "$HOME_DIR/.pi/agent/pi-guard" "$HOME_DIR/bin"
 printf 'user profile\n' >"$HOME_DIR/.pi/agent/pi-guard/profiles.jsonc"
@@ -72,6 +98,32 @@ printf 'user pi command\n' >"$HOME_DIR/bin/pi"
 ln -s "$REPO_DIR/home/.pi/agent/skills" "$HOME_DIR/.pi/agent/skills"
 run_shared >/dev/null
 run_shared --verify >/dev/null
+assert_equals "$(readlink "$native")" "$formula"
+assert_equals "$(HOME="$HOME_DIR" "$HOME_DIR/bin/dev" version --json)" "$("$DEV_NATIVE_BINARY" version --json)"
+# Switching is explicit, persists across setup, and rejects incompatible builds
+# before changing the working link. Simulate an older build by removing features.
+outdated="$TMP_DIR/old-dev"
+printf '#!/bin/bash\n' >"$outdated"
+"$DEV_NATIVE_BINARY" version --json | python3 -c '
+import json, shlex, sys
+data = json.load(sys.stdin)
+data["capabilities"] = []
+print("printf %s " + shlex.quote(json.dumps(data)))
+' >>"$outdated"
+chmod +x "$outdated"
+if run_shared --dev-binary "$outdated" >/dev/null 2>&1; then fail 'accepted missing capabilities'; fi
+assert_equals "$(readlink "$native")" "$formula"
+run_shared --dev-binary "$DEV_NATIVE_BINARY" >/dev/null
+run_shared >/dev/null
+assert_equals "$(readlink "$native")" "$DEV_NATIVE_BINARY"
+run_shared --dev-homebrew >/dev/null
+assert_equals "$(readlink "$native")" "$formula"
+rm "$formula"
+ln -s "$outdated" "$formula"
+if run_shared --verify >/dev/null 2>&1; then fail 'verify missed incompatible formula'; fi
+if run_shared >/dev/null 2>&1; then fail 'setup ignored incompatible formula'; fi
+rm "$formula"
+ln -s "$DEV_NATIVE_BINARY" "$formula"
 assert_absent "$HOME_DIR/.pi/agent/skills"
 assert_equals "$(readlink "$HOME_DIR/.pi/agent/packages/pi-claude")" "$REPO_DIR/home/.pi/agent/packages/pi-claude"
 assert_absent "$HOME_DIR/.pi/agent/claude-bridge.json"
@@ -103,9 +155,6 @@ settings_command() { python3 -c 'import json, sys; print(json.load(open(sys.argv
 create_command="$(settings_command WorktreeCreate)"
 remove_command="$(settings_command WorktreeRemove)"
 record_command="$(settings_command SessionStart)"
-# Exercise the installed launcher with a native executable in the temporary home.
-DEV_NATIVE_BINARY="${DEV_NATIVE_BINARY:-$HOME/.local/opt/dev/bin/dev}"
-HOME="$HOME_DIR" . "$REPO_DIR/tests/support/dev-native.sh"
 # The installed metadata hook ignores agents outside tmux without creating state.
 printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"test"}' | HOME="$HOME_DIR" bash -c "$record_command"
 assert_absent "$XDG_STATE_HOME/dev/sessions.json"

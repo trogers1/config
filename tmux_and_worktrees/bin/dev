@@ -4,7 +4,7 @@ set -euo pipefail
 # Single native entry point for ~/bin/dev and the Claude hooks.
 native_dev="${HOME:?}/.local/opt/dev/bin/dev"
 if [[ ! -f "$native_dev" || ! -x "$native_dev" || "$native_dev" -ef "$0" ]]; then
-    printf 'dev: expected a native executable at %s. Build the dev repository with ./build.sh and link target/release/dev there.\n' "$native_dev" >&2
+    printf 'dev: expected a native executable at %s. Run ./setup.sh in the config repository to install or select dev.\n' "$native_dev" >&2
     exit 127
 fi
 exec "$native_dev" "$@"

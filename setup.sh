@@ -14,6 +14,8 @@ OPERATION="install"
 DRY_RUN=0
 NON_INTERACTIVE=0
 BOOTSTRAP=0
+DEV_SOURCE=""
+DEV_PATH=""
 
 # This list is intentionally explicit. Adding a file to home/ never expands the
 # shared install surface without a reviewed change to this script.
@@ -72,12 +74,14 @@ PERSONAL_TMUX_SOURCE="$REPO_DIR/home/.tmux.conf"
 usage() {
   cat <<'EOF'
 Usage: ./setup.sh [--dry-run] [--non-interactive] [--bootstrap-pi-deps]
+                  [--dev-homebrew | --dev-binary /absolute/path/to/dev]
        ./setup.sh --status
        ./setup.sh --verify
        ./setup.sh --uninstall [--dry-run]
 
 Installs only the shared Pi and Claude configuration and non-writing `dev`
-tmux/worktree workflow. Installs managed Pi automatically only when missing;
+tmux/worktree workflow. Installs trogers1/tap/dev via Homebrew on first use.
+Keeps an existing native dev unless explicitly switched. Installs managed Pi when missing;
 Node/npm and other system tools must already exist. Conflicting user files are backed
 up next to the target as <target>.bak after an interactive confirmation.
 EOF
@@ -93,6 +97,15 @@ while [ "$#" -gt 0 ]; do
     --dry-run) DRY_RUN=1 ;;
     --non-interactive) NON_INTERACTIVE=1 ;;
     --bootstrap-pi-deps) BOOTSTRAP=1 ;;
+    --dev-homebrew|--dev-binary)
+      [ -z "$DEV_SOURCE" ] || die "Choose only one dev source."
+      DEV_SOURCE="$1"
+      if [ "$DEV_SOURCE" = --dev-binary ]; then
+        shift
+        [[ "${1:-}" = /* ]] || die "--dev-binary requires an absolute path."
+        DEV_PATH="$1"
+      fi
+      ;;
     --uninstall|--status|--verify)
       [ "$OPERATION" = "install" ] || { usage >&2; exit 2; }
       OPERATION="${1#--}"
@@ -104,6 +117,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$OPERATION" != "verify" ] || [ "$DRY_RUN" -eq 0 ] || { usage >&2; exit 2; }
 [ "$OPERATION" = "install" ] || [ "$NON_INTERACTIVE" -eq 0 ] || { usage >&2; exit 2; }
+[ "$OPERATION" = "install" ] || [ -z "$DEV_SOURCE" ] || die "Select a dev source only during installation."
 [ "$OPERATION" = "install" ] || [ "$BOOTSTRAP" -eq 0 ] || { usage >&2; exit 2; }
 
 require_command() {
@@ -162,9 +176,19 @@ check_pi_version() {
 }
 
 check_native_dev() {
-  local native="$HOME/.local/opt/dev/bin/dev"
-  [[ -f "$native" && -x "$native" ]] ||
-    warn "Native dev missing: build the dev repo with ./build.sh and link target/release/dev to $native for tmux and agent hooks."
+  local -a args=("$OPERATION")
+  if [ "$DRY_RUN" -eq 1 ]; then args+=(--dry-run); fi
+  if [ -n "$DEV_SOURCE" ]; then args+=("$DEV_SOURCE"); fi
+  if [ -n "$DEV_PATH" ]; then args+=("$DEV_PATH"); fi
+  python3 -I "$REPO_DIR/scripts/setup/native-dev.py" "${args[@]}"
+}
+
+check_tmux() {
+  require_command tmux "Install tmux: brew install tmux"
+  local tmux_minimum="3.5" tmux_version
+  tmux_version="$(tmux -V | cut -d' ' -f2)"
+  tmux_version="${tmux_version%%[a-z]*}"
+  version_at_least "$tmux_version" "$tmux_minimum" || die "tmux $tmux_minimum or newer is required for extended-keys-format csi-u."
 }
 
 preflight() {
@@ -172,7 +196,11 @@ preflight() {
   require_command bash "Install the current macOS Bash or run from a Bash-compatible shell."
   require_command git "Install Xcode Command Line Tools: xcode-select --install"
   require_command python3 "Install Python 3: https://www.python.org/downloads/macos/"
-  require_command tmux "Install tmux: brew install tmux"
+  # A fresh Homebrew install brings tmux as a dependency.
+  if command -v tmux >/dev/null 2>&1 || [ "$DEV_SOURCE" = --dev-binary ] ||
+     { [ -z "$DEV_SOURCE" ] && [ -e "$HOME_DIR/.local/opt/dev/bin/dev" ]; }; then
+    check_tmux
+  fi
   require_command node "Install Node.js 22.19 or newer: https://nodejs.org/"
   require_command npm "Install Node.js 22.19 or newer: https://nodejs.org/"
 
@@ -181,9 +209,6 @@ preflight() {
   command -v jira-ticket >/dev/null 2>&1 || warn "Optional tool 'jira-ticket' (used by the jira-ticket-management skill) is not installed. Install it if wanted with: uv tool install $REPO_DIR/home/.agents/skills/jira-ticket-management"
 
   version_at_least "$(node --version)" "22.19.0" || die "Node $(node --version) is too old; Node 22.19.0 or newer is required."
-  local tmux_minimum="3.5" tmux_version
-  tmux_version="$(tmux -V | cut -d' ' -f2)"
-  tmux_version="${tmux_version%%[a-z]*}"
   PI_MISSING=0
   if command -v pi >/dev/null 2>&1; then
     check_pi_version
@@ -196,7 +221,6 @@ preflight() {
     require_command curl "Install curl to download the official Pi installer."
     require_command sh "A POSIX shell is required by the official Pi installer."
   fi
-  version_at_least "$tmux_version" "$tmux_minimum" || die "tmux $tmux_minimum or newer is required for extended-keys-format csi-u."
 
   [ -w "$HOME_DIR" ] || die "HOME is not writable: $HOME_DIR"
   [ -d "$REPO_DIR/home/.pi/agent" ] || die "Missing bundled Pi configuration."
@@ -703,11 +727,12 @@ verify_block() {
 }
 
 install_all() {
-  check_native_dev
   local item
   preflight
   legacy_state_present && die "Legacy installer state detected; no files were changed. Run ./scripts/setup/migrate-legacy.sh, then rerun ./setup.sh."
   preflight_conflicts
+  check_native_dev
+  if [ "$DRY_RUN" -eq 0 ]; then check_tmux; fi
   bootstrap_pi
   if [ "$BOOTSTRAP" -eq 1 ]; then bootstrap_dependencies; fi
 
@@ -753,7 +778,7 @@ uninstall_all() {
 }
 
 show_status() {
-  check_native_dev
+  check_native_dev || warn "Native dev missing or incompatible"
   local item
   reject_linked_target_ancestors
   for item in "${PI_LINKS[@]}"; do status_item "$REPO_DIR/home/.pi/agent/$item" "$PI_DIR/$item" "Pi $item"; done
@@ -773,6 +798,7 @@ verify_link() {
 
 verify_all() {
   local item source
+  check_native_dev
   reject_linked_target_ancestors
   for item in "${PI_LINKS[@]}"; do
     source="$REPO_DIR/home/.pi/agent/$item"
