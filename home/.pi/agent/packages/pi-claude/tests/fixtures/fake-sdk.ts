@@ -82,6 +82,7 @@ export type Scenario =
   | "completed-text-restart"
   | "unfinished-restart"
   | "thinking"
+  | "commands-changed"
   | "progress"
   | "foreign-progress"
   | "subagent-progress"
@@ -921,6 +922,14 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         subtype: "thinking_tokens",
         estimated_tokens: 123456,
         estimated_tokens_delta: 123456,
+        uuid: randomUUID(),
+        session_id: sessionId,
+      } satisfies SDKMessage;
+    if (selected === "commands-changed")
+      yield {
+        type: "system",
+        subtype: "commands_changed",
+        commands: [{ name: "review", description: "Review a pull request", argumentHint: "" }],
         uuid: randomUUID(),
         session_id: sessionId,
       } satisfies SDKMessage;

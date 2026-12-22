@@ -14,41 +14,75 @@ import { createFakeClaudeCli } from "./fixtures/claude-cli.ts";
 import { CLAUDE_EXECUTABLE_ENV } from "../extensions/cli.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** An isolated installed Pi whose agent directory loads only this package. */
+function createInstalledPi({ temp }: { temp: string }) {
+  const agent = join(temp, "agent");
+  const cwd = join(temp, "workspace");
+  mkdirSync(join(agent, "packages"), { recursive: true });
+  mkdirSync(cwd);
+  symlinkSync(root, join(agent, "packages/pi-claude"), "dir");
+  symlinkSync(
+    resolve(root, "../pi-guard-subagents"),
+    join(agent, "packages/pi-guard-subagents"),
+    "dir",
+  );
+  writeFileSync(
+    join(agent, "settings.json"),
+    JSON.stringify({
+      packages: ["./packages/pi-claude"],
+      retry: { enabled: false },
+      compaction: { enabled: false },
+    }),
+  );
+  const cli = createFakeClaudeCli({ directory: join(temp, "cli") });
+  const env = {
+    PATH: process.env.PATH,
+    HOME: temp,
+    USERPROFILE: temp,
+    PI_CODING_AGENT_DIR: agent,
+    CLAUDE_CONFIG_DIR: join(temp, "claude"),
+    [CLAUDE_EXECUTABLE_ENV]: cli.executable,
+    PI_OFFLINE: "1",
+  } satisfies NodeJS.ProcessEnv;
+  const agentPackage = process.env.PI_TEST_AGENT_PACKAGE;
+  if (!agentPackage) throw new Error("Select the installed Pi using PI_TEST_AGENT_PACKAGE");
+  const pi = process.env.PI_TEST_BIN ?? process.execPath;
+  const prefix = process.env.PI_TEST_BIN ? [] : [join(agentPackage, "dist/cli.js")];
+  return { agent, cwd, env, agentPackage, pi, prefix };
+}
+
+/** Lists this provider's models through the installed Pi CLI, without invoking Claude. */
+function listBridgeModels({
+  installed: { cwd, env, pi, prefix },
+}: {
+  installed: ReturnType<typeof createInstalledPi>;
+}) {
+  const listed = spawnSync(
+    pi,
+    [
+      ...prefix,
+      "--offline",
+      "--approve",
+      "--no-session",
+      "--no-skills",
+      "--no-context-files",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--list-models",
+      CLAUDE_BRIDGE_PROVIDER,
+    ],
+    { cwd, env, encoding: "utf8", timeout: 20_000 },
+  );
+  assert.ifError(listed.error);
+  return listed;
+}
+
 test("installed Pi discovers the relative local package and lists models without invoking Claude", async () => {
   const temp = mkdtempSync(join(tmpdir(), "pi-claude-discovery-"));
   try {
-    const agent = join(temp, "agent");
-    const cwd = join(temp, "workspace");
-    mkdirSync(join(agent, "packages"), { recursive: true });
-    mkdirSync(cwd);
-    symlinkSync(root, join(agent, "packages/pi-claude"), "dir");
-    symlinkSync(
-      resolve(root, "../pi-guard-subagents"),
-      join(agent, "packages/pi-guard-subagents"),
-      "dir",
-    );
-    writeFileSync(
-      join(agent, "settings.json"),
-      JSON.stringify({
-        packages: ["./packages/pi-claude"],
-        retry: { enabled: false },
-        compaction: { enabled: false },
-      }),
-    );
-    const cli = createFakeClaudeCli({ directory: join(temp, "cli") });
-    const env = {
-      PATH: process.env.PATH,
-      HOME: temp,
-      USERPROFILE: temp,
-      PI_CODING_AGENT_DIR: agent,
-      CLAUDE_CONFIG_DIR: join(temp, "claude"),
-      [CLAUDE_EXECUTABLE_ENV]: cli.executable,
-      PI_OFFLINE: "1",
-    } satisfies NodeJS.ProcessEnv;
-    const agentPackage = process.env.PI_TEST_AGENT_PACKAGE;
-    if (!agentPackage) throw new Error("Select the installed Pi using PI_TEST_AGENT_PACKAGE");
-    const pi = process.env.PI_TEST_BIN ?? process.execPath;
-    const prefix = process.env.PI_TEST_BIN ? [] : [join(agentPackage, "dist/cli.js")];
+    const installed = createInstalledPi({ temp });
+    const { agent, cwd, env, agentPackage, pi, prefix } = installed;
     const version = spawnSync(pi, [...prefix, "--version"], {
       cwd,
       env,
@@ -102,28 +136,32 @@ test("installed Pi discovers the relative local package and lists models without
       for (const key of Object.keys(process.env)) delete process.env[key];
       Object.assign(process.env, previousEnv);
     }
-    const listed = spawnSync(
-      pi,
-      [
-        ...prefix,
-        "--offline",
-        "--approve",
-        "--no-session",
-        "--no-skills",
-        "--no-context-files",
-        "--no-prompt-templates",
-        "--no-themes",
-        "--list-models",
-        CLAUDE_BRIDGE_PROVIDER,
-      ],
-      { cwd, env, encoding: "utf8", timeout: 20_000 },
-    );
-    assert.ifError(listed.error);
+    const listed = listBridgeModels({ installed });
     expect(listed.status, listed.stderr).toBe(0);
     expect(`${listed.stdout}\n${listed.stderr}`).not.toMatch(
       /Failed to load extension|Cannot find module|Error loading extension/,
     );
     expect(listed.stdout, `${listed.stdout}\n${listed.stderr}`).toContain(CLAUDE_BRIDGE_PROVIDER);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("installed Pi lists a Fable model and the fable runtime alias", () => {
+  const temp = mkdtempSync(join(tmpdir(), "pi-claude-discovery-"));
+  try {
+    const listed = listBridgeModels({ installed: createInstalledPi({ temp }) });
+    expect(listed.status, listed.stderr).toBe(0);
+    const ids = listed.stdout
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([provider]) => provider === CLAUDE_BRIDGE_PROVIDER)
+      .map(([, id]) => id);
+    expect(ids, listed.stdout).toContain("fable");
+    expect(
+      ids.some((id) => id?.startsWith("claude-fable-")),
+      listed.stdout,
+    ).toBe(true);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

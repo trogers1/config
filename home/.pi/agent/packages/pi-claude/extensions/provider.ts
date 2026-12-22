@@ -1052,11 +1052,13 @@ function handleNotification({ event, binding }: { event: SDKMessage; binding: Se
     return;
   }
   // Progress estimates are not assistant content or authoritative billed usage.
+  // The native slash-command inventory is unused: Pi owns commands and skills.
   if (
     event.type === "system" &&
     (event.subtype === "status" ||
       event.subtype === "api_retry" ||
-      event.subtype === "thinking_tokens")
+      event.subtype === "thinking_tokens" ||
+      event.subtype === "commands_changed")
   )
     return;
   throw new Error(

@@ -82,6 +82,15 @@ for (const scenario of ["text", "empty", "thinking"] satisfies Scenario[]) {
   });
 }
 
+test("a slash-command inventory update is informational and the turn completes", async () => {
+  const run = await setup({ scenario: "commands-changed" });
+  await run.session.prompt(PROMPT);
+  const message = assistant(run);
+  expect(message.stopReason, message.errorMessage).toBe("stop");
+  expect(run.session.getLastAssistantText()).toBe(RESPONSE_TEXT);
+  expect(JSON.stringify(message.content)).not.toContain("Review a pull request");
+});
+
 test("native base replaces only verified stock Pi preamble/docs and retains other structured instructions", async () => {
   const run = await setup();
   const original = run.session.agent.streamFunction;

@@ -91,7 +91,7 @@ export default function piClaude(pi: ExtensionAPI) {
   const catalog = getBuiltinModels("anthropic");
   for (const source of catalog) sourceModels.set(source.id, source);
   const models: Model<string>[] = [];
-  for (const alias of ["haiku", "sonnet", "opus"]) {
+  for (const alias of ["haiku", "sonnet", "opus", "fable"]) {
     const source = [...catalog]
       .filter((model) => model.id.startsWith(`claude-${alias}-`))
       .sort((a, b) =>

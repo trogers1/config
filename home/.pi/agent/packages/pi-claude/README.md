@@ -101,7 +101,7 @@ fail the turn there too.
 
 The owned MCP server already registers short Pi names (for example `bash`).
 Claude CLI qualifies them as `mcp__pi__bash` on its model-facing wire; registering
-prefixed server names would double-prefix them. The installed SDK 0.3.293
+prefixed server names would double-prefix them. The installed SDK 0.3.341
 `McpSdkServerConfig` exposes no prefix-removal option. Its `toolAliases` option
 redirects lookup, not advertised names, and is deliberately **not enabled**:
 unadvertised calls must never become executable Pi aliases. Identical short
