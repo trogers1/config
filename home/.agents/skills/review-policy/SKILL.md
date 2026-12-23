@@ -53,12 +53,14 @@ below, and include its assignment explicitly in the delegated task:
 - **Reuse emphasis:** independently discover existing subsystem patterns and
   inspect canonical definitions, configuration, schemas, type derivation, and
   code-style consistency. Check whether new code should reuse or extend an
-  existing owner instead.
+  existing owner instead. This reviewer is responsible for a complete
+  **Type-Safety Ledger** (see the `reviewer` output format and `types.md`).
 
 These are priorities, not ownership boundaries: **both reviewers inspect the
 full change and apply all required snippets**. Neither may skip correctness,
 pattern discovery, testing standards, or type/style checks because the other has
-that emphasis.
+that emphasis; the correctness reviewer still checks types and reports its own
+ledger entries.
 Keep these assignments in this shared policy; review and orchestration skills
 should reference it rather than duplicate reviewer definitions or launch rules.
 If another agent is used for a review, include the same full-scope requirements

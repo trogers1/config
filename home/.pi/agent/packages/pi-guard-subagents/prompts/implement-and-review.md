@@ -1,21 +1,16 @@
 ---
-description: Worker implements, then passes two independent five-iteration review gates
+description: Worker implements, then review rounds under review-policy until approval or five rounds
 ---
 
-Execute this workflow with SEPARATE subagent tool calls (not a chain). It has two sequential, independent reviewer gates. A review iteration is one reviewer verdict; on `REQUEST_CHANGES`, the worker fixes the feedback before the next iteration. Each gate allows at most FIVE iterations.
+Before starting, read `~/.agents/skills/review-policy/SKILL.md` in full (expand `~` to the current user's home directory). It governs every review round below: reviewer count and emphasis assignments, the security pass, the frozen change set, reconciliation, and closing against the final version. Execute this workflow with SEPARATE subagent tool calls (not a chain).
 
 1. Call subagent with agent "worker" to implement: $@
    Note the worker's `session: <id>` line and summary from the result.
    If the worker returns before reporting that the plan is fully implemented, start a new worker. Do this iteratively until the worker completes the implementation above.
    If the task can be split up into non-overlapping parts, feel free to call subagent with parallel "worker" agents.
-2. **Reviewer gate 1:** Call subagent with agent "reviewer" to review the worker's recent uncommitted changes for the work described as "$@", including the worker's summary. Note this reviewer's `session: <id>` and verdict.
-3. If gate 1 returns `REQUEST_CHANGES` before its fifth iteration:
-   a. Resume the original worker session. Include the reviewer feedback verbatim, have it apply the fixes, and capture its new summary.
-   b. Resume the gate-1 reviewer session. Ask it to re-review the updated uncommitted changes, including the worker's fix summary, and return `APPROVE` or `REQUEST_CHANGES`.
-   c. Repeat 3a–3b until it returns `APPROVE` or has issued five verdicts.
-4. If gate 1 still returns `REQUEST_CHANGES` on its fifth verdict, stop immediately. Do not start gate 2 or apply another fix. Report `ABORT`: gate 1 did not approve within five iterations, along with its remaining feedback.
-5. **Reviewer gate 2 (fresh eyes):** Only after gate 1 approves, call subagent with agent "reviewer" in a NEW session — do not pass or resume gate 1's sessionId. Give it the task description, current worker summary, and the fact that gate 1 approved, but not gate 1's reasoning or verdict text. It must independently review the current uncommitted changes. Note this second reviewer's `session: <id>` and verdict.
-6. If gate 2 returns `REQUEST_CHANGES` before its fifth iteration, resume the original worker with its feedback verbatim, capture the fix summary, then resume the gate-2 reviewer to re-review. Repeat until gate 2 returns `APPROVE` or has issued five verdicts.
-7. If gate 2 still returns `REQUEST_CHANGES` on its fifth verdict, stop without another fix. Report `ABORT`: gate 2 did not approve within five iterations, along with its remaining feedback. Only report overall `APPROVE` when both gates approve.
+2. **Review round:** freeze the change set (a commit or a captured working-tree diff) and run one review round as `review-policy` requires: two independent full-scope reviewers in parallel with the correctness and reuse emphases, plus a security reviewer when `security.md` triggers match or you are unsure. Give every reviewer the same frozen change, the task "$@", and the worker's summary, but never another reviewer's verdict or reasoning before reconciliation. Note each reviewer's `session: <id>` and verdict.
+3. Reconcile the findings as `review-policy` requires. If every reviewer returns `APPROVE` with no agreed findings or agreed suggestions to apply, the workflow is approved.
+4. Otherwise, resume the original worker session with the agreed corrections and suggestions verbatim, capture its fix summary, freeze the new change set, and run another review round by resuming the same reviewer sessions against it. Report unresolved disagreements to Taylor instead of implementing them.
+5. A round is one set of reviewer verdicts. If the fifth round still has a `REQUEST_CHANGES` verdict, stop without another fix and report `ABORT` with the remaining findings.
 
-Every requested fix must receive a re-review from the reviewer that requested it; never infer approval from worker verification. Report both gate verdicts and the final outcome. Include cost context: worker and same-gate reviewer resumes avoid fresh ramp-up; gate 2 intentionally pays for a fresh reviewer context. Report numeric cost when the tool provides it.
+Every requested fix must receive a re-review from the reviewers in the round that requested it; never infer approval from worker verification. Report each round's verdicts, reconciliation outcome, and the final outcome. Include cost context: worker and reviewer resumes avoid fresh ramp-up. Report numeric cost when the tool provides it.

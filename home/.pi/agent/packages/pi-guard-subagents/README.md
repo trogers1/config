@@ -415,31 +415,25 @@ pattern in src/cache-utils.ts. Verify with `npm test -- store`.
 Do it directly instead when the task is trivial — delegation overhead (brief +
 ramp-up + your review) exceeds the savings on small work.
 
-### 3. Implement → two independent review gates
+### 3. Implement → parallel review rounds
 
 The preset `/implement-and-review` runs this, but the manual form shows the
-mechanics. A review iteration is one reviewer verdict. A `REQUEST_CHANGES`
-verdict resumes the worker to fix the feedback, then resumes that reviewer to
-inspect the fix. Each gate has at most five iterations:
+mechanics. Each review round follows the `review-policy` skill: a frozen change
+set, two independent reviewers in parallel (correctness and reuse emphases),
+a security reviewer when `security.md` triggers match, and reconciliation
+before any fix. There are at most five rounds:
 
 1. `subagent { agent: "worker", task: "…" }` → result includes worker session `1f4e…`
-2. Start reviewer gate 1:
-   `subagent { agent: "reviewer", task: "Review the uncommitted changes for …" }` → reviewer session `9a2b…`
-3. For each requested change before gate 1's fifth verdict, resume the worker
-   with the feedback verbatim, then resume reviewer `9a2b…` with the worker's
-   fix summary. If gate 1 requests changes for the fifth time, stop and report
-   `ABORT` with its remaining feedback.
-4. Only after gate 1 approves, start reviewer gate 2 with a **new** `reviewer`
-   session. Give it the task and worker summary, but not gate 1's review text,
-   so it independently inspects the current diff with fresh context.
-5. Follow the same worker-resume/reviewer-resume loop for gate 2. If it reaches
-   a fifth `REQUEST_CHANGES` verdict, report `ABORT`; otherwise both gates must
-   approve before reporting success.
+2. Freeze the diff and launch both reviewers in one call:
+   `subagent { tasks: [{ agent: "reviewer", task: "Correctness emphasis: review the frozen diff for …" }, { agent: "reviewer", task: "Reuse emphasis: …" }] }`
+3. Reconcile: each reviewer assesses the other's findings. Resume the worker
+   with only the agreed corrections, then resume the same reviewer sessions
+   against the new frozen diff. If the fifth round still requests changes,
+   stop and report `ABORT` with the remaining findings.
 
-Warm worker and same-gate reviewer resumes retain context, so correction rounds
-cost a fraction of fresh sessions. Gate 2 intentionally pays for a fresh
-reviewer perspective. Approval always comes from both post-fix reviewer
-verdicts, never only from the worker's verification.
+Warm worker and reviewer resumes retain context, so correction rounds cost a
+fraction of fresh sessions. Approval always comes from every reviewer's
+post-fix verdict, never only from the worker's verification.
 
 ### 4. Parallel tasks with write scopes
 
@@ -498,7 +492,7 @@ unless the session was interrupted.
 ```
 /scout-and-plan add Redis caching to the session store     # scout → planner (no changes)
 /implement add Redis caching to the session store          # scout → planner → worker
-/implement-and-review add input validation to API routes   # worker → two independent review gates (max 5 iterations each)
+/implement-and-review add input validation to API routes   # worker → parallel review-policy rounds (max 5)
 ```
 
 ## Cost guidance
