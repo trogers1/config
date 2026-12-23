@@ -45,7 +45,14 @@ import {
 	type ChildRecord,
 	type TerminalSignal,
 } from "./interactive/types.ts";
-import { agentModel, discoverAgents, formatAgentCatalog, type AgentConfig, type AgentScope } from "./agents.ts";
+import {
+	agentModel,
+	discoverAgents,
+	formatAgentCatalog,
+	type AgentConfig,
+	type AgentScope,
+	type CatalogModels,
+} from "./agents.ts";
 import { registerModelProfiles } from "./model-profile-command.ts";
 import { requireActiveProfile, type ModelProfile } from "./model-profiles.ts";
 import { ensureRunDir, slugify } from "./handoff.ts";
@@ -151,6 +158,7 @@ function childLoadout({
 	runId,
 	events,
 	modelProfile,
+	models,
 }: {
 	agent: AgentConfig;
 	request: { cwd?: string; writes?: string[] };
@@ -158,11 +166,12 @@ function childLoadout({
 	runId: string;
 	events: ExtensionAPI["events"];
 	modelProfile: ModelProfile;
+	models: CatalogModels;
 }): GuardedInteractiveLoadout {
 	const guard = REQUIRED_GUARD_EXTENSION_PATH;
 	const runtime = REQUIRED_CHILD_RUNTIME_PATH;
 	const childTools = resolveChildTools(agent.tools);
-	const model = agentModel({ agent, profile: modelProfile });
+	const model = agentModel({ agent, profile: modelProfile, models });
 	const tools = childTools.tools;
 	const identity = agent.systemPrompt.trim()
 		? path.join(cwd, ".pi", "orchestration", runId, `identity-${agent.name}.md`)
@@ -434,7 +443,12 @@ export default function (pi: ExtensionAPI) {
 		setPromptSection({
 			event,
 			name: "pi_guard_subagents",
-			content: formatAgentCatalog({ agents, scope, profile: requireActiveProfile() }),
+			content: formatAgentCatalog({
+				agents,
+				scope,
+				profile: requireActiveProfile(),
+				models: ctx.modelRegistry.getAll(),
+			}),
 		});
 	});
 
@@ -676,6 +690,7 @@ export default function (pi: ExtensionAPI) {
 					runId,
 					events: pi.events,
 					modelProfile,
+					models: ctx.modelRegistry.getAll(),
 				});
 			});
 			if (mode === "chain")

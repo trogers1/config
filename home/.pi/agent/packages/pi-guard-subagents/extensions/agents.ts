@@ -8,6 +8,8 @@
  *   description: What this agent does
  *   tools: read, grep, find, ls   (optional; default = pi defaults)
  *   model: zai/glm-5.2            (optional; default = pi default model)
+ *   model: openai/gpt-*-sol       (one `*` selects the highest numeric version
+ *                                  in Pi's model catalog when the model is used)
  *   tier: review                  (optional instead of model; resolved through
  *                                  the process's active model profile)
  *   ---
@@ -23,6 +25,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { parseSubagentTier, type ModelProfile, type SubagentTier } from "./model-profiles.ts";
 
@@ -57,15 +60,17 @@ export function formatAgentCatalog({
 	agents,
 	scope,
 	profile,
+	models,
 }: {
 	agents: readonly AgentConfig[];
 	scope: AgentScope;
 	profile: ModelProfile;
+	models: CatalogModels;
 }): string {
 	const entries = [...agents]
 		.sort((left, right) => left.name.localeCompare(right.name))
 		.map((agent) => {
-			const model = agentModel({ agent, profile });
+			const model = agentModel({ agent, profile, models });
 			const details = [
 				`source: ${agent.source}`,
 				model ? `model: ${model}` : "model: Pi default",
@@ -89,9 +94,51 @@ export function formatAgentCatalog({
 	].join("\n");
 }
 
-/** The agent's explicit model, its tier's model in the given profile, or undefined for Pi's default. */
-export function agentModel({ agent, profile }: { agent: AgentConfig; profile: ModelProfile }): string | undefined {
-	return agent.tier === undefined ? agent.model : profile[agent.tier];
+/** Pi's model catalog entries, as returned by the model registry. */
+export type CatalogModels = readonly Pick<Model<Api>, "provider" | "id">[];
+
+/**
+ * The agent's explicit model, its tier's model in the given profile, or
+ * undefined for Pi's default. An explicit `provider/prefix*suffix` model
+ * resolves to the catalog model with the highest numeric version in place of
+ * `*`; ids with any other text there (such as `-healthcare` variants) never match.
+ */
+export function agentModel({
+	agent,
+	profile,
+	models,
+}: {
+	agent: AgentConfig;
+	profile: ModelProfile;
+	models: CatalogModels;
+}): string | undefined {
+	if (agent.tier !== undefined) return profile[agent.tier];
+	if (agent.model === undefined || !agent.model.includes("*")) return agent.model;
+	return newestModel({ pattern: agent.model, models, source: agent.filePath });
+}
+
+function newestModel({ pattern, models, source }: { pattern: string; models: CatalogModels; source: string }): string {
+	const separator = pattern.indexOf("/");
+	const provider = pattern.slice(0, separator);
+	const [prefix, suffix, ...extra] = pattern.slice(separator + 1).split("*");
+	if (separator <= 0 || prefix === undefined || suffix === undefined || extra.length || provider.includes("*"))
+		throw new Error(`${source}: model pattern "${pattern}" must be provider/id with exactly one * in the id`);
+	const candidates = models.flatMap((model) => {
+		if (model.provider !== provider || !model.id.startsWith(prefix) || !model.id.endsWith(suffix)) return [];
+		const version = model.id.slice(prefix.length, model.id.length - suffix.length);
+		return /^\d+(?:\.\d+)*$/.test(version) ? [{ id: model.id, version: version.split(".").map(Number) }] : [];
+	});
+	const newest = candidates.sort((left, right) => compareVersions({ left: right.version, right: left.version }))[0];
+	if (!newest) throw new Error(`${source}: no ${provider} model in Pi's catalog matches "${pattern}"`);
+	return `${provider}/${newest.id}`;
+}
+
+function compareVersions({ left, right }: { left: readonly number[]; right: readonly number[] }): number {
+	for (let index = 0; index < Math.max(left.length, right.length); index++) {
+		const difference = (left[index] ?? 0) - (right[index] ?? 0);
+		if (difference !== 0) return difference;
+	}
+	return 0;
 }
 
 const BUILTIN_AGENTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "agents");

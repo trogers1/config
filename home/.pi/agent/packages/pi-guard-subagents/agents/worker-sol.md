@@ -1,7 +1,7 @@
 ---
 name: worker-sol
 description: General-purpose implementation agent with full capabilities and isolated context
-model: openai/gpt-6.2-sol
+model: openai/gpt-*-sol
 profile: builtin:worker
 ---
 
