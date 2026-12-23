@@ -39,6 +39,7 @@ import {
   toolGate,
 } from "./fixtures/session.ts";
 import {
+  ABANDONED_RESPONSE_NOT_STREAMED,
   CHECKPOINT_ENTRY,
   CHECKPOINT_SOURCE,
   checkpointEntries,
@@ -117,6 +118,65 @@ test("an SDK response restart before message_stop still fails closed", async () 
     "pi-claude: SDK restarted an unfinished assistant response",
   );
   expect(observations[0]?.closed).toBe(true);
+});
+
+// The fake replays the event sequence captured from SDK 0.3.341 when a stalled
+// stream is abandoned; a real system suspend cannot be induced in a test run.
+test("a response the SDK abandons and re-streams leaves no unreplayable thinking across compaction", async () => {
+  const run = await setup({
+    settings: { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 256 } },
+  });
+  await run.session.prompt("first completed turn to summarize");
+  configureFake({ next: "abandoned-streamed-retry", reset: false });
+  await run.session.prompt(PROMPT);
+  const message = lastAssistant(run);
+  expect(message.stopReason, message.errorMessage).toBe("stop");
+  expect(message.content).toEqual([
+    { type: "thinking", thinking: THINKING_TEXT, thinkingSignature: THINKING_SIGNATURE },
+    { type: "text", text: RESPONSE_TEXT },
+  ]);
+  // Both requests reached the API, so both count toward input usage.
+  expect(message.usage.input).toBe(SDK_USAGE.input_tokens * 2);
+  configureFake({ next: "text", reset: false, then: ["text", "text"] });
+  await run.session.compact();
+  configureFake({ next: "text", reset: false });
+  await run.session.prompt("continue after compaction keeps the retried response");
+  successful({ run });
+  expect(JSON.stringify(observations.at(-1)?.resumedRecords)).toContain(THINKING_SIGNATURE);
+});
+
+test("a response the SDK abandons inside a tool call keeps its confirmed blocks and continues across compaction", async () => {
+  const run = await setup({
+    settings: { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 256 } },
+  });
+  await run.session.prompt("first completed turn to summarize");
+  configureFake({ next: "abandoned-tool-continuation", reset: false });
+  await run.session.prompt(PROMPT);
+  const message = lastAssistant(run);
+  expect(message.stopReason, message.errorMessage).toBe("stop");
+  expect(message.content).toEqual([
+    { type: "text", text: IN_FLIGHT_TEXT },
+    { type: "text", text: RESPONSE_TEXT },
+  ]);
+  expect(existsSync(join(run.cwd, WRITE_ARGS.path))).toBe(false);
+  configureFake({ next: "text", reset: false, then: ["text", "text"] });
+  await run.session.compact();
+  configureFake({ next: "text", reset: false });
+  await run.session.prompt("continue after compaction keeps the continued response");
+  successful({ run });
+  expect(JSON.stringify(observations.at(-1)?.resumedRecords)).toContain(IN_FLIGHT_TEXT);
+});
+
+test("a response the SDK abandons and retries without streaming fails without poisoning the session", async () => {
+  const run = await setup({ scenario: "abandoned-unstreamed-retry" });
+  await run.session.prompt(PROMPT);
+  const failed = lastAssistant(run);
+  expect(failed.stopReason).toBe("error");
+  expect(failed.errorMessage).toBe(ABANDONED_RESPONSE_NOT_STREAMED);
+  expect(failed.content).toEqual([]);
+  configureFake({ next: "text", reset: false });
+  await run.session.prompt("recover after the abandoned response");
+  successful({ run });
 });
 
 // SDK dispatch can be serial even though the model produced one multi-tool message.

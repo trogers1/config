@@ -1,4 +1,7 @@
-import type { SDKPartialAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  SDKAssistantMessage,
+  SDKPartialAssistantMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import {
   createAssistantMessageEventStream,
   calculateCost,
@@ -29,12 +32,33 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
   };
-  const indexes = new Map<number, { index: number; json: string; ended: boolean }>();
+  // `confirmed`: the SDK emitted its completed assistant message for this block.
+  // `rejectedId`: the tool ID of an unadvertised tool block (index -1).
+  type BlockState = {
+    index: number;
+    json: string;
+    ended: boolean;
+    confirmed: boolean;
+    sdkType: string;
+    rejectedId?: string;
+  };
+  const indexes = new Map<number, BlockState>();
   const rejected = new Map<string, string>();
   let priorUsage = structuredClone(message.usage);
   let started = false;
   let apiStarted = false;
   let stopped = false;
+  // A real API response always sends message_delta before message_stop. When the
+  // SDK abandons a stalled stream (system sleep, idle timeout, connection reset)
+  // it ends the message without one: open text and thinking blocks get a
+  // synthetic content_block_stop, an open tool block gets none. It then retries
+  // the request, or asks Claude to continue from the blocks that survived. Its
+  // native transcript keeps only the blocks it confirmed with an assistant
+  // message, so Pi keeps only those and drops the rest (an unsigned thinking
+  // block or partial tool call would otherwise poison every later replay).
+  let delivered = false;
+  let abandoned = false;
+  let latest: BlockState | undefined;
   let terminal = false;
   let stopReason: "stop" | "length" | "toolUse" = "stop";
 
@@ -48,9 +72,26 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
     usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
     calculateCost(model, usage);
   }
+  /** Discard an abandoned response's blocks that the SDK never confirmed. */
+  function abandon() {
+    abandoned = true;
+    const states = [...indexes.values()];
+    if (states.some((state) => state.confirmed && state.sdkType === "tool_use"))
+      throw new Error("pi-claude: Claude abandoned a response after completing a tool call");
+    const dropped = new Set(
+      states.filter((state) => !state.confirmed && state.index !== -1).map((state) => state.index),
+    );
+    for (const state of states)
+      if (!state.confirmed && state.rejectedId) rejected.delete(state.rejectedId);
+    message.content = message.content.filter((_, index) => !dropped.has(index));
+  }
   function event({ event }: { event: SDKPartialAssistantMessage["event"] }) {
     if (terminal) throw new Error("pi-claude: received SDK content after Pi stream completion");
     start();
+    // A keepalive the SDK forwards while it waits on a retried request; it is
+    // absent from the typed stream-event union.
+    const kind: string = event.type;
+    if (kind === "ping") return;
     switch (event.type) {
       case "message_start": {
         if (apiStarted && !stopped)
@@ -63,6 +104,9 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
         if (apiStarted) priorUsage = structuredClone(message.usage);
         indexes.clear();
         stopped = false;
+        delivered = false;
+        abandoned = false;
+        latest = undefined;
         apiStarted = true;
         message.rawStopReason = undefined;
         message.responseId = event.message.id;
@@ -84,7 +128,8 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
           throw new Error("pi-claude: invalid SDK block start");
         const block = event.content_block;
         const index = message.content.length;
-        indexes.set(event.index, { index, json: "", ended: false });
+        latest = { index, json: "", ended: false, confirmed: false, sdkType: block.type };
+        indexes.set(event.index, latest);
         switch (block.type) {
           case "text":
             message.content.push({ type: "text", text: "" });
@@ -122,7 +167,8 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
             if (!tool) {
               if (rejected.has(block.id)) throw new Error("pi-claude: duplicate rejected tool ID");
               rejected.set(block.id, block.name);
-              indexes.set(event.index, { index: -1, json: "", ended: false });
+              latest.index = -1;
+              latest.rejectedId = block.id;
               break;
             }
             message.content.push({
@@ -215,6 +261,7 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
         break;
       }
       case "message_delta": {
+        delivered = true;
         message.usage.output = priorUsage.output + event.usage.output_tokens;
         if (event.usage.input_tokens !== undefined && event.usage.input_tokens !== null)
           message.usage.input = priorUsage.input + event.usage.input_tokens;
@@ -246,7 +293,9 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
         break;
       }
       case "message_stop":
-        if (!apiStarted || stopped || [...indexes.values()].some((block) => !block.ended))
+        if (!apiStarted || stopped) throw new Error("pi-claude: incomplete SDK assistant response");
+        if (!delivered) abandon();
+        else if ([...indexes.values()].some((block) => !block.ended))
           throw new Error("pi-claude: incomplete SDK assistant response");
         stopped = true;
         break;
@@ -264,6 +313,22 @@ export function createOutput({ model, tools }: { model: Model<string>; tools: To
     },
     get stopped() {
       return stopped;
+    },
+    /** The SDK abandoned the latest response; its unconfirmed blocks were discarded. */
+    get abandoned() {
+      return abandoned;
+    },
+    /**
+     * Record the SDK's completed assistant message for the block streaming now.
+     * The SDK emits one per completed block, before its content_block_stop.
+     * Anything else confirms nothing, so an abandoned response would drop it.
+     */
+    confirm({ content }: { content: SDKAssistantMessage["message"]["content"] }) {
+      const [block] = content;
+      if (stopped || content.length !== 1 || !latest || latest.ended || !block) return;
+      if (block.type !== latest.sdkType)
+        throw new Error("pi-claude: SDK confirmed a different block than the one streaming");
+      latest.confirmed = true;
     },
     get reason() {
       return stopReason;

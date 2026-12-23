@@ -8,6 +8,7 @@ import type {
   HookEvent,
   Options,
   Query,
+  SDKAssistantMessage,
   SDKMessage,
   SDKControlGetUsageResponse,
   SDKSystemMessage,
@@ -15,7 +16,7 @@ import type {
   SDKUserMessageReplay,
   query,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { Static } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -52,6 +53,17 @@ import {
   WRITE_DEFINITION,
 } from "../contract.ts";
 
+/** The meta prompt CLI 2.1.341 sends to continue a response it abandoned mid-stream. */
+const CUT_OFF_CONTINUATION_PROMPT =
+  "Your response above was cut off mid-stream. Resume directly from where it stops — no apology, no recap. If none of it survived, answer the request from the start.";
+const PingFrameSchema = Type.Object({
+  type: Type.Literal("stream_event"),
+  event: Type.Object({ type: Type.Literal("ping") }),
+  uuid: Type.String(),
+  session_id: Type.String(),
+  parent_tool_use_id: Type.Null(),
+});
+
 export type ToolRequest = {
   name: string;
   arguments: Record<string, unknown>;
@@ -81,6 +93,9 @@ export type Scenario =
   | "completed-thinking-restart"
   | "completed-text-restart"
   | "unfinished-restart"
+  | "abandoned-streamed-retry"
+  | "abandoned-unstreamed-retry"
+  | "abandoned-tool-continuation"
   | "thinking"
   | "commands-changed"
   | "progress"
@@ -349,6 +364,22 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     };
     if (!isUnlistedCliFrame(frame)) throw new Error("fake CLI command lifecycle is malformed");
     return frame;
+  }
+  /** A keepalive stream event as captured from SDK 0.3.341 during a retry. */
+  function ping(): SDKMessage {
+    const frame: unknown = {
+      type: "stream_event",
+      event: { type: "ping" },
+      uuid: randomUUID(),
+      session_id: sessionId,
+      parent_tool_use_id: null,
+    };
+    if (!isPingFrame(frame)) throw new Error("fake SDK ping frame is malformed");
+    return frame;
+  }
+  /** The stream-event union omits ping: the one place a ping enters the typed stream. */
+  function isPingFrame(value: unknown): value is SDKMessage {
+    return Value.Check(PingFrameSchema, value);
   }
   /** The CLI emits command_lifecycle frames, but the SDK message types omit them:
    * the one place such a frame enters the typed stream, only when it matches the
@@ -909,6 +940,88 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         (event) => selected === "completed-empty-restart" || event.event.type !== "message_stop",
       );
     }
+    // Observed from SDK 0.3.341 when its stream watchdog abandons a stalled response
+    // (StreamSuspended / idle timeout): the open thinking block and the message are
+    // closed without a signature or message_delta, then the request is retried.
+    if (selected === "abandoned-streamed-retry" || selected === "abandoned-unstreamed-retry") {
+      yield start({ id: randomUUID(), sessionId, model });
+      yield frame({
+        sessionId,
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "thinking", thinking: "", signature: "" },
+        },
+      });
+      yield frame({ sessionId, event: { type: "content_block_stop", index: 0 } });
+      yield frame({ sessionId, event: { type: "message_stop" } });
+    }
+    // Observed from SDK 0.3.341 when the stall comes after a completed block, inside
+    // a tool call: the open tool block gets no content_block_stop, the message stops
+    // without message_delta, and the CLI asks Claude to continue from the completed
+    // blocks (here a confirmed text block) while it forwards keepalive pings.
+    if (selected === "abandoned-tool-continuation") {
+      const id = randomUUID();
+      yield start({ id, sessionId, model });
+      yield frame({
+        sessionId,
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "", citations: null },
+        },
+      });
+      yield frame({
+        sessionId,
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: IN_FLIGHT_TEXT },
+        },
+      });
+      yield {
+        type: "assistant",
+        uuid: randomUUID(),
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: apiMessage({
+          id,
+          model,
+          content: [{ type: "text", text: IN_FLIGHT_TEXT, citations: null }],
+        }),
+      } satisfies SDKAssistantMessage;
+      yield frame({ sessionId, event: { type: "content_block_stop", index: 0 } });
+      yield frame({
+        sessionId,
+        event: {
+          type: "content_block_start",
+          index: 1,
+          content_block: {
+            type: "tool_use",
+            id: randomUUID(),
+            name: sdkToolName({ name: WRITE_DEFINITION.name }),
+            input: {},
+          },
+        },
+      });
+      yield frame({
+        sessionId,
+        event: {
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "input_json_delta", partial_json: '{"path":"hand' },
+        },
+      });
+      yield frame({ sessionId, event: { type: "message_stop" } });
+      yield {
+        type: "user",
+        uuid: randomUUID(),
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: { role: "user", content: [{ type: "text", text: CUT_OFF_CONTINUATION_PROMPT }] },
+      } satisfies SDKUserMessage;
+      yield ping();
+    }
     if (selected === "completed-thinking-restart" || selected === "completed-text-restart")
       yield* textEvents({
         sessionId,
@@ -937,9 +1050,11 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
     for (const event of textEvents({
       sessionId,
       model,
-      thinking: selected === "thinking",
+      thinking: selected === "thinking" || selected === "abandoned-streamed-retry",
       ...(selected === "empty" ? { text: "" } : {}),
     })) {
+      // The SDK can deliver the retry only as completed assistant messages.
+      if (selected === "abandoned-unstreamed-retry" && event.type === "stream_event") continue;
       if (event.type === "assistant") final = event;
       yield event;
       if (

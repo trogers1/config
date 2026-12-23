@@ -65,6 +65,8 @@ import { CLAUDE_BRIDGE_PROVIDER } from "../../pi-guard-subagents/extensions/inte
 
 export const STEERING_NOT_TAKEN =
   "pi-claude: Claude continued without the steering sent during its tool batch";
+export const ABANDONED_RESPONSE_NOT_STREAMED =
+  "pi-claude: Claude abandoned a stalled response and did not stream its retry or continuation";
 
 /** Steering not taken, with what Claude CLI reported for each message. */
 function steeringNotTaken({ pending }: { pending: Generation["pendingSteering"] }): Error {
@@ -872,6 +874,7 @@ export function createSessionProvider({
               .join("\n");
             throw sdkFailure({ message: detail, kind: event.error });
           }
+          generation.output?.confirm({ content: event.message.content });
         } else if (event.type === "result") {
           if (event.is_error)
             throw new Error(`pi-claude: Claude returned an error: ${event.result}`);
@@ -888,6 +891,9 @@ export function createSessionProvider({
             throw new Error(
               "pi-claude: SDK completed with unresolved Pi tools or missing session metadata",
             );
+          // The SDK can deliver the retry or continuation of an abandoned stream
+          // only as completed assistant messages, which Pi does not read as content.
+          if (active.abandoned) throw new Error(ABANDONED_RESPONSE_NOT_STREAMED);
           active.message.stopReason = active.reason;
           const completed = structuredClone(active.message);
           generation.baseline = [...generation.baseline, completed];
