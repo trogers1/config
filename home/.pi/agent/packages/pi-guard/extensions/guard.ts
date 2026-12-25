@@ -172,6 +172,7 @@ import {
   readStringProperty,
   decideBash,
   decideBashScope,
+  decideEveryPath,
   decidePath,
   decidePathScope,
   operationPathContext,
@@ -190,7 +191,7 @@ import {
   loadPathPolicies,
   loadStartupDirectory,
   matchesGlobPattern,
-  resolveToolPath,
+  resolveToolPaths,
   type BashPathReferenceTrace,
   injectGrepProtectedPathGlob,
   injectRipgrepProtectedPathGlobs,
@@ -3700,6 +3701,16 @@ The permissions gate remains loaded and will fail closed until the profile is co
           return undefined;
         }
 
+        // Resolved once: the exclusions and the decision see the same paths.
+        const toolPaths =
+          operation.kind === "path" || operation.kind === "search"
+            ? resolveToolPaths({
+                requestedPath: operation.path,
+                cwd: ctx.cwd ?? startupCwd,
+                context: operationPathContext({ operation }),
+              })
+            : [];
+
         if (operation.kind === "search") {
           if (!isToolCallEventType("grep", event))
             throw new Error(
@@ -3707,6 +3718,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             );
           const reason = injectGrepProtectedPathGlob({
             input: event.input,
+            roots: toolPaths,
             cwd: ctx.cwd ?? startupCwd,
             // Pi spawns a file search's ripgrep in its own working directory.
             searchCwd: process.cwd(),
@@ -3760,38 +3772,43 @@ The permissions gate remains loaded and will fail closed until the profile is co
         const context = operationPathContext({ operation });
         const readsPath = hasReadPathContext({ context });
 
-        const absolutePath = resolveToolPath({
-          requestedPath: operation.path,
-          cwd: ctx.cwd ?? startupCwd,
-        });
         if (!readsPath && subagentPermissibleRules) {
-          const scopeDecision = decidePathScope({
-            policy,
-            context,
-            path: absolutePath,
-            startupCwd,
-            scopeRules: subagentPermissibleRules,
-          });
+          const scopeRules = subagentPermissibleRules;
+          const { path: scopedPath, decision: scopeDecision } = decideEveryPath(
+            {
+              paths: toolPaths,
+              decide: ({ path }) =>
+                decidePathScope({
+                  policy,
+                  context,
+                  path,
+                  startupCwd,
+                  scopeRules,
+                }),
+            },
+          );
           if (scopeDecision.decision !== "allow") {
             return {
               block: true,
               reason: appendPolicySteering({
                 reason: denialReasons.outsideSubagentScope({
                   toolName: event.toolName,
-                  displayedPath: displayPath(absolutePath, startupCwd),
+                  displayedPath: displayPath(scopedPath, startupCwd),
                 }),
                 rules: [scopeDecision.rule],
               }),
             };
           }
         }
-        const policyDecision = decidePath({
-          policy,
-          context,
+        const {
           path: absolutePath,
-          startupCwd,
+          decision: policyDecision,
+          asking,
+        } = decideEveryPath({
+          paths: toolPaths,
+          decide: ({ path }) =>
+            decidePath({ policy, context, path, startupCwd }),
         });
-        const matchPath = policyDecision.matchPath;
 
         if (policyDecision.decision === "deny") {
           return {
@@ -3809,19 +3826,27 @@ The permissions gate remains loaded and will fail closed until the profile is co
         if (policyDecision.decision === "ask") {
           // Keep one editor callback for the complete pending request so Back,
           // failed writes, and partial-save rechecks share the same draft state.
-          const pathRule = (rememberedPathRule ??= rememberRule({
-            draft: {
-              kind: readsPath ? "read" : "write",
-              pattern: displayPath(policyDecision.decidedPath, startupCwd),
-              contexts: [context],
-              requestedValue: policyDecision.decidedPath,
-              source: `${event.toolName} tool`,
-              ...matchedPathRuleFields({
-                rule: policyDecision.trace?.pathMatches[0]?.item,
-              }),
-            },
-            ctx,
-          }));
+          // One rule cannot answer for several paths, so none is offered then.
+          const pathRule =
+            asking.length > 1
+              ? undefined
+              : (rememberedPathRule ??= rememberRule({
+                  draft: {
+                    kind: readsPath ? "read" : "write",
+                    pattern: displayPath(
+                      policyDecision.decidedPath,
+                      startupCwd,
+                    ),
+                    contexts: [context],
+                    requestedValue: policyDecision.decidedPath,
+                    source: `${event.toolName} tool`,
+                    ...matchedPathRuleFields({
+                      rule: policyDecision.trace?.pathMatches[0]?.item,
+                    }),
+                  },
+                  ctx,
+                }));
+          const askingRules = asking.map(({ decision }) => decision.rule);
           const evaluatedRevision = profileConfigRevision;
           const evaluatedProfile = activeProfile;
           const refreshPathPrompt = () =>
@@ -3835,19 +3860,19 @@ The permissions gate remains loaded and will fail closed until the profile is co
             ctx,
             posture: currentPosture,
             audit: {
-              request: absolutePath,
-              suggestion: {
-                kind: "rules",
-                candidates: pathRule.candidates({}),
-              },
-              askRuleGuidance: askRuleGuidance({
-                rules: [policyDecision.rule],
-              }),
+              request: asking.map(({ path }) => path).join(", "),
+              suggestion: pathRule
+                ? { kind: "rules", candidates: pathRule.candidates({}) }
+                : {
+                    kind: "none",
+                    reason: "One path rule cannot answer for several paths.",
+                  },
+              askRuleGuidance: askRuleGuidance({ rules: askingRules }),
               record: recordDecision,
             },
             kind: readsPath ? "read" : "write",
             title: `${readsPath ? "Read" : "Write"} path permission request`,
-            message: `${terminalSafeText({ text: event.toolName })} wants to access:\n${terminalSafeText({ text: absolutePath })}${policyDecision.reachedPath === absolutePath ? "" : `\n\n${reachedPathHeading}\n${terminalSafeText({ text: policyDecision.reachedPath })}`}\n\nMatched policy path:\n${terminalSafeText({ text: matchPath })}`,
+            message: `${terminalSafeText({ text: event.toolName })} wants to access:\n${asking.map(({ path, decision }) => `${terminalSafeText({ text: path })}${decision.reachedPath === path ? "" : `\n\n${reachedPathHeading}\n${terminalSafeText({ text: decision.reachedPath })}`}\n\nMatched policy path:\n${terminalSafeText({ text: decision.matchPath })}`).join("\n\nPi may open this name instead:\n")}`,
             remember: pathRule,
             refreshAfterUiAwait: refreshPathPrompt,
           });
@@ -3865,7 +3890,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
               reason: notApprovedReason({
                 reason: `${event.toolName} was not approved: ${absolutePath}`,
                 approval,
-                rules: [policyDecision.rule],
+                rules: askingRules,
               }),
             };
         }

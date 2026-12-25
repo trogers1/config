@@ -43,13 +43,14 @@ export {
 export { readProperty, readStringProperty } from "./inputProperties";
 // Path resolution and search rewriting the gates apply before deciding.
 export {
+  decideEveryPath,
   displayPath,
   loadPathPolicies,
   loadStartupDirectory,
   matchesGlobPattern,
-  resolveToolPath,
   type BashPathReferenceTrace,
 } from "../shell/pathPolicy";
+export { resolveToolPaths } from "../shell/toolPath";
 export {
   injectGrepProtectedPathGlob,
   injectRipgrepProtectedPathGlobs,

@@ -1,7 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   parse,
   type CaseItem,
@@ -1453,6 +1452,46 @@ function protectedDenial({
   };
 }
 
+type DecidedPath = {
+  readonly path: string;
+  readonly decision: PathPolicyDecision;
+};
+
+/**
+ * The strictest decision over every path a tool could open, so a path it may
+ * open cannot hide one it may not; the first path decides among equals.
+ * `asking` lists every path an ASK has to approve.
+ */
+export function decideEveryPath({
+  paths,
+  decide,
+}: {
+  readonly paths: readonly string[];
+  readonly decide: (argument: {
+    readonly path: string;
+  }) => DecidedPath["decision"];
+}): DecidedPath & { readonly asking: readonly DecidedPath[] } {
+  const decided = paths.map((path): DecidedPath => ({
+    path,
+    decision: decide({ path }),
+  }));
+  if (decided.length === 0)
+    throw new Error("A path decision needs at least one path");
+  const strictest = decided.reduce((strictest, current) =>
+    decisionStrictness[current.decision.decision] >
+    decisionStrictness[strictest.decision.decision]
+      ? current
+      : strictest,
+  );
+  return {
+    ...strictest,
+    asking:
+      strictest.decision.decision === "ask"
+        ? decided.filter(({ decision }) => decision.decision === "ask")
+        : [],
+  };
+}
+
 export function evaluateProtectedPath(
   requestedPath: string,
   policy: { protectedPathRules?: readonly ProtectedPathRule[] },
@@ -2461,25 +2500,18 @@ function evaluateCdTarget(
         destination.cwd,
         shellOperandPath({ value: token.value, cwd: state.cwd }),
       ];
-  const judged = entered
-    .map((absolutePath) => ({
-      absolutePath,
-      decision: evaluatePathByPattern(
-        absolutePath,
+  const { path: absolutePath, decision } = decideEveryPath({
+    paths: entered,
+    decide: ({ path }) =>
+      evaluatePathByPattern(
+        path,
         startupCwd,
         activePolicy.readPaths,
         "allow",
         "ls",
         protectedPathRules,
       ),
-    }))
-    .reduce((stricter, candidate) =>
-      decisionStrictness[candidate.decision.decision] >
-      decisionStrictness[stricter.decision.decision]
-        ? candidate
-        : stricter,
-    );
-  const { absolutePath, decision } = judged;
+  });
   if (traceSink) {
     recordBashPathTrace(
       traceSink,
@@ -2788,42 +2820,6 @@ export function resolveRequestedPath(
 ): string {
   if (!requestedPath) return path.resolve(cwd);
   return path.resolve(shellOperandPath({ value: requestedPath, cwd }));
-}
-
-/** Unicode spaces Pi's tools read as an ASCII space. */
-const piUnicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-/**
- * The absolute path a Pi built-in tool (read, grep, find, ls, edit, write)
- * opens for `requestedPath`, as Pi's `resolveToCwd`
- * (`dist/core/tools/path-utils.js`, through `normalizePath` in
- * `dist/utils/paths.js`) computes it: Unicode spaces read as spaces, one
- * leading `@` dropped, only `~` and `~/` expanded, and a `file://` URL read
- * as its path. Pi does not export it, so it is mirrored here. Pi's read tool
- * also tries macOS spelling variants of a missing file (AM/PM, NFD, curly
- * quotes); those are not mirrored.
- */
-export function resolveToolPath({
-  requestedPath,
-  cwd,
-}: {
-  readonly requestedPath: string | undefined;
-  readonly cwd: string;
-}): string {
-  if (requestedPath === undefined) return resolveRequestedPath(undefined, cwd);
-  const normalized = requestedPath
-    .replace(piUnicodeSpaces, " ")
-    .replace(/^@/, "");
-  // Pi expands no other `~` form, so `~name` is a relative name to it.
-  if (
-    normalized.startsWith("~") &&
-    normalized !== "~" &&
-    !normalized.startsWith("~/")
-  )
-    return path.resolve(cwd, normalized);
-  if (normalized.startsWith("file://"))
-    return path.resolve(fileURLToPath(normalized));
-  return resolveRequestedPath(normalized, cwd);
 }
 
 /**

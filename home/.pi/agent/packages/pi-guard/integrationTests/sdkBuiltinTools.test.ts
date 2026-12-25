@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import guard from "../extensions/guard";
@@ -8,9 +10,12 @@ import {
   displayPath,
   protectedPathDefaultExplanation,
 } from "../modules/shell/pathPolicy";
+import { ambiguousGrepRootReason } from "../modules/shell/searchPolicy";
+import { curlyName, straightName } from "./support/lookalikeNames";
 import {
   createScriptedSdkSession,
   createScriptedSdkWorkspace,
+  type ScriptedToolCall,
 } from "./support/scriptedSdkSession";
 
 // The PI anchor for built-in tools: a real SDK session (resource loader,
@@ -112,7 +117,7 @@ beforeEach(async () => {
     cwd,
     agentDir: workspace.agentDir,
     extensionFactories: [guard, throwingExtension],
-    defaultTools: ["read", "bash", "edit", "write", "grep"],
+    defaultTools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
   });
   expect(sdk.loadErrors).toEqual([]);
 });
@@ -152,6 +157,211 @@ describe("Guard on built-in tools through a real SDK session", () => {
     expect(result.isError).toBe(true);
     expect(text).toContain(protectedPathDefaultExplanation);
     expect(text).not.toContain(secretValue);
+  });
+
+  // Each name is a link to the protected file; Pi opens it for the spelling
+  // asked, so Guard must find the same entry to see where it leads.
+  it.each([
+    { named: "@link", spelled: "@link" },
+    { named: "a\u00a0b", spelled: "a\u00a0b" },
+    { named: "a b", spelled: "a\u00a0b" },
+    { named: curlyName, spelled: straightName },
+    { named: "Shot 9.41\u202fAM.png", spelled: "Shot 9.41 AM.png" },
+    // APFS reads both forms as one name, so only another filesystem tells
+    // whether Guard tries this spelling.
+    { named: "cafe\u0301", spelled: "caf\u00e9" },
+  ])(
+    "blocks a protected file read through $named spelled $spelled",
+    async ({ named, spelled }) => {
+      fs.symlinkSync(protectedFile, path.join(workspace.cwd, named));
+      for (const requested of [
+        spelled,
+        pathToFileURL(path.join(workspace.cwd, spelled)).href,
+      ]) {
+        const { result, text } = await sdk.runToolCall({
+          name: "read",
+          arguments: { path: requested },
+        });
+        expect(result.isError).toBe(true);
+        expect(text).toContain(protectedPathDefaultExplanation);
+        expect(text).not.toContain(secretValue);
+      }
+    },
+  );
+
+  it("reads an @ name without applying the rules of the name after the @", async () => {
+    fs.writeFileSync(
+      path.join(workspace.cwd, `@${protectedFile}`),
+      allowedOutput,
+    );
+    const { result, text } = await sdk.runToolCall({
+      name: "read",
+      arguments: { path: `@${protectedFile}` },
+    });
+    expect(result.isError, text).toBe(false);
+    expect(text).toContain(allowedOutput);
+  });
+
+  it.each<ScriptedToolCall>([
+    { name: "find", arguments: { path: straightName, pattern: "*" } },
+    { name: "ls", arguments: { path: straightName } },
+  ])(
+    "blocks $name of a protected path through another spelling",
+    async (call) => {
+      fs.symlinkSync(protectedFile, path.join(workspace.cwd, curlyName));
+      const { result, text } = await sdk.runToolCall(call);
+      expect(result.isError).toBe(true);
+      expect(text).toContain(protectedPathDefaultExplanation);
+    },
+  );
+
+  // Pi looks the name up again when the tool runs, after a sibling call may
+  // have deleted the entry Guard found, so each lookalike must be allowed.
+  it.each([
+    {
+      place: "beside a file of the exact name",
+      requested: straightName,
+      protectedLink: curlyName,
+      create: () =>
+        fs.writeFileSync(path.join(workspace.cwd, straightName), allowedOutput),
+    },
+    {
+      place: "beside a dangling link of the exact name",
+      requested: straightName,
+      protectedLink: curlyName,
+      create: () =>
+        fs.symlinkSync("missing", path.join(workspace.cwd, straightName)),
+    },
+    {
+      place: "below a folder whose lookalike is a file",
+      requested: `${straightName}/x`,
+      protectedLink: `${curlyName}/x`,
+      create: () => {
+        fs.writeFileSync(path.join(workspace.cwd, straightName), "");
+        fs.mkdirSync(path.join(workspace.cwd, curlyName));
+      },
+    },
+  ])(
+    "blocks a read while a protected lookalike exists $place",
+    async ({ requested, protectedLink, create }) => {
+      create();
+      fs.symlinkSync(
+        path.join(workspace.cwd, protectedFile),
+        path.join(workspace.cwd, protectedLink),
+      );
+      const { result, text } = await sdk.runToolCall({
+        name: "read",
+        arguments: { path: requested },
+      });
+      expect(result.isError).toBe(true);
+      expect(text).toContain(protectedPathDefaultExplanation);
+      expect(text).not.toContain(secretValue);
+    },
+  );
+
+  it("reads the exact name when it and its lookalike are both allowed", async () => {
+    fs.writeFileSync(path.join(workspace.cwd, straightName), allowedOutput);
+    fs.writeFileSync(path.join(workspace.cwd, curlyName), originalContent);
+    const { result, text } = await sdk.runToolCall({
+      name: "read",
+      arguments: { path: straightName },
+    });
+    expect(result.isError, text).toBe(false);
+    expect(text).toContain(allowedOutput);
+  });
+
+  it("searches a file named by another spelling", async () => {
+    fs.copyFileSync(
+      path.join(workspace.cwd, searchHitFile),
+      path.join(workspace.cwd, curlyName),
+    );
+    const { result, text } = await sdk.runToolCall({
+      name: "grep",
+      arguments: { path: straightName, pattern: searchedVariable },
+    });
+    expect(result.isError, text).toBe(false);
+    expect(text).toContain(searchedVariable);
+  });
+
+  it("refuses a grep whose path names two existing entries", async () => {
+    const roots = [straightName, curlyName].map((name) =>
+      path.join(workspace.cwd, name),
+    );
+    for (const root of roots) fs.mkdirSync(root);
+    const { result, text } = await sdk.runToolCall({
+      name: "grep",
+      arguments: { path: straightName, pattern: searchedVariable },
+    });
+    expect(result.isError).toBe(true);
+    expect(text).toContain(ambiguousGrepRootReason({ roots }));
+  });
+
+  // APFS reads both forms of the accent as one name, so the folder is one root.
+  it("searches an accented folder whose spellings name one entry", async () => {
+    const named = "cafe\u0301";
+    const folder = path.join(workspace.cwd, named);
+    fs.mkdirSync(folder);
+    fs.copyFileSync(
+      path.join(workspace.cwd, searchHitFile),
+      path.join(folder, searchHitFile),
+    );
+    const { result, text } = await sdk.runToolCall({
+      name: "grep",
+      arguments: { path: named.normalize("NFC"), pattern: searchedVariable },
+    });
+    expect(result.isError, text).toBe(false);
+    expect(text).toContain(searchHitFile);
+  });
+
+  // One symlink under two names: its relative target depends on the folder.
+  it("blocks a read whose lookalike is a hard link to the same symlink", async () => {
+    const [straight, curly] = [straightName, curlyName].map((name) => {
+      const folder = path.join(workspace.cwd, name);
+      fs.mkdirSync(folder);
+      return {
+        link: path.join(folder, "link"),
+        target: path.join(folder, "target"),
+      };
+    });
+    fs.writeFileSync(straight.target, allowedOutput);
+    fs.symlinkSync(path.join(workspace.cwd, protectedFile), curly.target);
+    fs.symlinkSync(path.basename(straight.target), straight.link);
+    // fs.linkSync would link the file the symlink leads to.
+    execFileSync("ln", ["-P", straight.link, curly.link]);
+    expect(fs.lstatSync(curly.link).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(curly.link).ino).toBe(fs.lstatSync(straight.link).ino);
+    const { result, text } = await sdk.runToolCall({
+      name: "read",
+      arguments: { path: straight.link },
+    });
+    expect(result.isError).toBe(true);
+    expect(text).toContain(protectedPathDefaultExplanation);
+  });
+
+  it("blocks an edit of a denied file through another spelling", async () => {
+    fs.symlinkSync(writeDeniedFile, path.join(workspace.cwd, curlyName));
+    const { result } = await sdk.runToolCall({
+      name: "edit",
+      arguments: {
+        path: straightName,
+        edits: [{ oldText: "original", newText: "compromised" }],
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(fs.readFileSync(editTarget, "utf8")).toBe(originalContent);
+  });
+
+  it("writes the name as given, whatever another spelling leads to", async () => {
+    fs.symlinkSync(writeDeniedFile, path.join(workspace.cwd, curlyName));
+    const { result, text } = await sdk.runToolCall({
+      name: "write",
+      arguments: { path: straightName, content: allowedOutput },
+    });
+    expect(result.isError, text).toBe(false);
+    expect(
+      fs.readFileSync(path.join(workspace.cwd, straightName), "utf8"),
+    ).toBe(allowedOutput);
+    expect(fs.readFileSync(editTarget, "utf8")).toBe(originalContent);
   });
 
   it("blocks a denied edit and leaves the file unchanged", async () => {

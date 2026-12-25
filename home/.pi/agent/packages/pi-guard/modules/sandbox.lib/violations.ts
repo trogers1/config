@@ -20,6 +20,7 @@ if (Buffer.from(commandIdPrefix).length % 3 !== 0)
 /** Denials every process hits; they never explain a failure. */
 const incidentalDenials = [
   "sysctl-read kern.iossupportversion",
+  "system-info vfs.disk-space",
   "mDNSResponder",
   "mach-lookup com.apple.diagnosticd",
   "mach-lookup com.apple.analyticsd",

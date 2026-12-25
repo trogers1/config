@@ -5,7 +5,8 @@ import {
   decidePath,
   loadPathPolicies,
   operationPathContext,
-  resolveToolPath,
+  decideEveryPath,
+  resolveToolPaths,
   type Operation,
 } from "../modules/core.lib";
 import { policyConfig } from "../modules/policy";
@@ -172,15 +173,20 @@ function coreDecision({
       }).resolution.kind;
     case "path":
     case "search":
-      return decidePath({
-        policy,
-        context: operationPathContext({ operation }),
-        path: resolveToolPath({
+      return decideEveryPath({
+        paths: resolveToolPaths({
           requestedPath: operation.path,
           cwd: workspace,
+          context: operationPathContext({ operation }),
         }),
-        startupCwd: workspace,
-      }).decision;
+        decide: ({ path }) =>
+          decidePath({
+            policy,
+            context: operationPathContext({ operation }),
+            path,
+            startupCwd: workspace,
+          }),
+      }).decision.decision;
     case "customTool":
       return decideCustomToolCall({
         toolName: operation.toolName,

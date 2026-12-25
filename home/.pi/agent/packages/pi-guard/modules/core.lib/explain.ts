@@ -1,10 +1,12 @@
 /** `/permissions explain`: the gate's decisions, explained. */
 import {
+  decideEveryPath,
   decideBashPathReferences,
   protectedPathGuidance,
   rankedPathRuleSpecificity,
-  resolveToolPath,
 } from "../shell/pathPolicy";
+import { grepRootDenial } from "../shell/searchPolicy";
+import { resolveToolPaths } from "../shell/toolPath";
 import { type Posture } from "../posture";
 import {
   isCompositionFragmentName,
@@ -90,16 +92,17 @@ export function explainSubagentScope({
     operation.kind === "path" &&
     !hasReadPathContext({ context: operation.context })
   ) {
-    const absolutePath = resolveToolPath({
-      requestedPath: operation.path,
-      cwd,
-    });
-    const decision = decidePathScope({
-      policy,
-      context: operation.context,
-      path: absolutePath,
-      startupCwd,
-      scopeRules: subagentPermissibleRules,
+    const { context } = operation;
+    const { decision } = decideEveryPath({
+      paths: resolveToolPaths({ requestedPath: operation.path, cwd, context }),
+      decide: ({ path }) =>
+        decidePathScope({
+          policy,
+          context,
+          path,
+          startupCwd,
+          scopeRules: subagentPermissibleRules,
+        }),
     });
     if (decision.decision === "allow") return undefined;
     matchedRule = decision.rule;
@@ -244,20 +247,26 @@ export function explainComposedDecision({
   if (operation.kind === "path" || operation.kind === "search") {
     const context = operationPathContext({ operation });
     const fallback: Decision = "allow";
-    const absolutePath = resolveToolPath({
+    const paths = resolveToolPaths({
       requestedPath: operation.path,
       cwd,
+      context,
     });
+    const { path: absolutePath, decision: decided } = decideEveryPath({
+      paths,
+      decide: ({ path }) => decidePath({ policy, context, path, startupCwd }),
+    });
+    const searchDenial =
+      operation.kind === "search"
+        ? grepRootDenial({
+            roots: paths,
+            protectedPathRules: policy.protectedPathRules ?? [],
+          })
+        : undefined;
     // The gate's own evaluation, so the explanation follows links and
     // reports an unresolvable path exactly as enforcement decides them:
     // the protected stage alone, then every rule on both paths.
     const protectedStage = decideProtectedPath({
-      policy,
-      context,
-      path: absolutePath,
-      startupCwd,
-    });
-    const decided = decidePath({
       policy,
       context,
       path: absolutePath,
@@ -283,12 +292,19 @@ export function explainComposedDecision({
       input,
       profile: profileName,
       compositionChain,
-      decision: decided.decision,
+      decision: searchDenial === undefined ? decided.decision : "deny",
       winner: winner ? ruleExplanation(winner) : undefined,
       matches: ranked.map(ruleExplanation),
       protectedOverride,
       protectedMatches: protectedRanked.map(ruleExplanation),
-      notes: [],
+      notes: [
+        ...(paths.length > 1
+          ? [
+              `Pi reads this path as any of several existing names, so the strictest decision applies: ${absolutePath} (of ${paths.join(", ")}).`,
+            ]
+          : []),
+        ...(searchDenial === undefined ? [] : [searchDenial]),
+      ],
       fallback,
     };
   }

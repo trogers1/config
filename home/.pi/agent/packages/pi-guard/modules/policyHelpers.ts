@@ -534,6 +534,8 @@ export type ToolPolicy = Static<typeof toolsSchema>;
 export type ReadPathContext = Static<typeof readPathContextSchema>;
 export type WritePathContext = Static<typeof writePathContextSchema>;
 export type PathContext = ReadPathContext | WritePathContext;
+/** The contexts Pi's path tools are decided in. */
+export type ToolPathContext = Exclude<PathContext, "bash">;
 export const readPathContexts: readonly ReadPathContext[] =
   readPathContextSchema.anyOf.map((schema) => schema.const);
 export const writePathContexts: readonly WritePathContext[] =

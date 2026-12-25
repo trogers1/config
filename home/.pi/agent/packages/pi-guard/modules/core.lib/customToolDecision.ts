@@ -1,9 +1,6 @@
 /** The custom-tool decision and how its untrusted request is displayed. */
-import {
-  displayPath,
-  matchesGlobPattern,
-  resolveToolPath,
-} from "../shell/pathPolicy";
+import { displayPath, matchesGlobPattern } from "../shell/pathPolicy";
+import { resolveCustomToolPaths } from "../shell/toolPath";
 import {
   customToolNameError,
   type CustomToolRule,
@@ -176,7 +173,7 @@ function matchableInputValue(value: unknown): string {
   }
 }
 
-/** One annotated argument value and its path decision (D15). */
+/** One path an annotated argument value may open, and its decision (D15). */
 type AnnotatedPathDecision = {
   readonly argument: string;
   readonly role: PathArgumentRole;
@@ -319,11 +316,13 @@ export function decideCustomToolCall({
       }),
       absentArguments,
     };
-  const resolved = annotated.values.map(({ argument, role, value }) => ({
-    argument,
-    role,
-    path: resolveToolPath({ requestedPath: value, cwd }),
-  }));
+  const resolved = annotated.values.flatMap(({ argument, role, value }) =>
+    resolveCustomToolPaths({ requestedPath: value, cwd }).map((path) => ({
+      argument,
+      role,
+      path,
+    })),
+  );
   if (scopeRules !== undefined)
     for (const { role, path } of resolved) {
       if (role !== "writePath") continue;

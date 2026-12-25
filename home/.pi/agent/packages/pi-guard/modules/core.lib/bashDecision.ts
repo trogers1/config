@@ -14,7 +14,7 @@ import {
   commandLocations,
   decideBashPathReferences,
   decideProtectedBashPathReferences,
-  resolveToolPath,
+  resolveRequestedPath,
   type BashPathReferenceTrace,
 } from "../shell/pathPolicy";
 import { validateReadCommands } from "../shell/readCommands";
@@ -459,12 +459,7 @@ export function decideBash({
                 rule.pattern,
                 normalizeCommandForDecision(segment),
               )
-                ? [
-                    resolveToolPath({
-                      requestedPath: rule.cwd,
-                      cwd: startupCwd,
-                    }),
-                  ]
+                ? [resolveRequestedPath(rule.cwd, startupCwd)]
                 : [],
             )
           : winningOffRule || segment !== original

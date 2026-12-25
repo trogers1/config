@@ -147,8 +147,9 @@ missing name. `resolveToolPath` mirrors Pi's path normalization but not these
 fallbacks, so Guard can judge a different file from the one Pi reads when the
 requested name does not exist.
 
-Proposed fix: when the requested path does not exist, judge each variant Pi
-would try, and deny if any is protected.
+Resolved 2026-12-24 with Pi 1.11: `resolveToolPaths`
+(`modules/shell/toolPath.ts`) makes Pi's lookup and Guard applies the strictest
+decision over every existing entry it finds.
 
 ### 16. Quoting or escaping hides a flag from a flag-scoped rule
 

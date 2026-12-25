@@ -994,13 +994,16 @@ each as `readPath` or `writePath`:
 "toolPathArguments": { "deploy": { "manifest": "readPath", "log": "writePath" } }
 ```
 
-Annotated values (a string, or an array of strings) are resolved like a path
-tool's `path` and decided by `readPaths` (context `read`) or `writePaths`
-(context `write`) and the protected-path rules, links included; any path deny
-denies the call, and a path ASK adds the path to the prompt, where `Save
-rule(s) to profile…` is not offered because a custom-tool rule cannot satisfy
-it. A value that is not a path string denies the call, except `null` at the
-annotated key itself (below). Argument keys are property paths, dotted as in
+Annotated values (a string, or an array of strings) are decided as every path
+the tool could open: the path as given, the path without a leading `@` and with
+plain spaces (Pi asked custom tools to read it so before 1.11), and any existing
+file Pi's own lookup finds for either (below). A name that really starts with
+`@` is therefore also held to the rules of the name after it. Each is decided
+by `readPaths` (context `read`) or `writePaths` (context `write`) and the
+protected-path rules, links included; any path deny denies the call, and a path
+ASK adds the path to the prompt, where `Save rule(s) to profile…` is not
+offered because a custom-tool rule cannot satisfy it. A value that is not a path
+string denies the call, except `null` at the annotated key itself (below). Argument keys are property paths, dotted as in
 custom-tool `match` (`"options.path"` names `options.path`, and `"files.0"`
 the first element of `files`); a string, or an array without that index,
 where a dotted key needs to go further is not a path. A subagent's
@@ -1132,10 +1135,9 @@ rule becomes `secret/**` for `cd ~/Code && rg key`). Guard reads rg's options as
 rg 15 does to tell search paths from patterns and option values, and escapes
 glob characters in path text. Relative rules are anchored where the gate
 anchors them: the session's cwd for Bash, the startup directory for the `grep`
-tool, whose path Guard resolves as Pi does (a leading `@`, `~/` or a `file://`
-URL). A search whose cwd Guard cannot determine asks (after `pushd`, `popd` or
-`builtin cd`, for example). A search is denied with guidance when one of its
-paths does not exist yet (it may be created earlier in the same command), when
+tool, whose path Guard resolves as Pi does (below). A search whose cwd Guard
+cannot determine asks (after `pushd`, `popd` or `builtin cd`, for example). A
+search is denied with guidance when one of its paths does not exist yet (it may be created earlier in the same command), when
 a preceding `cd` would fail, when a path is spelled with `.`, `..` or repeated
 `/` segments, or when an expansion before `--` hides where rg's options end.
 Pi's built-in `grep`
@@ -1152,6 +1154,20 @@ supported platforms.
 
 In non-interactive contexts where confirmation is unavailable, `ask` decisions
 are blocked by default.
+
+Guard decides the path a Pi tool opens. A path is read as given: only `~` and
+`~/` are expanded and a `file://` URL is read as its path, so a leading `@` and
+Unicode spaces are part of the name. When no entry has that name, every tool
+except `write` also tries the spellings macOS uses (a curly apostrophe, a narrow
+no-break space before AM/PM, decomposed accents) and plain spaces for Unicode
+ones. Guard makes the same lookup. Pi repeats it when the tool runs, and a
+sibling call may have deleted the first entry by then, so when several spellings
+name different existing entries the strictest decision over all of them applies:
+a protected lookalike blocks its allowed twin, even by its exact name. An ASK
+for several of them lists each and offers no `Save rule(s) to profile…`, and the
+built-in `grep`, whose one exclusion glob fits one root, is refused when the
+profile has a protected-path deny rule. An entry created or replaced between the
+check and the open is still not caught.
 
 ## Protected shell reads
 

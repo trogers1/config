@@ -85,9 +85,10 @@ describe("shell search policy", () => {
         ],
       }),
     ).toBe("rg TOKEN . --iglob '!**/.db' --iglob '!**/credentials.json'");
-    const input: { path: string; glob?: string } = { path: "." };
+    const input: { glob?: string } = {};
     injectGrepProtectedPathGlob({
       input,
+      roots: [locations.cwd],
       ...locations,
       protectedPathRules: [
         { pattern: "**/.db", decision: "deny" },
@@ -101,10 +102,11 @@ describe("shell search policy", () => {
     expect(
       searchCommand({ command: "rg TOKEN .", protectedPathRules: [] }),
     ).toBe("rg TOKEN .");
-    const input: { path: string; glob?: string } = { path: "." };
+    const input: { glob?: string } = {};
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [locations.cwd],
         ...locations,
         protectedPathRules: [],
       }),
@@ -119,10 +121,11 @@ describe("shell search policy", () => {
         protectedPathRules: allowOnlyRules,
       }),
     ).toBe("rg TOKEN .");
-    const input: { path: string; glob?: string } = { path: "." };
+    const input: { glob?: string } = {};
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [locations.cwd],
         ...locations,
         protectedPathRules: allowOnlyRules,
       }),
@@ -138,10 +141,11 @@ describe("shell search policy", () => {
     );
     onTestFinished(() => fs.rmSync(directory, { recursive: true }));
     fs.mkdirSync(path.join(directory, "safe"));
-    const input: { path: string; glob?: string } = { path: "safe" };
+    const input: { glob?: string } = {};
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [path.join(directory, "safe")],
         cwd: directory,
         searchCwd: directory,
         startupCwd: directory,
@@ -154,11 +158,12 @@ describe("shell search policy", () => {
   });
 
   it("builds the built-in grep exclusion from every configured pattern", () => {
-    const input: { path: string; glob?: string } = { path: "." };
+    const input: { glob?: string } = {};
 
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [locations.cwd],
         ...locations,
         protectedPathRules: rules,
       }),
@@ -167,14 +172,12 @@ describe("shell search policy", () => {
   });
 
   it("explains the built-in grep single-glob limit when denying unsafe globs", () => {
-    const input: { path: string; glob?: string } = {
-      path: ".",
-      glob: "**/*",
-    };
+    const input = { glob: "**/*" };
 
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [locations.cwd],
         ...locations,
         protectedPathRules: rules,
       }),
@@ -182,6 +185,7 @@ describe("shell search policy", () => {
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [locations.cwd],
         ...locations,
         protectedPathRules: rules,
       }),
@@ -190,12 +194,11 @@ describe("shell search policy", () => {
   });
 
   it("still injects deny globs for direct searches of configured exceptions", () => {
-    const input: { path: string; glob?: string } = {
-      path: "nested/.env.template",
-    };
+    const input: { glob?: string } = {};
     expect(
       injectGrepProtectedPathGlob({
         input,
+        roots: [path.join(locations.cwd, "nested/.env.template")],
         ...locations,
         protectedPathRules: rules,
       }),

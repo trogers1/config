@@ -16,9 +16,13 @@ import {
   type ProfilePolicy,
 } from "../modules/policyHelpers";
 import { permissionRequestHeadings } from "../extensions/guard";
-import { reachedPathHeading } from "../modules/core.lib";
+import { denialReasons, reachedPathHeading } from "../modules/core.lib";
+import { readDecisionLog } from "../modules/decisionLog";
 import { askPermissionChoices } from "../modules/profileUpdate";
-import { unclearOptionsEndReason } from "../modules/shell/searchPolicy";
+import {
+  ambiguousGrepRootReason,
+  unclearOptionsEndReason,
+} from "../modules/shell/searchPolicy";
 import { loadRawProfileConfig } from "../modules/profileConfig";
 import { readCommandDenialReasons } from "../modules/shell/readCommands";
 import {
@@ -29,6 +33,7 @@ import {
 } from "../modules/canonicalPath";
 import { pathRuleSpecificity } from "../modules/ruleSpecificity";
 import {
+  displayPath,
   loadPathPolicies,
   operandWildcardError,
   protectedPathDefaultExplanation,
@@ -47,6 +52,7 @@ import {
   createExtensionHarness,
   lastCallArgument,
 } from "./support/extensionHarness";
+import { curlyName, straightName } from "./support/lookalikeNames";
 import { startInteractiveSdkSession } from "./support/interactiveSdkSession";
 
 // Gate-level symlink and ancestor-swap characterization (backlog 10). The
@@ -104,7 +110,10 @@ function writeConfig({
   writePaths,
   readPaths = [],
   protectedPathRules = [],
+  defaultProtectedPaths = true,
 }: {
+  /** Whether the profile extends `builtin:default`, which protects them. */
+  readonly defaultProtectedPaths?: boolean;
   readonly writePaths: ReadonlyArray<{
     readonly pattern: string;
     readonly decision: Exclude<Decision, "deny">;
@@ -114,7 +123,7 @@ function writeConfig({
     readonly pattern: string;
     readonly decision: Decision;
   }>;
-  /** Added to the default protected paths the profile extends. */
+  /** Added to any default protected paths. */
   readonly protectedPathRules?: ReadonlyArray<{
     readonly pattern: string;
     readonly decision: "allow" | "deny";
@@ -129,8 +138,11 @@ function writeConfig({
           defaultProfile: "links",
           profiles: {
             links: {
-              description: "Workspace allowed; default protected paths apply.",
-              extends: ["builtin:default"],
+              description:
+                "Workspace allowed, by default with protected paths.",
+              ...(defaultProtectedPaths
+                ? { extends: ["builtin:default"] }
+                : {}),
               sandbox: false,
               readPaths: [
                 { pattern: `${workspace}/**`, decision: "allow" },
@@ -1579,6 +1591,15 @@ describe("home-relative rules", () => {
     ).rejects.toThrow(HomeDirectoryError);
   });
 
+  it("rejects a native tool's ~ path when HOME is not absolute", async () => {
+    vi.stubEnv("HOME", "relative-home");
+    await expect(
+      decide({
+        events: [{ toolName: "read", input: { path: `~/${unprotectedFile}` } }],
+      }),
+    ).rejects.toThrow(HomeDirectoryError);
+  });
+
   // A policy that failed to load is never treated as loaded: every later
   // call, unchanged file or not, loads it again and fails again.
   it("keeps failing calls after HOME stops being absolute", async () => {
@@ -2491,12 +2512,141 @@ describe("ripgrep protected exclusions", () => {
     expect(listedNames({ result })).toEqual([unprotectedFile]);
   });
 
-  // Pi's tools drop a leading `@`; Guard judges the path they open.
-  it("hides it from Pi's grep searching an @ path", async () => {
+  // Pi drops the slash, so its lookup stops at the link itself.
+  it("denies a dangling ~ link named with a trailing slash", async () => {
+    const home = path.join(directory, "home");
+    fs.symlinkSync(
+      path.join(project(), "private", "absent"),
+      path.join(home, straightName),
+    );
+    fs.symlinkSync(project(), path.join(home, curlyName));
+    const harness = await startedHarness();
+    expect(
+      (
+        await harness.observeDecision({
+          toolName: "ls",
+          input: { path: `~/${straightName}/` },
+        })
+      ).decision,
+    ).toBe("deny");
+  });
+
+  it("explains a read by the entry another spelling finds", async () => {
+    fs.symlinkSync(
+      path.join(project(), "private", hiddenFile),
+      path.join(workspace, curlyName),
+    );
+    const harness = await startedHarness();
+    await harness.runCommand({
+      name: "permissions",
+      args: `explain read ${straightName}`,
+    });
+    const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+    expect(report).toContain("Decision: deny");
+    expect(report).toContain(protectedRule.pattern);
+  });
+
+  it("denies a subagent an edit another spelling takes out of its scope", async () => {
+    fs.symlinkSync(
+      path.join(project(), unprotectedFile),
+      path.join(workspace, curlyName),
+    );
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", `${workspace}/**`);
+    const harness = await startedHarness();
+    const { decision, result } = await harness.observeDecision({
+      toolName: "edit",
+      input: { path: straightName, edits: [] },
+    });
+    expect(decision).toBe("deny");
+    expect(result?.reason).toContain("PI_SUBAGENT_PERMISSIBLE_GLOBS");
+  });
+
+  // One saved rule could not answer for both, so it would ask again.
+  it("shows every lookalike that asks, without offering Save", async () => {
+    const names = [straightName, curlyName].map((name) =>
+      path.join(workspace, name),
+    );
+    for (const name of names) fs.writeFileSync(name, "");
+    writeConfig({
+      writePaths: [{ pattern: `${workspace}/**`, decision: "allow" }],
+      readPaths: names.map((pattern) => ({ pattern, decision: "ask" })),
+    });
+    const harness = createExtensionHarness({
+      contextCwd: workspace,
+      interactiveUi: true,
+    });
+    await harness.start();
+    const pending = harness.callTool({
+      toolName: "read",
+      input: { path: straightName },
+    });
+    const picker = await harness.ui.waitForPermissionChoice();
+    const rendered = picker.render().join("\n");
+    const [, allowOnce, save] = askPermissionChoices;
+    picker.choose(allowOnce);
+    expect(await pending).toBeUndefined();
+    expect(rendered).toContain(straightName);
+    expect(rendered).toContain(curlyName);
+    expect(rendered.indexOf(straightName)).toBeLessThan(
+      rendered.indexOf(curlyName),
+    );
+    expect(rendered).not.toContain(save);
+    expect(
+      readDecisionLog({ now: new Date(), days: 1 }).records.map(
+        ({ request }) => request,
+      ),
+    ).toContain(names.join(", "));
+  });
+
+  it("explains a grep whose path names two entries as refused", async () => {
+    const roots = [straightName, curlyName].map((name) =>
+      path.join(workspace, name),
+    );
+    for (const root of roots) fs.mkdirSync(root);
+    const harness = await startedHarness();
+    await harness.runCommand({
+      name: "permissions",
+      args: `explain grep ${straightName}`,
+    });
+    const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
+    expect(report).toContain("Decision: deny");
+    expect(report).toContain(ambiguousGrepRootReason({ roots }));
+  });
+
+  it("decides every root of a grep that needs no exclusions", async () => {
+    const [straight, curly] = [straightName, curlyName].map((name) =>
+      path.join(workspace, name),
+    );
+    for (const root of [straight, curly]) fs.mkdirSync(root);
+    writeConfig({
+      defaultProtectedPaths: false,
+      writePaths: [{ pattern: `${workspace}/**`, decision: "allow" }],
+      readPaths: [{ pattern: curly, decision: "deny" }],
+    });
+    const harness = await startedHarness();
+    const { decision, result } = await harness.observeDecision({
+      toolName: "grep",
+      input: { pattern: secretProbe, path: straightName },
+    });
+    expect(decision).toBe("deny");
+    expect(result?.reason).toContain(
+      denialReasons.pathPolicy({
+        toolName: "grep",
+        displayedPath: displayPath(curly, process.cwd()),
+      }),
+    );
+  });
+
+  // Pi searches the directory the spelling names, so exclusions are placed there.
+  it.each([
+    { named: "@code", spelled: "@code" },
+    { named: `${curlyName} code`, spelled: `${straightName} code` },
+  ])("hides it from Pi's grep of $spelled", async ({ named, spelled }) => {
+    fs.symlinkSync(code(), path.join(workspace, named));
     const harness = await startedHarness();
     const input: { pattern: string; path: string; glob?: string } = {
       pattern: secretProbe,
-      path: `@${codeLink}`,
+      path: spelled,
     };
     await harness.callToolWithoutPrompt({ toolName: "grep", input });
     const result = await createGrepTool(workspace).execute("search", input);
@@ -2504,7 +2654,7 @@ describe("ripgrep protected exclusions", () => {
   });
 
   it.each([
-    () => `@~/Code/proj/private/${hiddenFile}`,
+    () => `~/Code/proj/private/${hiddenFile}`,
     () => pathToFileURL(path.join(project(), "private", hiddenFile)).href,
   ])("denies Pi's read of a path it opens elsewhere: %s", async (spelled) => {
     const harness = await startedHarness();

@@ -10,7 +10,7 @@ import {
 type PathDecisionRequest = {
   readonly policy: ProfilePolicy;
   readonly context: PathContext;
-  /** Absolute, as the tool opens it (see `resolveToolPath`). */
+  /** Absolute, as the tool opens it (see `resolveToolPaths`). */
   readonly path: string;
   /** The session root relative rule patterns resolve against. */
   readonly startupCwd: string;

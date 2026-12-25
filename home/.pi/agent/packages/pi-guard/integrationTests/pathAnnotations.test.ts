@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { explainPiPermission } from "../modules/piToolOperations";
 import {
   absentAnnotatedArgumentNotice,
@@ -15,6 +15,7 @@ import {
   createExtensionHarness,
   lastCallArgument,
 } from "./support/extensionHarness";
+import { curlyName, straightName } from "./support/lookalikeNames";
 import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
@@ -118,6 +119,47 @@ describe("annotated custom-tool arguments get path rules (D15)", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  // Pi told custom tools to drop a leading @ before 1.11, so one still may.
+  it.each(["manifest", "log"])(
+    "denies @ before a protected %s path, which the tool may drop",
+    async (argument) => {
+      useProfile({ profile: annotatedDeployer });
+      const harness = await startHarness({ interactive: false });
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { [argument]: "@.git/config" },
+      });
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        denialReasons.annotatedPathPolicy({
+          toolName: "deploy",
+          argument,
+          displayedPath: ".git/config",
+        }),
+      );
+    },
+  );
+
+  // A tool may open its argument through Pi's own read or edit tool.
+  it.each(["manifest", "log"])(
+    "denies a protected file another spelling of %s finds",
+    async (argument) => {
+      const directory = fs.mkdtempSync(path.join(workspace, ".tmp-d15-"));
+      onTestFinished(() => fs.rmSync(directory, { recursive: true }));
+      fs.symlinkSync(
+        path.join(workspace, ".env"),
+        path.join(directory, curlyName),
+      );
+      useProfile({ profile: annotatedDeployer });
+      const harness = await startHarness({ interactive: false });
+      const result = await harness.callToolDecisivelyWithoutPrompt({
+        toolName: "deploy",
+        input: { [argument]: path.join(directory, straightName) },
+      });
+      expect(result?.block).toBe(true);
+    },
+  );
 
   it("denies an annotated argument that is not a path", async () => {
     useProfile({ profile: annotatedDeployer });
@@ -315,6 +357,24 @@ describe("the subagent write scope covers annotated write paths (D15)", () => {
       );
     },
   );
+
+  it("denies an annotated write another spelling takes out of the scope", async () => {
+    const directory = fs.mkdtempSync(path.join(workspace, ".tmp-d15-"));
+    onTestFinished(() => fs.rmSync(directory, { recursive: true }));
+    const scope = path.join(directory, "scope");
+    fs.mkdirSync(scope);
+    fs.writeFileSync(path.join(directory, "outside.txt"), "");
+    fs.symlinkSync("../outside.txt", path.join(scope, curlyName));
+    useProfile({ profile: annotatedDeployer });
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", `${scope}/**`);
+    const harness = await startHarness({ interactive: false });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { log: path.join(scope, straightName) },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("PI_SUBAGENT_PERMISSIBLE_GLOBS");
+  });
 
   it("reports the scope deny through /permissions explain", async () => {
     const harness = await scopedHarness();

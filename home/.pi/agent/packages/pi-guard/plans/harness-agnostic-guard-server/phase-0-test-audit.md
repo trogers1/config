@@ -735,8 +735,9 @@ full-suite load and passed alone; it belongs to the F3 family.
    (`ripgrepSearches`) and anchors relative rules at the session's cwd, as
    the Bash gate does; the grep tool's root is its path resolved as Pi
    resolves it (`resolveToolPath`: a leading `@`, Unicode spaces, `~/` and
-   `file://` URLs), and its relative rules stay at the startup directory,
-   as the path-tool gate anchors them. `ripgrepArguments` reads rg's
+   `file://` URLs; since 2026-12-24 and Pi 1.11, `resolveToolPaths`, which
+   keeps `@` and Unicode spaces as part of the name), and its relative rules
+   stay at the startup directory, as the path-tool gate anchors them. `ripgrepArguments` reads rg's
    arguments as rg 15 does (option values, `-e`/`-f`/`--files` supplying or
    removing the pattern, the `--` that ends options, `command rg`), and the
    gate classifies them from the same reading, so `rg --files <dir>` and
@@ -754,8 +755,9 @@ full-suite load and passed alone; it belongs to the F3 family.
    `..`, `//` or a doubled trailing `/` (ripgrep keeps all but one), an
    expansion before `--`, and any search under a protected rule or startup
    directory Guard cannot resolve. Pi's read and path tools resolve paths
-   with `resolveToolPath` too, so `@~/…` and `file://` paths are judged as
-   what Pi opens. Known limits and follow-ups: with `--follow`, a protected
+   with `resolveToolPath` too (`resolveToolPaths` since Pi 1.11), so `@~/…`
+   (a relative name since then) and `file://` paths are judged as what Pi
+   opens. Known limits and follow-ups: with `--follow`, a protected
    directory reached through a link inside the tree is still listed (the
    existing residual); approving an ask for an unknown cwd or an expansion
    discloses what the exclusions could not place; a failed `cd` still

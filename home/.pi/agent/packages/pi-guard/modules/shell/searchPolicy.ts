@@ -4,7 +4,6 @@ import { isRipgrepCommand, ripgrepArguments } from "./classify";
 import { shellQuote } from "./parse";
 import {
   protectedSearchGlobs,
-  resolveToolPath,
   ripgrepSearches,
   SearchExclusionError,
 } from "./pathPolicy";
@@ -105,15 +104,52 @@ export function injectRipgrepProtectedPathGlobs({
   return { command: output };
 }
 
+function hasProtectedDeny({
+  protectedPathRules,
+}: {
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): boolean {
+  return protectedPathRules.some((rule) => rule.decision === "deny");
+}
+
+/**
+ * Why a built-in grep is refused when its path names several entries. Its one
+ * exclusion glob is placed for one root, and Pi looks the root up again when
+ * it searches, so it may search another.
+ */
+export function ambiguousGrepRootReason({
+  roots,
+}: {
+  readonly roots: readonly string[];
+}): string {
+  return `grep denied because Pi reads its path as any of several existing names, and Guard can place protected-path exclusions for only one: ${roots.map((root) => JSON.stringify(root)).join(", ")}. Search with Bash + rg and the exact name instead.`;
+}
+
+/** Why a built-in grep's roots cannot take exclusions it needs, if so. */
+export function grepRootDenial({
+  roots,
+  protectedPathRules,
+}: {
+  readonly roots: readonly string[];
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): string | undefined {
+  return roots.length > 1 && hasProtectedDeny({ protectedPathRules })
+    ? ambiguousGrepRootReason({ roots })
+    : undefined;
+}
+
 export function injectGrepProtectedPathGlob({
   input,
+  roots,
   cwd,
   searchCwd,
   startupCwd,
   protectedPathRules,
 }: {
-  readonly input: { path?: string; glob?: string };
-  /** The cwd the tool resolves a relative path from. */
+  readonly input: { glob?: string };
+  /** Every path the tool could search, the one it searches now first. */
+  readonly roots: readonly string[];
+  /** The call's working directory. */
   readonly cwd: string;
   /**
    * The tool process's working directory: where ripgrep runs for a file
@@ -123,15 +159,17 @@ export function injectGrepProtectedPathGlob({
   readonly startupCwd: string;
   readonly protectedPathRules: readonly ProtectedPathRule[];
 }): string | undefined {
-  if (!protectedPathRules.some((rule) => rule.decision === "deny"))
-    return undefined;
+  if (!hasProtectedDeny({ protectedPathRules })) return undefined;
+  const rootDenial = grepRootDenial({ roots, protectedPathRules });
+  if (rootDenial !== undefined) return rootDenial;
+  const [root] = roots;
+  if (root === undefined) throw new Error("A grep call has no search root");
 
   // Pi's built-in grep forwards one --glob to ripgrep, with the path
   // resolved against its cwd. Brace alternation lets that one argument
   // carry every profile-derived exclusion.
   // Pi's grep refuses a path that does not exist ("Path not found")
   // before it runs ripgrep, so a missing root is searched by nothing.
-  const root = resolveToolPath({ requestedPath: input.path, cwd });
   // Pi's grep runs ripgrep inside a directory root and searches `.` there,
   // so model that call: ripgrep reports and matches --glob against paths
   // relative to the root. A file root is searched from the tool's cwd.

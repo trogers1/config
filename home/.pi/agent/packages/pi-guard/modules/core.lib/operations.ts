@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { parseOrThrow, type PathContext } from "../policyHelpers";
+import { parseOrThrow, type ToolPathContext } from "../policyHelpers";
 
 /**
  * Normalized operations: the harness-independent requests policy decides.
@@ -120,7 +120,7 @@ export function operationPathContext({
   operation,
 }: {
   readonly operation: PathOperation | Static<typeof searchOperationSchema>;
-}): PathContext {
+}): ToolPathContext {
   return operation.kind === "search" ? "grep" : operation.context;
 }
 
