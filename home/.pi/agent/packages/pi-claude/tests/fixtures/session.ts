@@ -113,6 +113,7 @@ export async function createTestSession({
   history,
   settings,
   thinkingLevel = "off",
+  tools = [WRITE_DEFINITION.name, READ_DEFINITION.name],
   root,
 }: {
   extensions?: ExtensionFactory[];
@@ -121,6 +122,8 @@ export async function createTestSession({
   history?: SessionManager;
   settings?: Parameters<typeof SettingsManager.inMemory>[0];
   thinkingLevel?: NonNullable<Parameters<typeof createAgentSession>[0]>["thinkingLevel"];
+  /** The Pi tools the session offers. */
+  tools?: NonNullable<Parameters<typeof createAgentSession>[0]>["tools"];
   /** A caller-owned root kept across sessions, like a later Pi process on the
    * same machine and workspace. It is not removed on dispose. */
   root?: string;
@@ -218,7 +221,7 @@ export async function createTestSession({
       resourceLoader: loader,
       settingsManager,
       thinkingLevel,
-      tools: [WRITE_DEFINITION.name, READ_DEFINITION.name],
+      tools,
       sessionManager: history ?? SessionManager.inMemory(cwd),
     });
     const extensionErrors: ExtensionError[] = [];

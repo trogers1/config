@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import {
+  createEditToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -58,6 +59,29 @@ export const SERIALIZED_WRITE_ARGS = {
   ...WRITE_ARGS,
   path: "serialized-sibling.txt",
 } satisfies Parameters<typeof WRITE_DEFINITION.execute>[1];
+/** Literal escape text the model streams, and what CLI 2.1.341 dispatches for it. */
+const ESCAPED_TEXT = { streamed: "a\\u00a0b\\u2028", dispatched: "a\u00a0b\\u2028" };
+export const ESCAPED_WRITE = {
+  streamed: { path: "escaped.txt", content: ESCAPED_TEXT.streamed },
+  dispatched: { path: "escaped.txt", content: ESCAPED_TEXT.dispatched },
+} satisfies Record<string, Parameters<typeof WRITE_DEFINITION.execute>[1]>;
+/** The streamed write, dispatched with its escape decoded to another character. */
+export const MISDECODED_WRITE = {
+  ...ESCAPED_WRITE.dispatched,
+  content: ESCAPED_TEXT.dispatched.replace("\u00a0", "\u00a1"),
+} satisfies Parameters<typeof WRITE_DEFINITION.execute>[1];
+export const EDIT_DEFINITION = createEditToolDefinition(process.cwd());
+export const EDITED_TEXT = "edited";
+export const ESCAPED_EDIT = {
+  streamed: {
+    path: ESCAPED_WRITE.streamed.path,
+    edits: [{ oldText: ESCAPED_TEXT.streamed, newText: EDITED_TEXT }],
+  },
+  dispatched: {
+    path: ESCAPED_WRITE.streamed.path,
+    edits: [{ oldText: ESCAPED_TEXT.dispatched, newText: EDITED_TEXT }],
+  },
+} satisfies Record<string, Parameters<typeof EDIT_DEFINITION.execute>[1]>;
 export const READ_ARGS = { path: WRITE_ARGS.path } satisfies Parameters<
   typeof READ_DEFINITION.execute
 >[1];

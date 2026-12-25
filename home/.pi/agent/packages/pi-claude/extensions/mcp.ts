@@ -57,6 +57,32 @@ type Pending = {
   arguments: ReturnType<typeof validateJsonObject>;
   resolve: (result: CallToolResult) => void;
 };
+
+const ESCAPED_CODE_UNIT = /\\u[0-9a-f]{4}/gi;
+/** Arguments with literal `\uXXXX` text decoded in every string value. */
+function decodeEscapedText({ value }: { value: unknown }): unknown {
+  if (typeof value === "string")
+    return value.replace(ESCAPED_CODE_UNIT, (escape) =>
+      String.fromCharCode(Number.parseInt(escape.slice(2), 16)),
+    );
+  if (Array.isArray(value)) return value.map((item) => decodeEscapedText({ value: item }));
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, decodeEscapedText({ value: item })]),
+    );
+  return value;
+}
+/** Whether a dispatch carries the streamed arguments. CLI 2.1.341 decodes some
+ * literal `\uXXXX` text (such as U+00A0, but not U+2028) before dispatching,
+ * so both sides are compared decoded. That deliberately accepts any escape on
+ * either side rather than copy the CLI's list, which is safe because Pi runs,
+ * and Guard checks, only the streamed arguments. */
+function sameArguments({ streamed, dispatched }: { streamed: unknown; dispatched: unknown }) {
+  return isDeepStrictEqual(
+    decodeEscapedText({ value: streamed }),
+    decodeEscapedText({ value: dispatched }),
+  );
+}
 type Entry = { block: ToolCall; call?: Pending; result?: CallToolResult; dispatched: boolean };
 
 /** Streamed batches and MCP dispatch are independent. In particular, a
@@ -108,7 +134,7 @@ export function createRendezvous({
     if (
       entry.dispatched ||
       entry.block.name !== call.name ||
-      !isDeepStrictEqual(entry.block.arguments, call.arguments)
+      !sameArguments({ streamed: entry.block.arguments, dispatched: call.arguments })
     )
       throw new Error("pi-claude: SDK MCP dispatch does not match the streamed tool batch");
     entry.dispatched = true;

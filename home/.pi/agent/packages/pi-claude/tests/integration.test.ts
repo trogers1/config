@@ -12,6 +12,9 @@ import { MCP_NAME, sdkToolName } from "../extensions/mcp.ts";
 import { PayloadSchema } from "../extensions/transcript.ts";
 import { parseOrThrow } from "../extensions/validation.ts";
 import {
+  EDIT_DEFINITION,
+  EDITED_TEXT,
+  ESCAPED_WRITE,
   PROMPT,
   PROTECTED_CONTENT,
   READ_DEFINITION,
@@ -336,6 +339,37 @@ test("a tool dispatched while Claude is still streaming a long sibling call wait
   expect(readFileSync(join(run.cwd, "sibling.txt"), "utf8")).toBe(WRITE_ARGS.content);
   expect(readFileSync(join(run.cwd, WRITE_ARGS.path), "utf8")).toBe(WRITE_ARGS.content);
 });
+
+test("a dispatch whose escape text the CLI decoded runs with the streamed arguments", async () => {
+  configureFake({ next: "escaped-dispatch" });
+  active = await createTestSession({ tools: [WRITE_DEFINITION.name, EDIT_DEFINITION.name] });
+  const run = active;
+  let written: string | undefined;
+  run.session.subscribe((event) => {
+    if (event.type === "tool_execution_start" && event.toolName === EDIT_DEFINITION.name)
+      written = readFileSync(join(run.cwd, ESCAPED_WRITE.streamed.path), "utf8");
+  });
+  await run.session.prompt(PROMPT);
+  expect(assistant(run).stopReason, assistant(run).errorMessage).toBe("stop");
+  const [observation] = observations;
+  if (observation === undefined) throw new Error("The fake SDK observed no query");
+  expect(observation.results).toHaveLength(observation.batches.flat().length);
+  expect(observation.results.every((reply) => !reply.result.isError)).toBe(true);
+  expect(written).toBe(ESCAPED_WRITE.streamed.content);
+  expect(readFileSync(join(run.cwd, ESCAPED_WRITE.streamed.path), "utf8")).toBe(EDITED_TEXT);
+});
+
+test.each(["altered-dispatch", "misdecoded-dispatch"] satisfies Scenario[])(
+  "a dispatch with other arguments than the streamed ones fails before any tool runs: %s",
+  async (scenario) => {
+    const run = await setup({ scenario });
+    await run.session.prompt(PROMPT);
+    expect(assistant(run).stopReason).toBe("error");
+    expect(assistant(run).errorMessage).toContain("does not match the streamed tool batch");
+    expect(existsSync(join(run.cwd, WRITE_ARGS.path))).toBe(false);
+    expect(existsSync(join(run.cwd, ESCAPED_WRITE.streamed.path))).toBe(false);
+  },
+);
 
 test("Pi-managed skill references load files only through guarded Pi reads", async () => {
   configureFake({ next: "skill-files" });

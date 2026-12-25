@@ -38,6 +38,10 @@ import { parseJson, parseOrThrow } from "../../extensions/validation.ts";
 import {
   apiMessage,
   IN_FLIGHT_TEXT,
+  EDIT_DEFINITION,
+  ESCAPED_EDIT,
+  ESCAPED_WRITE,
+  MISDECODED_WRITE,
   SERIALIZED_WRITE_ARGS,
   finish,
   frame,
@@ -67,6 +71,8 @@ const PingFrameSchema = Type.Object({
 export type ToolRequest = {
   name: string;
   arguments: Record<string, unknown>;
+  /** What the CLI dispatches when it differs from the streamed arguments. */
+  dispatchedArguments?: ToolRequest["arguments"];
   id: string;
   wireName?: string;
 };
@@ -130,6 +136,9 @@ export type Scenario =
   | "pipeline"
   | "parallel"
   | "slow-batch"
+  | "escaped-dispatch"
+  | "altered-dispatch"
+  | "misdecoded-dispatch"
   | "skill-files"
   | "denied"
   | "cancel"
@@ -516,6 +525,18 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
       arguments: PROTECTED_ARGS,
       id: randomUUID(),
     } satisfies ToolRequest;
+    const escapedWrite = {
+      ...write,
+      id: randomUUID(),
+      arguments: ESCAPED_WRITE.streamed,
+      dispatchedArguments: ESCAPED_WRITE.dispatched,
+    } satisfies ToolRequest;
+    const escapedEdit = {
+      name: EDIT_DEFINITION.name,
+      id: randomUUID(),
+      arguments: ESCAPED_EDIT.streamed,
+      dispatchedArguments: ESCAPED_EDIT.dispatched,
+    } satisfies ToolRequest;
     const batches: ToolRequest[][] =
       (selected.endsWith("-stall") && !selected.startsWith("mixed")) ||
       selected === "rejection-false" ||
@@ -618,7 +639,29 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
                                           ? [[write]]
                                           : selected === "missing-meta"
                                             ? [[write]]
-                                            : [];
+                                            : selected === "escaped-dispatch"
+                                              ? [[write, escapedWrite], [escapedEdit]]
+                                              : selected === "altered-dispatch"
+                                                ? [
+                                                    [
+                                                      write,
+                                                      {
+                                                        ...escapedWrite,
+                                                        dispatchedArguments: WRITE_ARGS,
+                                                      },
+                                                    ],
+                                                  ]
+                                                : selected === "misdecoded-dispatch"
+                                                  ? [
+                                                      [
+                                                        write,
+                                                        {
+                                                          ...escapedWrite,
+                                                          dispatchedArguments: MISDECODED_WRITE,
+                                                        },
+                                                      ],
+                                                    ]
+                                                  : [];
     let latestProgress: Extract<SDKMessage, { type: "tool_progress" }> | undefined;
     for (const batch of batches) {
       observation.batches.push(structuredClone(batch));
@@ -631,7 +674,7 @@ export const fakeQuery: typeof query = ({ prompt, options = {} }) => {
         const reply = currentClient
           .callTool({
             name: call.name,
-            arguments: call.arguments,
+            arguments: call.dispatchedArguments ?? call.arguments,
             ...(selected === "missing-meta" ? {} : { _meta: { "claudecode/toolUseId": call.id } }),
           })
           .then((value) => {
