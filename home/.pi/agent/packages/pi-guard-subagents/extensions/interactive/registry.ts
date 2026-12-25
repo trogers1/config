@@ -5,79 +5,17 @@ import {
 	atomicJsonWrite,
 	readJson,
 	RegistrySchema,
-	ChildRecordSchema,
+	RegistryOwnerSchema,
+	RunIdSchema,
 	parseOrThrow,
 	LockOwnerSchema,
-	validateLoadout,
 	type ChainState,
 	type ChildRecord,
 	type Registry,
 } from "./types.ts";
 export function registryPath(cwd: string, runId: string): string {
-	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId) || runId === "." || runId === "..")
-		throw new Error("Invalid orchestration run ID");
+	parseOrThrow(RunIdSchema, runId, "orchestration run ID");
 	return path.join(cwd, ".pi", "orchestration", runId, "registry.json");
-}
-function validChild(c: unknown): c is ChildRecord {
-	let child: ChildRecord;
-	try {
-		child = parseOrThrow(ChildRecordSchema, c, "child record");
-	} catch {
-		return false;
-	}
-	if (
-		typeof child.name !== "string" ||
-		typeof child.attemptId !== "string" ||
-		typeof child.sessionId !== "string" ||
-		typeof child.startedAt !== "string" ||
-		typeof child.task !== "string" ||
-		typeof child.agent !== "string" ||
-		typeof child.loadoutPath !== "string" ||
-		!(child.paneId === null || typeof child.paneId === "string") ||
-		!["starting", "active", "waiting", "completed", "failed", "stalled"].includes(child.state)
-	)
-		return false;
-	return (
-		(child.question === undefined || typeof child.question === "string") &&
-		(child.questionAnswered === undefined || typeof child.questionAnswered === "boolean") &&
-		(child.questionDelivered === undefined || typeof child.questionDelivered === "boolean") &&
-		(child.handoffPath === undefined || typeof child.handoffPath === "string") &&
-		(child.delivered === undefined || typeof child.delivered === "boolean") &&
-		(child.deliveryId === undefined || typeof child.deliveryId === "string") &&
-		(child.deliveryClaim === undefined ||
-			(typeof child.deliveryClaim === "object" &&
-				child.deliveryClaim !== null &&
-				typeof child.deliveryClaim.token === "string" &&
-				typeof child.deliveryClaim.claimedAt === "string")) &&
-		(child.questionClaim === undefined ||
-			(typeof child.questionClaim === "object" &&
-				child.questionClaim !== null &&
-				typeof child.questionClaim.token === "string" &&
-				typeof child.questionClaim.claimedAt === "string")) &&
-		(child.handoffDir === undefined || typeof child.handoffDir === "string") &&
-		(child.handoffName === undefined || typeof child.handoffName === "string") &&
-		(child.result === undefined || typeof child.result === "string") &&
-		(child.deliveryResult === undefined || typeof child.deliveryResult === "string") &&
-		(child.deliveryFailure === undefined || typeof child.deliveryFailure === "string") &&
-		(child.usage === undefined || (typeof child.usage === "object" && child.usage !== null)) &&
-		(child.model === undefined || typeof child.model === "string") &&
-		(child.toolCalls === undefined || Array.isArray(child.toolCalls)) &&
-		(child.failure === undefined || typeof child.failure === "string") &&
-		(child.completedAt === undefined || typeof child.completedAt === "string") &&
-		(child.mode === undefined || ["single", "parallel", "chain"].includes(child.mode)) &&
-		(child.chainStep === undefined || (Number.isInteger(child.chainStep) && child.chainStep >= 0)) &&
-		typeof child.loadoutDigest === "string" &&
-		/^[a-f0-9]{64}$/.test(child.loadoutDigest) &&
-		typeof child.authorityPath === "string" &&
-		(() => {
-			try {
-				validateLoadout({ value: child.loadoutSnapshot });
-				return child.attemptId === child.loadoutSnapshot.attemptId;
-			} catch {
-				return false;
-			}
-		})()
-	);
 }
 function validChain(chain: ChainState): boolean {
 	if (chain.authorizedAgents.length !== chain.steps.length || chain.authorizedLoadouts.length !== chain.steps.length)
@@ -104,22 +42,6 @@ function validRunningIndex(chain: ChainState): boolean {
 			chain.runningIndex < chain.steps.length &&
 			chain.runningIndex < chain.nextIndex)
 	);
-}
-function validateRegistry(value: unknown, file: string): Registry {
-	if (!value || typeof value !== "object") throw new Error("Invalid interactive orchestration registry");
-	const r = parseOrThrow(RegistrySchema, value, "interactive orchestration registry");
-	if (
-		r.version !== 1 ||
-		typeof r.parentSession !== "string" ||
-		typeof r.runId !== "string" ||
-		!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(r.runId) ||
-		r.runId !== path.basename(path.dirname(file)) ||
-		!Array.isArray(r.children) ||
-		!r.children.every(validChild) ||
-		(r.chain !== undefined && !validChain(r.chain))
-	)
-		throw new Error("Invalid interactive orchestration registry");
-	return r;
 }
 function withRegistryLock<T>(file: string, fn: () => T): T {
 	const lock = `${file}.lock`;
@@ -221,13 +143,14 @@ export function findChildRegistry(
 		try {
 			registry = loadRegistry(file);
 		} catch (error) {
-			// A registry owned by this parent must not silently disappear.
+			let owner: Registry["parentSession"];
 			try {
-				const raw = readJson(file, RegistrySchema, "interactive registry");
-				if (raw.parentSession === parentSession) throw error;
-			} catch (nested) {
-				if (nested === error) throw error;
+				owner = readJson(file, RegistryOwnerSchema, "interactive registry owner").parentSession;
+			} catch {
+				continue; // Nothing says this file belongs to this parent.
 			}
+			// A registry owned by this parent must not silently disappear.
+			if (owner === parentSession) throw new Error(`Unusable subagent run ${file}: ${String(error)}`, { cause: error });
 			continue;
 		}
 		if (registry.parentSession === parentSession && registry.children.some((child) => child.name === name))
@@ -236,8 +159,22 @@ export function findChildRegistry(
 	if (matches.length > 1) throw new Error(`Ambiguous subagent name: ${name}; use a run-qualified identifier`);
 	return matches[0] ?? null;
 }
+/**
+ * Checks that a run's saved records are well formed, not that its loadouts may
+ * still run. Every route that starts a child process (launch, resume, chain
+ * advance, child startup) checks the loadout against the installed extensions.
+ * Delivery, steering and question replies to a running attempt do not, so editing
+ * an extension never hides a result or blocks messages.
+ */
 export function loadRegistry(file: string): Registry {
-	return validateRegistry(readJson(file, RegistrySchema, "interactive registry"), file);
+	const registry = readJson(file, RegistrySchema, "interactive registry");
+	if (
+		registry.runId !== path.basename(path.dirname(file)) ||
+		registry.children.some((child) => child.attemptId !== child.loadoutSnapshot.attemptId) ||
+		(registry.chain !== undefined && !validChain(registry.chain))
+	)
+		throw new Error("Invalid interactive orchestration registry");
+	return registry;
 }
 export function setChain(file: string, chain: ChainState, parentSession = "unknown"): Registry {
 	return withRegistryLock(file, () => {

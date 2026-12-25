@@ -195,19 +195,37 @@ export type WatchRegistryOptions = {
 	file: string;
 	onCompletion?: (event: { child: ChildRecord; signal: TerminalSignal; registry: Registry }) => void;
 	onQuestion?: (event: { child: QuestionDelivery; question: Question["question"]; registry: Registry }) => void;
+	/** Called once per distinct failure until the registry loads again. */
+	onLoadFailure?: (event: { file: string; failure: string }) => void;
 	intervalMs?: number;
 };
 /** Watches one explicitly attached run; callers enforce parent ownership. No automatic startup scan. */
-export function watchRegistry({ file, onCompletion, onQuestion, intervalMs = 250 }: WatchRegistryOptions): {
+export function watchRegistry({
+	file,
+	onCompletion,
+	onQuestion,
+	onLoadFailure,
+	intervalMs = 250,
+}: WatchRegistryOptions): {
 	stop(): void;
 } {
 	let stopped = false;
+	let reportedFailure: string | undefined;
 	const tick = () => {
 		if (stopped || !fs.existsSync(file)) return;
 		let registry: Registry;
 		try {
 			registry = loadRegistry(file);
-		} catch {
+			reportedFailure = undefined;
+		} catch (error) {
+			const failure = String(error);
+			if (failure === reportedFailure) return;
+			try {
+				onLoadFailure?.({ file, failure });
+				reportedFailure = failure;
+			} catch {
+				/* Parent delivery failed; retry on the next watcher tick. */
+			}
 			return;
 		}
 		for (const child of registry.children) {

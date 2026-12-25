@@ -4,7 +4,13 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { recordActivity, readActivity } from "../extensions/interactive/activity.ts";
 import { formatStatus } from "../extensions/interactive/status.ts";
-import { ensureRegistry, loadRegistry, registryPath, updateChild } from "../extensions/interactive/registry.ts";
+import {
+	ensureRegistry,
+	findChildRegistry,
+	loadRegistry,
+	registryPath,
+	updateChild,
+} from "../extensions/interactive/registry.ts";
 import { watchRegistry, type WatchRegistryOptions } from "../extensions/interactive/recovery.ts";
 import {
 	atomicJsonWrite,
@@ -78,6 +84,15 @@ describe("interactive persistence primitives", () => {
 		expect(loadRegistry(file).children[0].state).toBe("waiting");
 		writeFileSync(file, "{}\n");
 		expect(() => loadRegistry(file)).toThrow(/Invalid interactive/);
+	});
+
+	it("names an unusable run only to the parent that owns it", () => {
+		const cwd = makeTmpDir("unusable-registry-");
+		const file = registryPath(cwd, "run-1");
+		const registry = ensureRegistry(file, "parent-session");
+		writeFileSync(file, JSON.stringify({ ...registry, children: [{ name: "worker-1" }] }));
+		expect(() => findChildRegistry(cwd, "parent-session", "worker-1")).toThrow(file);
+		expect(findChildRegistry(cwd, "another-parent", "worker-1")).toBeNull();
 	});
 
 	it.each([

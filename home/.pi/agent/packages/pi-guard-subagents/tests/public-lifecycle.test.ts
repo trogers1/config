@@ -20,7 +20,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { loadRegistry } from "../extensions/interactive/registry.ts";
+import { loadRegistry, registryPath } from "../extensions/interactive/registry.ts";
 import { singleModelProfile, writeModelProfiles } from "./fixtures/model-profiles.ts";
 import {
 	parseOrThrow,
@@ -36,6 +36,8 @@ import {
 	questionRecordPath,
 	type Question,
 	type ChildRecord,
+	type Registry,
+	type TerminalSignal,
 } from "../extensions/interactive/types.ts";
 import markerExtension from "./fixtures/marker-extension.ts";
 import reloadMarker from "./fixtures/reload-marker.ts";
@@ -65,8 +67,10 @@ import { incomingNotifications, MESSAGE_NOTIFICATION_TYPES } from "./support/mes
 import { authorityPath } from "../extensions/interactive/launcher.ts";
 import { parentSessionId } from "./helpers.ts";
 import {
+	APPROVED_PROVIDER_EXTENSIONS,
 	CLAUDE_BRIDGE_PROVIDER,
 	PROVIDER_DOCUMENTATION_BASENAMES,
+	PROVIDER_EXTENSION_ERRORS,
 } from "../extensions/interactive/provider-extensions.ts";
 import type * as Launcher from "../extensions/interactive/launcher.ts";
 import type * as LoadoutTypes from "../extensions/interactive/types.ts";
@@ -2271,6 +2275,178 @@ describe("installed Pi public orchestration lifecycle", () => {
 		}
 	}, 35_000);
 
+	it("delivers a child's result and messages other children after a provider extension changes", async () => {
+		const work = mkdtempSync(join(tmpdir(), "pi-guard-stale-run-"));
+		configureProjectAgent(work);
+		const staleName = "stale-worker";
+		const staleRunId = "stale-run";
+		const staleResult = "stale completion";
+		const siblingFirstTask = "SIBLING_FIRST";
+		const siblingSecondTask = "SIBLING_SECOND";
+		const siblingFirstResult = "sibling first";
+		const siblingSecondResult = "sibling second";
+		const unmatchedDigest = "0".repeat(64);
+		let staleMessaged = false;
+		let siblingMessaged = false;
+		let refusal: unknown;
+		let staleDelivered = false;
+		let serverFailure: Error | undefined;
+		const findLaunched = () => {
+			const root = join(work, ".pi", "orchestration");
+			const run = existsSync(root) ? readdirSync(root).find((entry) => entry !== staleRunId) : undefined;
+			const file = run ? registryPath(work, run) : undefined;
+			return file && existsSync(file) ? loadRegistry(file) : undefined;
+		};
+		/** A second run of this parent: its child finished after its provider changed. */
+		const seedStaleRun = ({ launched }: { launched: Registry }) => {
+			const child = launched.children[0];
+			if (!child) throw new Error("launched run has no child");
+			const file = registryPath(work, staleRunId);
+			const loadoutPath = join(work, ".pi", "orchestration", staleRunId, "loadout.json");
+			const loadoutSnapshot = {
+				...child.loadoutSnapshot,
+				model: `${CLAUDE_BRIDGE_PROVIDER}/${LOCAL_PROVIDER_MODEL_ID}`,
+				providerExtensions: [
+					{
+						provider: CLAUDE_BRIDGE_PROVIDER,
+						path: APPROVED_PROVIDER_EXTENSIONS[CLAUDE_BRIDGE_PROVIDER],
+						sha256: unmatchedDigest,
+					},
+				],
+			} satisfies ChildRecord["loadoutSnapshot"];
+			mkdirSync(join(work, ".pi", "orchestration", staleRunId), { recursive: true });
+			writeFileSync(loadoutPath, JSON.stringify(loadoutSnapshot));
+			writeFileSync(
+				`${loadoutPath}.terminal.json`,
+				JSON.stringify({
+					status: CHILD_STATES.completed,
+					attemptId: child.attemptId,
+					result: staleResult,
+				} satisfies TerminalSignal),
+			);
+			writeFileSync(
+				file,
+				JSON.stringify({
+					version: launched.version,
+					parentSession: launched.parentSession,
+					runId: staleRunId,
+					children: [
+						{
+							name: staleName,
+							attemptId: child.attemptId,
+							sessionId: randomUUID(),
+							paneId: null,
+							startedAt: child.startedAt,
+							task: child.task,
+							agent: child.agent,
+							loadoutPath,
+							// Only needs to be well formed: the provider check refuses first.
+							loadoutDigest: unmatchedDigest,
+							loadoutSnapshot,
+							authorityPath: authorityPath(staleRunId, staleName),
+							state: CHILD_STATES.active,
+							mode: child.mode,
+						},
+					],
+				} satisfies Registry),
+			);
+		};
+		const server = createServer(async (request, response) => {
+			try {
+				const body = await readJsonBody(request);
+				const serialized = JSON.stringify(messages(body));
+				if (!toolNames(body).includes("subagent"))
+					return text(response, serialized.includes(siblingSecondTask) ? siblingSecondResult : siblingFirstResult);
+				staleDelivered ||= serialized.includes(`${staleName}: completed`) && serialized.includes(staleResult);
+				if (toolResultCount(body) === 0)
+					return toolCall({
+						response,
+						name: "subagent",
+						args: {
+							agent: "worker",
+							task: siblingFirstTask,
+							cwd: work,
+							writes: ["src/**"],
+							agentScope: "project",
+							confirmProjectAgents: false,
+						},
+						id: "launch-sibling",
+					});
+				if (!staleMessaged && serialized.includes(siblingFirstResult)) {
+					const launched = findLaunched();
+					if (!launched) throw new Error("completion arrived without a registry");
+					seedStaleRun({ launched });
+					staleMessaged = true;
+					return toolCall({
+						response,
+						name: "subagent_message",
+						args: { name: staleName, message: "must not resume changed provider" },
+						id: "messagestale",
+					});
+				}
+				refusal ??= messages(body)
+					.filter(isRecord)
+					.find((message) => message.role === "tool" && message.tool_call_id === "messagestale")?.content;
+				if (refusal !== undefined && !siblingMessaged) {
+					const sibling = findLaunched()?.children[0];
+					if (!sibling) throw new Error("sibling disappeared from its registry");
+					siblingMessaged = true;
+					return toolCall({
+						response,
+						name: "subagent_message",
+						args: { name: sibling.name, message: siblingSecondTask },
+						id: "messagesibling",
+					});
+				}
+				return text(response, "parent waiting");
+			} catch (error) {
+				serverFailure = error instanceof Error ? error : new Error(String(error));
+				response.destroy();
+			}
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("local provider did not bind");
+		const agentDir = configureAgentDir(work, address.port);
+		const socket = `pi-guard-stale-${process.pid}`;
+		const session = socket;
+		sessions.push({ socket, session });
+		const command = [
+			`cd ${shellQuote(work)} &&`,
+			`PI_CODING_AGENT_DIR=${shellQuote(agentDir)}`,
+			`PI_GUARD_ACTIVE_PROFILE=${shellQuote("builtin:worker")}`,
+			"pi --no-extensions",
+			`-e ${shellQuote(join(process.cwd(), "extensions", "index.ts"))}`,
+			"--model local/deterministic --tools subagent,subagent_message",
+			shellQuote("STALE_RUN"),
+		].join(" ");
+		try {
+			execFileSync("tmux", ["-L", socket, "-f", "/dev/null", "new-session", "-d", "-s", session, "sh"]);
+			execFileSync("tmux", ["-L", socket, "send-keys", "-t", session, "-l", command]);
+			execFileSync("tmux", ["-L", socket, "send-keys", "-t", session, "Enter"]);
+			const sibling = await waitFor(
+				() => {
+					if (serverFailure) throw serverFailure;
+					const child = findLaunched()?.children[0];
+					return staleDelivered && child?.result === siblingSecondResult && child.delivered ? child : undefined;
+				},
+				"stale delivery and sibling resume",
+				25_000,
+			);
+			expect(sibling.state).toBe(CHILD_STATES.completed);
+			expect(refusal).toBe(PROVIDER_EXTENSION_ERRORS.contentChanged);
+			// The refused child stays finished: no new attempt and no pane.
+			expect(loadRegistry(registryPath(work, staleRunId)).children[0]).toMatchObject({
+				state: CHILD_STATES.completed,
+				result: staleResult,
+				paneId: null,
+			});
+		} finally {
+			await closeProvider(server);
+			rmSync(work, { recursive: true, force: true });
+		}
+	}, 35_000);
+
 	it("keeps parallel panes evenly horizontal through staggered exits and advances a chain exactly once", async () => {
 		const work = mkdtempSync(join(tmpdir(), "pi-guard-orchestration-"));
 		configureProjectAgent(work);
@@ -3168,7 +3344,7 @@ describe("installed Pi public orchestration lifecycle", () => {
 				const original = existsSync(file) ? readFileSync(file, "utf8") : undefined;
 				writeFileSync(file, `${original ?? "export const addedModule = true;"}\n// changed after approval\n`);
 				expect(() => launcher.validateResumeLoadout({ file: loadoutPath })).toThrow(
-					/provider extension content changed/,
+					PROVIDER_EXTENSION_ERRORS.contentChanged,
 				);
 				if (original === undefined) rmSync(file);
 				else writeFileSync(file, original);
@@ -3338,7 +3514,7 @@ describe("installed Pi public orchestration lifecycle", () => {
 				const approvedSource = readFileSync(file, "utf8");
 				writeFileSync(file, `${approvedSource}\n// changed after approval\n`);
 				expect(() => launcher.validateResumeLoadout({ file: loadoutPath })).toThrow(
-					/provider extension content changed/,
+					PROVIDER_EXTENSION_ERRORS.contentChanged,
 				);
 				expect(() =>
 					launcher.buildChildCommand({
@@ -3348,7 +3524,7 @@ describe("installed Pi public orchestration lifecycle", () => {
 						task: "must not run",
 						loadoutPath,
 					}),
-				).toThrow(/provider extension content changed/);
+				).toThrow(PROVIDER_EXTENSION_ERRORS.contentChanged);
 				writeFileSync(file, approvedSource);
 				expect(launcher.validateResumeLoadout({ file: loadoutPath })).toEqual(loadout);
 			}
@@ -3451,13 +3627,12 @@ describe("installed Pi public orchestration lifecycle", () => {
 						id: "rejectchangedprovider",
 					});
 				}
-				// Public resume rejects the registry whose saved provider identity
-				// changed. Lower-level command tests assert the content-change cause.
+				// Public resume rejects the child whose saved provider identity changed.
 				// Correlate the refusal with this resume call, not unrelated turns.
 				resumeRejected = messages(body).some((message) => {
 					if (!isRecord(message) || message.role !== "tool" || message.tool_call_id !== "rejectchangedprovider")
 						return false;
-					return message.content === "Invalid interactive orchestration registry";
+					return message.content === PROVIDER_EXTENSION_ERRORS.contentChanged;
 				});
 				return text(response, resumeRejected ? "changed provider resume rejected" : "waiting for child");
 			} catch (error) {

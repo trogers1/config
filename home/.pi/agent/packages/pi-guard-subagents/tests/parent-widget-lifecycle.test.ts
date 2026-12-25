@@ -93,4 +93,33 @@ describe("parent subagent widget lifecycle", () => {
 		expect(sendMessage).not.toHaveBeenCalled();
 		expect(setWidget).not.toHaveBeenCalled();
 	});
+
+	it("tells the parent once each time a run becomes unusable", async () => {
+		const cwd = makeTmpDir("unusable-run-");
+		const file = join(cwd, "registry.json");
+		const sessionId = "parent-session";
+		const registry = ensureRegistry(file, sessionId);
+		const sendMessage = vi.fn<ExtensionAPI["sendMessage"]>();
+		const watchers: Parameters<typeof attachParentRegistry>[0]["watchers"] = new Map();
+		const ctx = {
+			hasUI: false,
+			cwd,
+			sessionManager: { getSessionId: () => sessionId },
+			ui: { notify: vi.fn() },
+		};
+		attachParentRegistry({ file, ctx, events: createEventBus(), sendMessage, watchers });
+		try {
+			for (const reports of [1, 2]) {
+				atomicJsonWrite(file, { ...registry, children: "corrupt" });
+				await wait({ milliseconds: 700 });
+				expect(sendMessage).toHaveBeenCalledTimes(reports);
+				expect(sendMessage.mock.lastCall?.[0].content).toContain(file);
+				atomicJsonWrite(file, registry);
+				await wait({ milliseconds: 350 });
+			}
+			expect(sendMessage).toHaveBeenCalledTimes(2);
+		} finally {
+			stopParentRegistryWatchers({ watchers });
+		}
+	});
 });

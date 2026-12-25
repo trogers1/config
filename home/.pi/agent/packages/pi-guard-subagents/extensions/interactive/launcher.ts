@@ -15,6 +15,8 @@ import { addChild, loadRegistry, registryPath, updateChild } from "./registry.ts
 import {
 	atomicJsonWrite,
 	questionPointerPath,
+	parseOrThrow,
+	RunIdSchema,
 	validateLoadout,
 	type ChildRecord,
 	type GuardedInteractiveLoadout,
@@ -56,7 +58,7 @@ function digestLoadout(loadout: GuardedInteractiveLoadout): string {
 		.digest("hex");
 }
 export function authorityPath(runId: string, name: string): string {
-	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId)) throw new Error("Invalid orchestration run ID");
+	parseOrThrow(RunIdSchema, runId, "orchestration run ID");
 	return path.join(os.homedir(), ".pi", "agent", "pi-guard-subagents-authority", `${runId}-${name}.json`);
 }
 export function chainAuthorityPath(runId: string, step: number): string {

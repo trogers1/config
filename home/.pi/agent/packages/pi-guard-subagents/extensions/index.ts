@@ -417,6 +417,17 @@ export function attachParentRegistry({
 				{ deliverAs: "followUp", triggerTurn: true },
 			);
 		},
+		onLoadFailure: ({ file: unusable, failure }) => {
+			sendMessage(
+				{
+					customType: "subagent_run_failure",
+					content: `Subagent results cannot be delivered: ${unusable} is unusable (${failure})`,
+					display: true,
+					details: { file: unusable, failure },
+				},
+				{ deliverAs: "followUp", triggerTurn: true },
+			);
+		},
 	});
 	watchers.set(key, watcher);
 }

@@ -15,7 +15,11 @@ import {
 	REQUIRED_CHILD_RUNTIME_PATH,
 	type GuardedInteractiveLoadout,
 } from "../extensions/interactive/types.ts";
-import { CLAUDE_BRIDGE_PROVIDER, resolveProviderExtensions } from "../extensions/interactive/provider-extensions.ts";
+import {
+	CLAUDE_BRIDGE_PROVIDER,
+	PROVIDER_EXTENSION_ERRORS,
+	resolveProviderExtensions,
+} from "../extensions/interactive/provider-extensions.ts";
 import { LOCAL_PROVIDER_MODEL_ID } from "./fixtures/local-provider.ts";
 import { postureEnvironmentVariable, postureOff } from "../../pi-guard/modules/posture.ts";
 import {
@@ -59,7 +63,7 @@ describe("interactive child loadout boundary", () => {
 		const model = `${CLAUDE_BRIDGE_PROVIDER}/${LOCAL_PROVIDER_MODEL_ID}`;
 		expect(() => resolveProviderExtensions({ model, events })).toThrow(/active parent-approved adapter/);
 		expect(() => validateLoadout({ value: loadout({ overrides: { model } }) })).toThrow(
-			/does not match explicit model/,
+			PROVIDER_EXTENSION_ERRORS.modelMismatch,
 		);
 		expect(() => resolveProviderExtensions({ model: CLAUDE_BRIDGE_PROVIDER, events })).toThrow(/explicit/);
 	});

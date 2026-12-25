@@ -85,7 +85,7 @@ export const ChildRecordSchema = Type.Object({
 	task: Type.String(),
 	agent: Type.String(),
 	loadoutPath: Type.String(),
-	loadoutDigest: Type.String(),
+	loadoutDigest: ExtensionIdentitySchema.properties.sha256,
 	loadoutSnapshot: GuardedInteractiveLoadoutSchema,
 	authorityPath: Type.String(),
 	state: ChildStateSchema,
@@ -125,14 +125,18 @@ const ChainStateSchema = Type.Object({
 	failed: Type.Boolean(),
 });
 export type ChainState = Static<typeof ChainStateSchema>;
+/** A run ID names the run's directory, so it must stay a single safe path segment. */
+export const RunIdSchema = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" });
 export const RegistrySchema = Type.Object({
 	version: Type.Literal(1),
 	parentSession: Type.String(),
-	runId: Type.String(),
+	runId: RunIdSchema,
 	children: Type.Array(ChildRecordSchema),
 	chain: Type.Optional(ChainStateSchema),
 });
 export type Registry = Static<typeof RegistrySchema>;
+/** Just enough of a registry to tell whose it is when the rest is invalid. */
+export const RegistryOwnerSchema = Type.Pick(RegistrySchema, ["parentSession"]);
 const PermissionBlockSchema = Type.Object({ toolName: Type.String(), text: Type.String() });
 const ObservedToolCallSchema = Type.Object({
 	toolName: Type.String(),

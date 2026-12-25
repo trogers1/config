@@ -331,9 +331,13 @@ Mismatched or malformed reply records fail loudly rather than being ignored or
 satisfying another question.
 
 For integrations using the exported watcher helper, `watchRegistry` now takes
-one options object (`{ file, onCompletion, onQuestion, intervalMs }`). Its callbacks
-also take one event object: `{ child, signal, registry }` for completion and
-`{ child, question, registry }` for a question.
+one options object
+(`{ file, onCompletion, onQuestion, onLoadFailure, intervalMs }`). Its callbacks
+also take one event object: `{ child, signal, registry }` for completion,
+`{ child, question, registry }` for a question, and `{ file, failure }` when the
+registry cannot be loaded. The parent receives that last one as a message, once
+per distinct failure, because the run's results cannot be delivered until it is
+fixed.
 
 Every result ends with metadata lines the orchestrator uses:
 
@@ -539,7 +543,9 @@ unless the session was interrupted.
   symlinks, special files, and other non-`.ts` files in the production extension
   tree are rejected. After an intentional
   adapter/lock update, launch a newly approved child instead of resuming the old
-  loadout.
+  loadout. The old child's result is still delivered, and other children in the
+  session can still be messaged. A child that is still running can also be steered
+  or answered; only starting a new attempt is refused.
 - Project-local agents (`.pi/agents/`) are repo-controlled prompts; they're only
   loaded with `agentScope: "project"`/`"all"` and prompt for confirmation by
   default.

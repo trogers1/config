@@ -7,6 +7,10 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 export const CLAUDE_BRIDGE_PROVIDER = "claude-bridge";
+export const PROVIDER_EXTENSION_ERRORS = Object.freeze({
+	modelMismatch: "Invalid guarded interactive loadout: provider extension does not match explicit model",
+	contentChanged: "Invalid guarded interactive loadout: provider extension content changed or path is unapproved",
+});
 export const PROVIDER_DOCUMENTATION_BASENAMES = Object.freeze(["README.md"]);
 const approvalSource = fileURLToPath(import.meta.url);
 // Reviewed code only. Neither model inputs nor environment variables supply paths.
@@ -182,11 +186,11 @@ export function validateProviderExtensions({
 }): void {
 	const provider = selectedProvider({ model });
 	if (provider === CLAUDE_BRIDGE_PROVIDER ? extensions.length !== 1 : extensions.length !== 0)
-		throw new Error("Invalid guarded interactive loadout: provider extension does not match explicit model");
+		throw new Error(PROVIDER_EXTENSION_ERRORS.modelMismatch);
 	for (const extension of extensions) {
 		const expected = snapshot({ provider: extension.provider });
 		if (extension.path !== expected.path || extension.sha256 !== expected.sha256)
-			throw new Error("Invalid guarded interactive loadout: provider extension content changed or path is unapproved");
+			throw new Error(PROVIDER_EXTENSION_ERRORS.contentChanged);
 	}
 }
 
