@@ -1,7 +1,7 @@
 ---
 name: worker-opus
 description: General-purpose implementation agent with full capabilities and isolated context
-model: claude-bridge/opus
+model: claude-bridge/claude-opus-5-6
 profile: builtin:worker
 ---
 

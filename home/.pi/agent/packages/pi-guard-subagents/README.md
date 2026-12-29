@@ -205,9 +205,9 @@ process's model profile at launch (see below). A `model:` with one `*` in the
 id, such as `openai/gpt-*-sol`, resolves at launch to the catalog model whose
 `*` part is the highest numeric version (`gpt-6.2-sol` over `gpt-6.1-sol`);
 ids with other text there, like `-healthcare` variants, never match, and no
-match stops the launch. `worker-sol` uses this; `worker-opus` already follows
-the newest Opus through the `claude-bridge/opus` alias. To change a
-model or prompt, either edit the files here or drop a same-named file into
+match stops the launch. `worker-sol` uses this; `worker-opus` pins
+`claude-bridge/claude-opus-5-6` because the Claude CLI's `opus` alias still
+lags Pi's catalog. To change a model or prompt, either edit the files here or drop a same-named file into
 `~/.pi/agent/agents/` (user agents override builtins). Project-local agents live
 in `.pi/agents/` and require `agentScope: "project"` or `"all"` plus a
 confirmation prompt.
