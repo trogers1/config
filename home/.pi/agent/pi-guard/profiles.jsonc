@@ -605,31 +605,31 @@
           },
           {
             "pattern": "bash tests/**",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "bash -n **",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "python3 tests/**",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "pi --help",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "claude --help",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "-v *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "jira-ticket *",
-            "decision": "allow"
+            "decision": "allow",
           },
         ],
       },
@@ -928,19 +928,19 @@
           },
           {
             "pattern": "dev tree *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "-v dev",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "pg_dump --version",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "psql --version",
-            "decision": "allow"
+            "decision": "allow",
           },
           // /learn crosses from the source checkout to the config repo and
           // creates a worktree there. Only the no-argument launcher runs
@@ -953,45 +953,105 @@
           },
           {
             "pattern": "dev *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "git symbolic-ref --quiet --short HEAD",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "git check-ref-format --branch *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "sidecar *",
-            "decision": "allow"
+            "decision": "allow",
           },
           // Chromium needs mach-register, which the kernel sandbox can't grant.
           // run-local.sh forwards arguments after "--" to the e2e runner, so each
           // form is allowed bare and with literal runner arguments (" -- *"); the
           // tail never reaches npm's own options. The
           // ADR479_TENANT_ORG_ACCESS forms can go once ADR-479 merges.
-          { "pattern": "npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *", "cwd": "~/Code/mcp/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
-          { "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *", "cwd": "~/Code/mcp-worktrees/**", "decision": "allow", "sandbox": "off" },
+          {
+            "pattern": "npm run dashboard:e2e",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "npm run dashboard:e2e",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=true npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
+          {
+            "pattern": "ADR479_TENANT_ORG_ACCESS=false npm run dashboard:e2e -- *",
+            "cwd": "~/Code/mcp-worktrees/**",
+            "decision": "allow",
+            "sandbox": "off",
+          },
         ],
         "ask_user_question": [
           {
             "decision": "allow",
             "match": {
-              "question": "*"
-            }
-          }
+              "question": "*",
+            },
+          },
         ],
       },
       "readPaths": [
@@ -1020,30 +1080,22 @@
         {
           "pattern": "/Users/taylor.rogers/bin/dev",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
+          "contexts": ["read"],
         },
         {
           "pattern": "/Users/taylor.rogers/bin/dev *",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
+          "contexts": ["read"],
         },
         {
           "pattern": "/Users/taylor.rogers/Code/config/tmux_and_worktrees/bin/**",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
+          "contexts": ["read"],
         },
         {
           "pattern": "/Users/taylor.rogers/.pi/**",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
+          "contexts": ["read"],
         },
       ],
       "writePaths": [
@@ -1076,7 +1128,11 @@
     },
     "performance-review": {
       "description": "Performance review profile with GitHub and GitLab access.",
-      "extends": ["builtin:default", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
+      "extends": [
+        "builtin:default",
+        "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
+      ],
       "sandbox": {
         "network": "allow",
         "extraWritePaths": ["~/.local/state/dev"],
@@ -1102,7 +1158,11 @@
     },
     "socrates": {
       "description": "Read-only Socratic coaching profile.",
-      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
+      "extends": [
+        "builtin:read-only",
+        "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
+      ],
       "sandbox": {
         "extraWritePaths": ["~/.local/state/dev"],
       },
@@ -1118,13 +1178,11 @@
       "color": "yellow",
       "tools": {
         "bash": [
-          
-          
           {
             "pattern": "make *",
             "decision": "allow",
           },
-          
+
           {
             "pattern": "GOTOOLCHAIN=local go test *",
             "decision": "allow",
@@ -1139,40 +1197,30 @@
         {
           "pattern": "~/**/homebrew-tap",
           "decision": "allow",
-          "contexts": [
-            "ls"
-          ]
+          "contexts": ["ls"],
         },
         {
           "pattern": "../homebrew-tap",
           "decision": "allow",
-          "contexts": [
-            "ls"
-          ]
+          "contexts": ["ls"],
         },
         {
           "pattern": "~/**/homebrew-tap/**",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
+          "contexts": ["read"],
         },
         {
           "pattern": "~/*/homebrew-tap/**",
           "decision": "allow",
-          "contexts": [
-            "read"
-          ]
-        }
+          "contexts": ["read"],
+        },
       ],
       "writePaths": [
         {
           "pattern": "../homebrew-tap/**",
           "decision": "allow",
-          "contexts": [
-            "write"
-          ]
-        }
+          "contexts": ["write"],
+        },
       ],
     },
     "mcp-worktrees": {
@@ -1181,10 +1229,7 @@
       "extends": ["mcp"],
       "color": "yellow",
       "sandbox": {
-        "extraWritePaths": [
-          "~/Code/mcp/.git",
-          "~/Code/mcp-worktrees",
-        ],
+        "extraWritePaths": ["~/Code/mcp/.git", "~/Code/mcp-worktrees"],
       },
     },
     "config-maintenance-committer": {
@@ -1197,10 +1242,7 @@
     "config-maintenance-dep-man": {
       "description": "config-maintenance with dependency mutations allowed",
       "emoji": "📦",
-      "extends": [
-        "config-maintenance",
-        "ruleset:deps-mutations-allow",
-      ],
+      "extends": ["config-maintenance", "ruleset:deps-mutations-allow"],
       "color": "yellow",
     },
     "mcp-committer": {
@@ -1218,34 +1260,34 @@
         "bash": [
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/ltc%2Fask-lightcast-ai%2Fmcp/jobs/*'",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*' --jq *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*/pipelines?**' --jq *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*'",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/merge_requests/*/pipelines?*'",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "glab api --hostname gitlab.economicmodeling.com 'projects/3557/jobs/*/trace' *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "npx jest*",
             "decision": "deny",
-            "guidance": "Use local commands, not `npx`. E.g. use `npm test` NOT `npx jest`"
-          }
-        ]
+            "guidance": "Use local commands, not `npx`. E.g. use `npm test` NOT `npx jest`",
+          },
+        ],
       },
     },
     "sidecar-comments-committer": {
@@ -1267,78 +1309,74 @@
         "bash": [
           {
             "pattern": "CI=true npm test -- *",
-            "decision": "allow"
+            "decision": "allow",
           },
           {
             "pattern": "CI=true npm run test:watch -- *",
-            "decision": "allow"
-          }
-        ]
+            "decision": "allow",
+          },
+        ],
       },
     },
     "sidecar-comments-implement-only": {
       "description": "No test files, implementation only",
       "emoji": "✍️",
-      "extends": [
-        "sidecar-comments"
-      ],
+      "extends": ["sidecar-comments"],
       "readPaths": [
         {
           "pattern": "**/tests/**",
-          "decision": "deny"
-        }
+          "decision": "deny",
+        },
       ],
       "writePaths": [
         {
           "pattern": "**/tests/**",
-          "decision": "deny"
-        }
-      ]
+          "decision": "deny",
+        },
+      ],
     },
     "mcp-dep-manager": {
       "description": "Dependency installation and management",
       "emoji": "📦",
-      "extends": [
-        "mcp",
-        "builtin:deps-mutator"
-      ],
-      "color": "yellow"
+      "extends": ["mcp", "builtin:deps-mutator"],
+      "color": "yellow",
     },
     "yolo fire": {
       "description": "Read-only profile with a narrow exception for Auth0 environment variable files.",
-      "extends": ["builtin:read-only", "customruleset:infra-mutation-deny", "customruleset:jira-ticket-only"],
+      "extends": [
+        "builtin:read-only",
+        "customruleset:infra-mutation-deny",
+        "customruleset:jira-ticket-only",
+      ],
       "emoji": "😱",
       "color": "red",
       "protectedPathRules": [
         {
           "pattern": "terraform/auth0/envs/*.tfvars",
-          "decision": "allow"
-        }
+          "decision": "allow",
+        },
       ],
       "readPaths": [
         {
           "pattern": "terraform/auth0/envs/*.tfvars",
           "decision": "allow",
-          "contexts": ["read"]
-        }
+          "contexts": ["read"],
+        },
       ],
       "writePaths": [
         {
           "pattern": "terraform/auth0/envs/*.tfvars",
           "decision": "allow",
-          "contexts": ["edit", "write"]
-        }
-      ]
+          "contexts": ["edit", "write"],
+        },
+      ],
     },
     "config-maintenance-git-full": {
       "description": "Git full perms for the config profile",
       "emoji": "🔥",
-      "extends": [
-        "config-maintenance",
-        "builtin:git-full"
-      ],
+      "extends": ["config-maintenance", "builtin:git-full"],
       "color": "red",
-      "sandbox": false
+      "sandbox": false,
     },
     "writer-audio-notes": {
       "description": "writer-audio-notes: runs the disk-image and native E2E tests outside the kernel sandbox",
@@ -1374,11 +1412,30 @@
     "writer-audio-notes-committer": {
       "description": "git capable writer",
       "emoji": "✍️",
+      "extends": ["writer-audio-notes", "builtin:committer"],
+      "color": "yellow",
+    },
+    "writer-audio-notes-dep-man": {
+      "description": "Dependency installation",
+      "emoji": "📦",
+      "extends": ["writer-audio-notes", "builtin:deps-mutator"],
+      "directoryGlobs": ["/Users/taylor.rogers/Code/dev"],
+      "color": "yellow",
+      "sandbox": false,
+    },
+    "config-maintenance-dep-man-git-full": {
+      "description": "git and dep management",
+      "emoji": "😱",
       "extends": [
-        "writer-audio-notes",
-        "builtin:committer"
+        "config-maintenance",
+        "builtin:deps-mutator",
+        "builtin:git-full",
       ],
-      "color": "yellow"
+      "directoryGlobs": [
+        "/Users/taylor.rogers/Code/config-worktrees/guard-phase4-daemon-807067",
+      ],
+      "color": "red",
+      "sandbox": false,
     },
   },
 }
