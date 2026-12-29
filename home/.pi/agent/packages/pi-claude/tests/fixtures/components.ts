@@ -1,31 +1,34 @@
 import {
+  type Plugin,
   COMPONENT_LIMITS,
   ComponentInventorySchema,
   DISABLED_PLUGINS,
   DISABLED_SKILLS,
-  EASEL_PLUGIN,
-  PRIVACY_DEFAULT_PLUGIN,
-  SECURITY_DEFAULT_PLUGIN,
-  PrivacyDefaultPluginSchema,
-  SecurityDefaultPluginSchema,
-  VERBS_PLUGIN,
+  NATIVE_REGISTRY_SENTINEL_PATH,
 } from "../../extensions/components.ts";
 import { parseOrThrow } from "../../extensions/validation.ts";
 
-const approvedPlugin = parseOrThrow({
-  schema: SecurityDefaultPluginSchema,
-  value: SECURITY_DEFAULT_PLUGIN,
-  source: "approved native plugin fixture",
-});
-const privacyPlugin = parseOrThrow({
-  schema: PrivacyDefaultPluginSchema,
-  value: PRIVACY_DEFAULT_PLUGIN,
-  source: "approved native privacy plugin fixture",
-});
+function builtin({ name }: { name: string }): Plugin {
+  return { name, source: `${name}@builtin`, path: NATIVE_REGISTRY_SENTINEL_PATH };
+}
+export const SECURITY_DEFAULT_PLUGIN = builtin({ name: "cc-plugin-sec-default" });
+export const PRIVACY_DEFAULT_PLUGIN = builtin({ name: "cc-plugin-privacy" });
+export const EASEL_PLUGIN = builtin({ name: "cc-plugin-easel" });
+const VERBS_PLUGIN = builtin({ name: "cc-plugin-verbs" });
+const approvedPlugin = SECURITY_DEFAULT_PLUGIN;
+const privacyPlugin = PRIVACY_DEFAULT_PLUGIN;
 export const approvedInventories = [
   { label: "empty", rawInit: { plugins: [], skills: [] } },
   ...[
     [EASEL_PLUGIN],
+    [
+      SECURITY_DEFAULT_PLUGIN,
+      PRIVACY_DEFAULT_PLUGIN,
+      builtin({ name: "cc-plugin-flag-gate" }),
+      builtin({ name: "cc-plugin-flag" }),
+      VERBS_PLUGIN,
+    ],
+    [builtin({ name: "cc-plugin-future-42" })],
     [PRIVACY_DEFAULT_PLUGIN, EASEL_PLUGIN],
     [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN],
     [SECURITY_DEFAULT_PLUGIN, PRIVACY_DEFAULT_PLUGIN, EASEL_PLUGIN],
@@ -47,26 +50,14 @@ export const approvedInventories = [
   {
     label: "native privacy singleton with manifest version",
     rawInit: {
-      plugins: [
-        parseOrThrow({
-          schema: PrivacyDefaultPluginSchema,
-          value: { ...privacyPlugin, version: "native-build.1" },
-          source: "versioned native privacy plugin fixture",
-        }),
-      ],
+      plugins: [{ ...privacyPlugin, version: "native-build.1" }],
       skills: [],
     },
   },
   {
     label: "native singleton with manifest version",
     rawInit: {
-      plugins: [
-        parseOrThrow({
-          schema: SecurityDefaultPluginSchema,
-          value: { ...approvedPlugin, version: "native-build.1" },
-          source: "versioned native plugin fixture",
-        }),
-      ],
+      plugins: [{ ...approvedPlugin, version: "native-build.1" }],
       skills: [],
     },
   },
@@ -149,6 +140,16 @@ export const rejectedInventories: { label: string; rawInit: Record<string, unkno
     label: "unknown builtin suffix",
     rawInit: { plugins: [{ name: "unknown", source: "unknown@builtin", path: plugin.path }] },
   },
+  ...[
+    "cc-plugin-",
+    "cc-plugin--flag",
+    "cc-plugin-Flag",
+    "cc-plugin-flag/other",
+    "cc-plugin-flag@builtin",
+  ].map((name) => ({
+    label: `invalid builtin name ${name}`,
+    rawInit: { plugins: [builtin({ name })], skills: [] },
+  })),
   ...Object.keys(DISABLED_PLUGINS).map((source) => ({
     label: `managed-forced additional ${source}`,
     rawInit: {

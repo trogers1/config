@@ -2,16 +2,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { SDK_SETTINGS_ISOLATION } from "../extensions/sdk-options.ts";
+import { COMPONENT_LIMITS, DISABLED_PLUGINS, DISABLED_SKILLS } from "../extensions/components.ts";
+import { PROMPT, PROTECTED_CONTENT, WRITE_ARGS } from "./contract.ts";
 import {
-  COMPONENT_LIMITS,
-  DISABLED_PLUGINS,
-  DISABLED_SKILLS,
+  approvedInventories,
+  rejectedInventories,
   EASEL_PLUGIN,
   PRIVACY_DEFAULT_PLUGIN,
   SECURITY_DEFAULT_PLUGIN,
-} from "../extensions/components.ts";
-import { PROMPT, PROTECTED_CONTENT, WRITE_ARGS } from "./contract.ts";
-import { approvedInventories, rejectedInventories } from "./fixtures/components.ts";
+} from "./fixtures/components.ts";
 import { configureFake, observations } from "./fixtures/fake-sdk.ts";
 import { failureCategory } from "./fixtures/provider-diagnostics.ts";
 import { createTestSession, lastAssistant } from "./fixtures/session.ts";

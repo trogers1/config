@@ -101,7 +101,7 @@ fail the turn there too.
 
 The owned MCP server already registers short Pi names (for example `bash`).
 Claude CLI qualifies them as `mcp__pi__bash` on its model-facing wire; registering
-prefixed server names would double-prefix them. The installed SDK 0.3.341
+prefixed server names would double-prefix them. SDK 0.3.341
 `McpSdkServerConfig` exposes no prefix-removal option. Its `toolAliases` option
 redirects lookup, not advertised names, and is deliberately **not enabled**:
 unadvertised calls must never become executable Pi aliases. Identical short
@@ -141,17 +141,16 @@ model tool requests into real Pi tools and pi-guard; MCP itself does not perform
 the actions. Authentication, session identity, tool and MCP ownership checks all
 remain fail-closed.
 
-Initialization must advertise **no skills**. Plugins may be any combination
-(including empty) of these explicitly approved exact name/source pairs:
-
-- `cc-plugin-sec-default` / `cc-plugin-sec-default@builtin`
-- `cc-plugin-privacy` / `cc-plugin-privacy@builtin`
-- `cc-plugin-easel` / `cc-plugin-easel@builtin`
-- `cc-plugin-verbs` / `cc-plugin-verbs@builtin`
+Initialization must advertise **no skills**. The bridge trusts the installed CLI's
+native `cc-plugin-*` namespace, including new built-ins such as `cc-plugin-flag`
+and `cc-plugin-flag-gate`, except for explicitly disabled plugins below. Names
+must have one or more lowercase ASCII alphanumeric segments separated by single
+hyphens after the prefix. Source must be exactly `<name>@builtin`. This accepts
+new native hooks without individual review, not new tools, skills or MCP servers.
 
 Each requires path exactly `builtin` (the native registry sentinel, not a
 filesystem path). An optional version is bounded and informational only, never
-proof of provenance. Duplicate names, unknown plugins, missing/foreign sources,
+proof of provenance. Duplicate names, out-of-namespace or disabled plugins, missing/foreign sources,
 wrong paths, extra record fields and malformed inventories reject before Pi tool
 execution. There is no general `@builtin` whitelist. Rejection errors show the
 complete schema-bounded, escaped name/source inventory with per-record
