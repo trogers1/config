@@ -1437,5 +1437,54 @@
       "color": "red",
       "sandbox": false,
     },
+    "assistant": {
+      "description": "Assistant development general",
+      "emoji": "🤖",
+      "extends": [
+        "mcp"
+      ],
+      "directoryGlobs": [
+        "/Users/taylorrogers/code/assistant"
+      ],
+      "color": "green",
+      "readPaths": [
+        {
+          "pattern": "~/.config/assistant/**",
+          "decision": "allow"
+        },
+        {
+          "pattern": "~/.config/assistant-test/**",
+          "decision": "allow"
+        }
+      ],
+      "writePaths": [
+        {
+          "pattern": "~/.config/assistant-test/**",
+          "decision": "allow"
+        },
+        {
+          "pattern": "~/.config/assistant/**",
+          "decision": "allow"
+        }
+      ]
+    },
+    "assistant-committer": {
+      "description": "Commits for assistant",
+      "emoji": "⚠️",
+      "extends": [
+        "assistant",
+        "builtin:committer"
+      ],
+      "color": "yellow"
+    },
+    "assistant-git-full": {
+      "description": "git full for assistant repo",
+      "emoji": "🔥",
+      "extends": [
+        "assistant",
+        "builtin:git-full"
+      ],
+      "color": "red"
+    },
   },
 }
