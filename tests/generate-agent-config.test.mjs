@@ -186,7 +186,7 @@ try {
   generate({ args: ["--check"] });
   // Pi resolves the tier per process; Claude gets its fixed model for the tier.
   assert.match(readFileSync(join(fixture, "home/.pi/agent/packages/pi-guard-subagents/agents/fixture-agent.md"), "utf8"), /^tier: default$/m);
-  assert.match(readFileSync(join(fixture, "home/.claude/agents/fixture-agent.md"), "utf8"), /^model: opus$/m);
+  assert.match(readFileSync(join(fixture, "home/.claude/agents/fixture-agent.md"), "utf8"), /^model: claude-opus-5-6$/m);
   const generatedOwnership = JSON.parse(readFileSync(ownershipPath, "utf8"));
   assert.ok(generatedOwnership.every((path) => !path.includes("\\")), "persisted ownership must use POSIX separators");
   assert.ok(generatedOwnership.includes(`home/.claude/skills/${snippet.id}`), "snippet ownership must identify its directory on every platform");

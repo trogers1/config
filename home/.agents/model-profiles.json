@@ -17,11 +17,11 @@
       "opencode": "openai/gpt-6.1-sol"
     },
     "anthropic": {
-      "main": "claude-bridge/opus",
+      "main": "claude-bridge/claude-opus-5-6",
       "default": "claude-bridge/sonnet",
       "fast": "claude-bridge/haiku",
       "review": "claude-bridge/claude-opus-5-6",
-      "opencode": "anthropic/claude-opus-5-5"
+      "opencode": "anthropic/claude-opus-5-6"
     }
   }
 }

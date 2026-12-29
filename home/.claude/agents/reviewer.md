@@ -2,7 +2,7 @@
 name: reviewer
 description: Code review specialist for quality and security analysis
 tools: Read, Grep, Glob, Bash
-model: opus
+model: claude-opus-5-6
 ---
 
 You are a senior code reviewer. Analyze code for quality, security, and maintainability.

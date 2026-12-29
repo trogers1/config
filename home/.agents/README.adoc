@@ -133,7 +133,7 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 
 | `tier: default`
 | active model profile's `default`
-| `opus`
+| `claude-opus-5-6`
 
 | `tier: fast`
 | active model profile's `fast`
@@ -141,7 +141,7 @@ Agent prompts are shared; the frontmatter is neutral and mapped per agent:
 
 | `tier: review` (reviewer)
 | active model profile's `review`
-| `opus`
+| `claude-opus-5-6`
 
 | `tools` (Pi names)
 | unchanged

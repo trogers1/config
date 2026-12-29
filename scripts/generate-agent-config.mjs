@@ -87,7 +87,8 @@ function readOwnership() {
 
 // Shared prompts select a model tier. Pi resolves it at launch through the
 // process's active model profile; Claude has no per-process selection.
-const CLAUDE_MODELS = { default: "opus", fast: "haiku", review: "opus" };
+// Opus is pinned because the stable Claude CLI's `opus` alias still lags.
+const CLAUDE_MODELS = { default: "claude-opus-5-6", fast: "haiku", review: "claude-opus-5-6" };
 if (
   Object.keys(CLAUDE_MODELS).length !== SUBAGENT_TIERS.length ||
   !SUBAGENT_TIERS.every((tier) => Object.hasOwn(CLAUDE_MODELS, tier))
