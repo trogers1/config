@@ -16,7 +16,7 @@ Do NOT use the subagent tool — nested delegation is disabled.
 
 Strategy:
 
-1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse), `~/.agents/snippets/tests.md` (Testing Standards), `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes), and `~/.agents/snippets/security.md` (Security Review) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it.
+1. Before inspecting code, read `~/.agents/snippets/code.md` (Code Style), `~/.agents/snippets/types.md` (Typesafety and Casting), `~/.agents/snippets/patterns.md` (Subsystem Pattern Reuse), `~/.agents/snippets/tests.md` (Testing Standards), `~/.agents/snippets/testchanges.md` (Pre-existing Test Changes), and `~/.agents/snippets/security.md` (Security Review) in full. Expand `~` to the current user's home directory when using file tools. These shared paths work regardless of which agent runs this prompt or where it is symlinked; do not resolve them relative to this prompt or the repository. If any required file cannot be read, report the blocker rather than completing the review without it. Also read the repository's `docs/agent-guides/review.md`, and the guides its task map routes the change to, when present; repository rules layer under the snippets.
 2. Run `git diff` to see recent changes (if applicable)
 3. Read the modified files and trace the surrounding subsystem, including unchanged shared definitions, sibling implementations, and call sites. Independently search for existing patterns before accepting any new one.
 4. Check for bugs, security issues, code smells, and compliance with all required snippets, subject to repository instructions.
@@ -41,6 +41,14 @@ NEEDED or NOT NEEDED, naming each matching trigger from `security.md`. If you we
 ## Pattern Reuse Evidence
 
 - For each new pattern, cite existing subsystem paths and call sites inspected, and the reuse, extension, or justified-exception decision. If no new patterns are introduced, say so and identify the relevant existing path followed. Report incomplete discovery as a blocker, not an approval.
+
+## Type-Safety Ledger
+
+- Every added or changed cast (as `types.md` defines it), duplicate that could use `satisfies`, or hand-written type that mirrors a schema or config: `path:line` and one of **validated via <canonical validator>**, **as const**, or **finding**. If there are none, state "none" explicitly.
+
+## Pre-existing Test Changes
+
+- Each changed, loosened, renamed, or removed pre-existing test, with `testchanges.md`'s two answers (the obvious reason, and why a new test was not added instead). Otherwise state "none" after comparing the collected test names on base and head.
 
 ## Critical (must fix)
 

@@ -29,13 +29,15 @@ function divide({ numerator, denominator }: {numerator: number, denominator: num
 divide({ numerator: 1, denominator: 3 })
 ```
 
-We want readable, maintainable, and explicit code, and this second example is much more readable and explicit in it's usage.
+We want readable, maintainable, and explicit code, and this second example is much more readable and explicit in its usage.
 
 Make sure that ALL functions that we own (INCLUDING those with only one arg) use single-object args with explicit, named properties.
 
 ## Hard-Coded Values
 
 ALWAYS avoid hard-coding values, even in tests. If you find hard-coded strings repeated, ALWAYS convert them to derived values or to constants that can be re-used.
+
+In tests, importing an owned constant or error as the expected value is fine; calculating the expected value with the code under test is not (see `testchanges.md`).
 
 
 For example:
@@ -105,6 +107,18 @@ it('does something else', () => {
 ## Re-use And Derive
 
 Do not write custom code when other code can simply be re-used or slightly modified. Keep logic centralized and shared when possible.
+
+Derive related shapes from one owner and keep them in sync with `satisfies`:
+
+```ts
+export const METRIC_NAMES = ["latency", "errors"] as const;
+type MetricName = (typeof METRIC_NAMES)[number];
+
+export const METRIC_LABELS = {
+  latency: "Latency (ms)",
+  errors: "Error count",
+} as const satisfies Record<MetricName, string>;
+```
 
 ## Prefer Hard-Failures over silent fallthrough
 

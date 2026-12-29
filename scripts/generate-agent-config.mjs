@@ -125,7 +125,7 @@ function frontmatter({ fields }) {
 // Pi-only fixed models; keep the shared worker prompt, tools and guard profile.
 const PI_WORKERS = {
   "worker-opus": "claude-bridge/opus",
-  "worker-sol": "openai/gpt-6.2-sol",
+  "worker-sol": "openai/gpt-*-sol",
 };
 
 function renderAgent({ file }) {
