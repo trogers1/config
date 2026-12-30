@@ -69,6 +69,23 @@ class InvalidPostureError extends Error {
   }
 }
 
+/** Strictest first: `null` (no posture) prompts, so it sits between the two. */
+const postureStrictness: readonly (Posture | null)[] = ["deny", null, "allow"];
+
+/**
+ * The stricter of two session postures, where `null` is no posture. A child
+ * session never loosens its parent's posture (D14).
+ */
+export function stricterPosture({
+  a,
+  b,
+}: {
+  readonly a: Posture | null;
+  readonly b: Posture | null;
+}): Posture | null {
+  return postureStrictness.indexOf(a) <= postureStrictness.indexOf(b) ? a : b;
+}
+
 /** Parse a posture spelling; empty or `off` means no posture. */
 export function parsePosture({
   value,

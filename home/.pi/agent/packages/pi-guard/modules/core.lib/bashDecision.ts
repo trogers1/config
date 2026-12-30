@@ -16,6 +16,7 @@ import {
   decideProtectedBashPathReferences,
   resolveRequestedPath,
   type BashPathReferenceTrace,
+  type PathPolicyState,
 } from "../shell/pathPolicy";
 import { validateReadCommands } from "../shell/readCommands";
 import {
@@ -24,6 +25,7 @@ import {
   type Rule,
 } from "../policyHelpers";
 import type { PolicyDecision } from "./messages";
+import { searchWithRipgrepGuidance } from "./operations";
 import { terminalSafeText } from "./terminalText";
 import {
   appendPolicySteering,
@@ -113,12 +115,14 @@ export function effectivePathAnalysisSegments(command: string): string[] {
 
 /** Deny a Bash command that reaches outside a subagent's declared scope. */
 export function decideBashScope({
+  pathState,
   command,
   startupCwd,
   cwd,
   policy,
   subagentPermissibleRules,
 }: {
+  readonly pathState: PathPolicyState;
   readonly command: string;
   readonly startupCwd: string;
   readonly cwd: string;
@@ -133,17 +137,18 @@ export function decideBashScope({
     readPaths: subagentPermissibleRules,
     writePaths: subagentPermissibleRules,
   };
-  const decision = decideBashPathReferences(
-    effectivePathAnalysisSegments(command),
+  const decision = decideBashPathReferences({
+    pathState,
+    commandSegments: effectivePathAnalysisSegments(command),
     startupCwd,
     cwd,
-    scopedPolicy,
-    policy.protectedPathRules ?? [],
-  );
+    activePolicy: scopedPolicy,
+    protectedPathRules: policy.protectedPathRules ?? [],
+  });
   if (!decision || decision.decision === "allow") return undefined;
 
   return {
-    block: true,
+    block: true as const,
     reason: appendPolicySteering({
       reason: `Bash path reference denied: path is outside PI_SUBAGENT_PERMISSIBLE_GLOBS.\n\nPath:\n${decision.path}\n\nMatched policy path:\n${decision.matchPath}`,
       rules: [decision.rule],
@@ -184,6 +189,7 @@ export type BashGateEvaluation = {
  * result so the displayed first gate cannot drift from the real gate.
  */
 function evaluateBashGate(
+  pathState: PathPolicyState,
   command: string,
   startupCwd: string,
   cwd: string,
@@ -193,46 +199,46 @@ function evaluateBashGate(
   const entries = decisionSegmentEntries({ command });
   const segments = entries.map(({ text }) => text);
   const commands = segments.map(normalizeCommandForDecision);
-  const locations = commandLocations({ command, startupCwd, cwd });
+  const locations = commandLocations({ pathState, command, startupCwd, cwd });
   const segmentCwds = entries.map(({ pos }) => {
     const state = locations.find((location) => location.pos === pos)?.state;
     return state?.known ? state.cwd : undefined;
   });
   const pathSegments = effectivePathAnalysisSegments(command);
-  const protectedPathDecision = decideProtectedBashPathReferences(
-    pathSegments,
+  const protectedPathDecision = decideProtectedBashPathReferences({
+    pathState,
+    commandSegments: pathSegments,
     startupCwd,
     cwd,
-    activePolicy.protectedPathRules ?? [],
-  );
+    protectedPathRules: activePolicy.protectedPathRules ?? [],
+  });
   // Inline interpreter source is not shell syntax and can contain arbitrary
   // filesystem APIs. The kernel sandbox, rather than a brittle source parser,
   // contains it. Mixed shell composition is rejected before this evaluation.
   const readValidationError = isOpaqueInterpreterCommand(command)
     ? undefined
     : validateReadCommands({
+        pathState,
         command,
         commandSegments: commands,
         protectedPathRules: activePolicy.protectedPathRules ?? [],
       });
   // A path-level deny must win over an earlier ask.
-  const deniedPathAnalysis = analyzeBashPathReferences(
-    pathSegments,
+  const pathRequest = {
+    pathState,
+    commandSegments: pathSegments,
     startupCwd,
     cwd,
     activePolicy,
-    activePolicy.protectedPathRules ?? [],
-    false,
-  );
+    protectedPathRules: activePolicy.protectedPathRules ?? [],
+  };
+  const deniedPathAnalysis = analyzeBashPathReferences({
+    ...pathRequest,
+    stopOnAsk: false,
+  });
   const pathAnalysis = deniedPathAnalysis.decision
     ? deniedPathAnalysis
-    : analyzeBashPathReferences(
-        pathSegments,
-        startupCwd,
-        cwd,
-        activePolicy,
-        activePolicy.protectedPathRules ?? [],
-      );
+    : analyzeBashPathReferences(pathRequest);
   const pathDecision = deniedPathAnalysis.decision ?? pathAnalysis.decision;
   const pathTrace = deniedPathAnalysis.decision
     ? deniedPathAnalysis.trace
@@ -241,12 +247,13 @@ function evaluateBashGate(
     segments.length > 0
       ? segments.map((segment, index) =>
           evaluateBash({
+            pathState,
             segment,
             activePolicy,
             location: { cwd: segmentCwds[index], startupCwd },
           }),
         )
-      : [evaluateBash({ segment: "", activePolicy })];
+      : [evaluateBash({ pathState, segment: "", activePolicy })];
   // The rule matcher sees normalized segment text, which can hide
   // redirects, wrappers, expansions and word boundaries; only a literal
   // command in the one supported shape, matched by its parsed words, runs
@@ -271,14 +278,10 @@ function evaluateBashGate(
   // concrete trace separately for the request-level ASK editor. This avoids
   // re-analyzing (and potentially resolving relative paths differently) in
   // the UI callback.
-  const allPathAnalysis = analyzeBashPathReferences(
-    pathSegments,
-    startupCwd,
-    cwd,
-    activePolicy,
-    activePolicy.protectedPathRules ?? [],
-    false,
-  );
+  const allPathAnalysis = analyzeBashPathReferences({
+    ...pathRequest,
+    stopOnAsk: false,
+  });
   const pathTraces = allPathAnalysis.traces;
   const nonAuthorableAsks = [
     ...new Set([
@@ -401,6 +404,7 @@ export type ResolvedBashGate =
     };
 
 export function decideBash({
+  pathState,
   command,
   startupCwd,
   cwd,
@@ -408,6 +412,8 @@ export function decideBash({
   implicitAskDecision,
   allowUnsandboxed = true,
 }: {
+  /** The session's loaded path policies (`loadPathPolicies`). */
+  readonly pathState: PathPolicyState;
   readonly command: string;
   readonly startupCwd: string;
   readonly cwd: string;
@@ -425,7 +431,13 @@ export function decideBash({
       },
       evaluation: undefined,
     };
-  const evaluation = evaluateBashGate(command, startupCwd, cwd, activePolicy);
+  const evaluation = evaluateBashGate(
+    pathState,
+    command,
+    startupCwd,
+    cwd,
+    activePolicy,
+  );
   const resolution = resolveBashEvaluation({
     command,
     evaluation,
@@ -459,7 +471,13 @@ export function decideBash({
                 rule.pattern,
                 normalizeCommandForDecision(segment),
               )
-                ? [resolveRequestedPath(rule.cwd, startupCwd)]
+                ? [
+                    resolveRequestedPath({
+                      pathState,
+                      requestedPath: rule.cwd,
+                      cwd: startupCwd,
+                    }),
+                  ]
                 : [],
             )
           : winningOffRule || segment !== original
@@ -474,6 +492,7 @@ export function decideBash({
         // isolated retry (including its new cd) will pass the same gate.
         if (terminalSafeText({ text: retry }) !== retry) continue;
         const standalone = decideBash({
+          pathState,
           command: retry,
           startupCwd,
           cwd,
@@ -549,7 +568,7 @@ function resolveBashEvaluation({
     return {
       kind: "deny",
       decidedBy: "read-validation",
-      reason: `Shell read command denied: ${readValidationError}\n\nUse Pi's read tool for concrete files, grep for content searches, or find followed by explicit read calls.`,
+      reason: `Shell read command denied: ${readValidationError}\n\nUse Pi's read tool for concrete files, or find followed by explicit read calls. ${searchWithRipgrepGuidance}`,
     };
   if (pathDecision?.decision === "deny")
     return {
@@ -580,8 +599,7 @@ function resolveBashEvaluation({
     return {
       kind: "deny",
       decidedBy: "parse-error",
-      reason:
-        "Bash command denied: it could not be classified completely and this profile denies implicit permission requests.",
+      reason: denialReasons.bashParseErrorImplicitAskDenied,
     };
   if (parseErrors.length > 0 && implicitAskDecision === "ask")
     return { kind: "ask", decidedBy: "parse-error" };

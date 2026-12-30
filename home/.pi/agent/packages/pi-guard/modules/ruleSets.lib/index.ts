@@ -176,7 +176,10 @@ function createRuleSetRegistry({
       policy: { tools: { bash: xcodeDevelopmentRules } },
       runtimeRequirements: ["xcode-development"],
       sandboxDenialHints: [
-        cacheNamespaceDenialHint({ namespace: xcodeCacheNamespace }),
+        cacheNamespaceDenialHint({
+          namespace: xcodeCacheNamespace,
+          home: runtime.home,
+        }),
       ],
     },
     "ruleset:maestro-deps": {

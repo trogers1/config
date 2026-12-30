@@ -1,0 +1,11 @@
+[package]
+name = "guard-client"
+version = "0.1.0"
+description = "The pi-guard daemon protocol client: D25 frames, the hello handshake, and requests over a Unix socket."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["raw_value"] }

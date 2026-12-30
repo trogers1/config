@@ -3,37 +3,36 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getSystemErrorName } from "node:util";
-import {
-  createBashTool,
-  createGrepTool,
-} from "@earendil-works/pi-coding-agent";
+import { createBashTool } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { explainPiPermission } from "../modules/piToolOperations";
 import {
   parseOrThrow,
   profileConfigFileSchema,
   type Decision,
+  type DurableDecision,
   type ProfilePolicy,
 } from "../modules/policyHelpers";
 import { permissionRequestHeadings } from "../extensions/guard";
-import { denialReasons, reachedPathHeading } from "../modules/core.lib";
+import {
+  reachedPathHeading,
+  searchToolBlockedReason,
+} from "../modules/core.lib";
 import { readDecisionLog } from "../modules/decisionLog";
 import { askPermissionChoices } from "../modules/profileUpdate";
-import {
-  ambiguousGrepRootReason,
-  unclearOptionsEndReason,
-} from "../modules/shell/searchPolicy";
+import { unclearOptionsEndReason } from "../modules/shell/searchPolicy";
 import { loadRawProfileConfig } from "../modules/profileConfig";
 import { readCommandDenialReasons } from "../modules/shell/readCommands";
 import {
   canonicalPath,
   expandHome,
-  HomeDirectoryError,
   PathResolutionError,
 } from "../modules/canonicalPath";
 import { pathRuleSpecificity } from "../modules/ruleSpecificity";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
+import { invalidRuntimeInputsMessage } from "../modules/runtimeInputs";
 import {
-  displayPath,
+  emptyPathPolicyState,
   loadPathPolicies,
   operandWildcardError,
   protectedPathDefaultExplanation,
@@ -80,16 +79,33 @@ let directory: string;
 let workspace: string;
 
 /** The error Guard's path resolution raises for `file`; throws if none. */
-/** `/permissions` explain of `policy`, once the policy has taken effect. */
+/**
+ * `/permissions` explain of `policy`, once the policy has taken effect, as
+ * a profile file defining it under `profileName` would explain it.
+ */
 function explainLoaded(
-  argument: Parameters<typeof explainPiPermission>[0],
+  argument: Omit<
+    Parameters<typeof explainPiPermission>[0],
+    "rawConfig" | "pathState"
+  >,
 ): ReturnType<typeof explainPiPermission> {
-  loadPathPolicies({
+  const pathState = loadPathPolicies({
+    previous: emptyPathPolicyState(),
     scopeRules: [],
     policies: [argument.policy],
     startupCwd: process.cwd(),
+    home: os.homedir(),
+    guardPaths: piRuntimeInputs({}).guardPaths,
   });
-  return explainPiPermission(argument);
+  return explainPiPermission({
+    ...argument,
+    pathState,
+    rawConfig: {
+      profiles: {
+        [argument.profileName]: { description: "The policy explained here." },
+      },
+    },
+  });
 }
 
 function resolutionErrorOf({
@@ -110,10 +126,7 @@ function writeConfig({
   writePaths,
   readPaths = [],
   protectedPathRules = [],
-  defaultProtectedPaths = true,
 }: {
-  /** Whether the profile extends `builtin:default`, which protects them. */
-  readonly defaultProtectedPaths?: boolean;
   readonly writePaths: ReadonlyArray<{
     readonly pattern: string;
     readonly decision: Exclude<Decision, "deny">;
@@ -123,10 +136,10 @@ function writeConfig({
     readonly pattern: string;
     readonly decision: Decision;
   }>;
-  /** Added to any default protected paths. */
+  /** Added to the default protected paths the profile extends. */
   readonly protectedPathRules?: ReadonlyArray<{
     readonly pattern: string;
-    readonly decision: "allow" | "deny";
+    readonly decision: DurableDecision;
   }>;
 }): void {
   const configPath = path.join(directory, "profiles.jsonc");
@@ -138,11 +151,8 @@ function writeConfig({
           defaultProfile: "links",
           profiles: {
             links: {
-              description:
-                "Workspace allowed, by default with protected paths.",
-              ...(defaultProtectedPaths
-                ? { extends: ["builtin:default"] }
-                : {}),
+              description: "Workspace allowed; default protected paths apply.",
+              extends: ["builtin:default"],
               sandbox: false,
               readPaths: [
                 { pattern: `${workspace}/**`, decision: "allow" },
@@ -203,6 +213,12 @@ const outsideWorkspace = {
   write: "ask",
   edit: "ask",
   bashCat: "ask",
+} as const satisfies Reach;
+/** An installed resource outside the workspace: readable, not writable. */
+const installedResourceOutsideWorkspace = {
+  ...outsideWorkspace,
+  read: "allow",
+  bashCat: "allow",
 } as const satisfies Reach;
 
 /**
@@ -306,19 +322,26 @@ describe("workspace links to protected targets at the gate", () => {
       requested: "draft.txt",
       expected: denied,
     },
+    // Worker authority sits under the session home's `~/.pi`, which the
+    // built-in catalog lets every profile read as an installed resource, so
+    // reads are allowed and only writes ask. The plain outside-workspace ASK
+    // these cases used to expect was wrong: the test catalog was built at
+    // import time under the real HOME while the worker-authority files live
+    // under the stubbed HOME, so the fixture never matched production.
+    // Guard does not protect its own files yet; worker authority moves to
+    // daemon state (D21, D23).
     {
       label: "worker authority, requested directly",
       requested: () =>
         path.join(workerProfileAuthorityDirectory({}), "worker.json"),
-      expected: outsideWorkspace,
+      expected: installedResourceOutsideWorkspace,
     },
     // RPL (Phase 6, D23) closed at the gate: ordinary rules also follow
-    // links, so the link reaches the outside-workspace ASK. Worker
-    // authority still moves to daemon state no profile can write.
+    // links, so the link reaches the same decisions as the target.
     {
       label: "RPL: state/worker.json through state → worker authority",
       requested: "state/worker.json",
-      expected: outsideWorkspace,
+      expected: installedResourceOutsideWorkspace,
     },
   ])("$label", async ({ requested, expected }) => {
     linkFixture();
@@ -807,7 +830,12 @@ describe("a .. after a link", () => {
         base: path.join(workspace, pattern),
         rest: path.basename(sibling()),
       });
-      const error = operandWildcardError({ value: operand, cwd: workspace });
+      // An absolute operand: no `~` needs a loaded session home.
+      const error = operandWildcardError({
+        pathState: emptyPathPolicyState(),
+        value: operand,
+        cwd: workspace,
+      });
       if (error === undefined)
         throw new Error(`Expected ${operand} to have a wildcard before ..`);
       const [observed] = await bashDecisions({
@@ -1481,9 +1509,9 @@ describe("home-relative rules", () => {
     expect((await harness.observeDecision(read)).decision).toBe("deny");
   });
 
-  // A subagent's scope is loaded with every policy, so after HOME changes
-  // and the policy reloads, its `~/` globs follow the same home.
-  it("reloads a subagent's ~/ scope with the policy", async () => {
+  // A subagent's scope is loaded with every policy under the session's
+  // home input, so a reload after HOME changes keeps its `~/` globs there.
+  it("keeps a subagent's ~/ scope on the session home across reloads", async () => {
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "~/Documents");
     const config = (
       extra: ReadonlyArray<{ pattern: string; decision: "allow" }>,
@@ -1501,17 +1529,22 @@ describe("home-relative rules", () => {
     const elsewhere = path.join(directory, "elsewhere");
     fs.mkdirSync(path.join(elsewhere, "Documents"), { recursive: true });
     vi.stubEnv("HOME", elsewhere);
-    // A changed file, so the policy reloads under the new home.
+    // A changed file, so the policy reloads; the session home is unchanged.
     config([{ pattern: `${workspace}/unrelated.txt`, decision: "allow" }]);
-    const observed = await harness.observeDecision({
-      toolName: "write",
-      input: {
-        path: path.join(elsewhere, "Documents", unprotectedFile),
-        content: "x\n",
-      },
-    });
+    const writeUnder = async ({ root }: { readonly root: string }) =>
+      (
+        await harness.observeDecision({
+          toolName: "write",
+          input: {
+            path: path.join(root, "Documents", unprotectedFile),
+            content: "x\n",
+          },
+        })
+      ).decision;
     // Inside the scope, so the profile's outside-workspace ask decides.
-    expect(observed.decision).toBe(outsideWorkspace.write);
+    expect(await writeUnder({ root: home() })).toBe(outsideWorkspace.write);
+    // The process's new HOME is outside the scope.
+    expect(await writeUnder({ root: elsewhere })).toBe("deny");
   });
 
   // Guard expands only the user's own `~`, so a `~name/` rule would match
@@ -1560,6 +1593,12 @@ describe("home-relative rules", () => {
 
   // `~` must name an absolute home: under an empty HOME a `~/**` allow
   // would cover `/**`, and under a relative one the working directory.
+  // The session's home is a validated runtime input, so Guard refuses to
+  // load at all. Pi 1.3.0 aborts startup (exit 1) when an extension factory
+  // throws, so this fails closed and leaves Pi unusable rather than ungated
+  // (plans/harness-agnostic-guard-server/probes/results/pi/README.md §4).
+  // The fail-open case is a configured Guard path that no longer exists
+  // (D10 residual).
   it.each(["", "relative-home"])(
     "fails loudly when HOME is %j",
     async (unusableHome) => {
@@ -1570,39 +1609,13 @@ describe("home-relative rules", () => {
       vi.stubEnv("HOME", unusableHome);
       await expect(
         decide({ events: [{ toolName: "read", input: { path: "/" } }] }),
-      ).rejects.toThrow(HomeDirectoryError);
+      ).rejects.toThrow(`${invalidRuntimeInputsMessage} at /home`);
     },
   );
 
-  // Bash expands a `~` operand under the same home, so with no `~` rule
-  // to stop the load, the operand itself rejects the call instead of
-  // being judged as a path under `/`.
-  it("rejects a ~ operand when HOME is not absolute", async () => {
-    vi.stubEnv("HOME", "");
-    await expect(
-      decide({
-        events: [
-          {
-            toolName: "bash",
-            input: { command: `cat ~/${unprotectedFile}` },
-          },
-        ],
-      }),
-    ).rejects.toThrow(HomeDirectoryError);
-  });
-
-  it("rejects a native tool's ~ path when HOME is not absolute", async () => {
-    vi.stubEnv("HOME", "relative-home");
-    await expect(
-      decide({
-        events: [{ toolName: "read", input: { path: `~/${unprotectedFile}` } }],
-      }),
-    ).rejects.toThrow(HomeDirectoryError);
-  });
-
-  // A policy that failed to load is never treated as loaded: every later
-  // call, unchanged file or not, loads it again and fails again.
-  it("keeps failing calls after HOME stops being absolute", async () => {
+  // `~` expands under the session's home, not the process's HOME, so a
+  // HOME that stops being absolute after startup changes nothing.
+  it("keeps deciding ~ rules after HOME stops being absolute", async () => {
     const config = (
       extra: ReadonlyArray<{ pattern: string; decision: "allow" }>,
     ) =>
@@ -1619,17 +1632,17 @@ describe("home-relative rules", () => {
     vi.stubEnv("HOME", "");
     config([{ pattern: `${workspace}/unrelated.txt`, decision: "allow" }]);
     const read = { toolName: "read", input: { path: notes() } } as const;
-    await expect(harness.observeDecision(read)).rejects.toThrow(
-      HomeDirectoryError,
-    );
-    await expect(harness.observeDecision(read)).rejects.toThrow(
-      HomeDirectoryError,
-    );
+    expect((await harness.observeDecision(read)).decision).toBe("deny");
+    const bashRead = {
+      toolName: "bash",
+      input: { command: `cat ~/Documents/${unprotectedFile}` },
+    } as const;
+    expect((await harness.observeDecision(bashRead)).decision).toBe("deny");
   });
 
-  // A broken file fails permissions closed before Guard adopts the
-  // generic policy, whose subagent scope cannot load without a home.
-  it("publishes a broken file's fail-closed state before loading", async () => {
+  // A broken file fails permissions closed; the generic policy's `~/`
+  // subagent scope still loads under the session home.
+  it("publishes a broken file's fail-closed state", async () => {
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", "~/Documents");
     const harness = createExtensionHarness({
       confirm: false,
@@ -1638,12 +1651,14 @@ describe("home-relative rules", () => {
     await harness.start();
     vi.stubEnv("HOME", "");
     fs.writeFileSync(path.join(directory, "profiles.jsonc"), "{");
-    await expect(
-      harness.observeDecision({
-        toolName: "read",
-        input: { path: path.join(workspace, unprotectedFile) },
-      }),
-    ).rejects.toThrow(HomeDirectoryError);
+    expect(
+      (
+        await harness.observeDecision({
+          toolName: "read",
+          input: { path: path.join(workspace, unprotectedFile) },
+        })
+      ).decision,
+    ).toBe("deny");
     expect(harness.ui.setStatus).toHaveBeenLastCalledWith(
       "permissions",
       "invalid-permissions",
@@ -1675,7 +1690,12 @@ describe("home-relative rules", () => {
     if (typeof report !== "string")
       throw new Error("Expected /permissions explain to notify a report");
     const score = pathRuleSpecificity({
-      rule: { pattern: expandHome({ value: protectedDeny.pattern }) },
+      rule: {
+        pattern: expandHome({
+          value: protectedDeny.pattern,
+          home: os.homedir(),
+        }),
+      },
     });
     expect(report).toContain(
       `Winner: [${protectedDeny.decision}] ${protectedDeny.pattern} (pathMatch=glob, segments=${score.literalSegments}, chars=${score.literalCharacters},`,
@@ -1777,14 +1797,14 @@ describe("dependencies linked into a package store", () => {
     return observed;
   }
 
-  it("asks for the grep and find tools through node_modules", async () => {
+  it("asks for the read and find tools through node_modules", async () => {
     expect(
       (
         await decisions({
           events: [
             {
-              toolName: "grep",
-              input: { path: linked(), pattern: "export" },
+              toolName: "read",
+              input: { path: linked() },
             },
             { toolName: "find", input: { path: linked(), pattern: "*" } },
           ],
@@ -2023,7 +2043,6 @@ describe("a protected rule that cannot be resolved", () => {
   // no path operand is denied too.
   it.each([
     { toolName: "bash", input: { command: `rg ${secretProbe}` } },
-    { toolName: "grep", input: { pattern: secretProbe } },
   ] as const)(
     "denies a $toolName search with the rule's guidance",
     async (event) => {
@@ -2037,6 +2056,20 @@ describe("a protected rule that cannot be resolved", () => {
       expect(result?.reason).toContain(ruleGuidance());
     },
   );
+
+  it("blocks Pi's grep with its own reason, not the rule's", async () => {
+    const harness = createExtensionHarness({
+      confirm: false,
+      contextCwd: workspace,
+    });
+    await harness.start();
+    const { decision, result } = await harness.observeDecision({
+      toolName: "grep",
+      input: { pattern: secretProbe },
+    });
+    expect(decision).toBe("deny");
+    expect(result?.reason).toContain(searchToolBlockedReason);
+  });
 });
 
 // ripgrep matches a glob against each file's path as it reports it (the
@@ -2179,16 +2212,15 @@ describe("ripgrep protected exclusions", () => {
   });
 
   it.each(["~/Code", codeLink])(
-    "hides it from Pi's grep searching %s",
+    "blocks Pi's grep searching %s (rg above carries the exclusion)",
     async (searchPath) => {
       const harness = await startedHarness();
-      const input: { pattern: string; path: string; glob?: string } = {
-        pattern: secretProbe,
-        path: searchPath,
-      };
-      await harness.callToolWithoutPrompt({ toolName: "grep", input });
-      const result = await createGrepTool(workspace).execute("search", input);
-      expect(listedNames({ result })).toEqual([unprotectedFile]);
+      const { decision, result } = await harness.observeDecision({
+        toolName: "grep",
+        input: { pattern: secretProbe, path: searchPath },
+      });
+      expect(decision).toBe("deny");
+      expect(result?.reason).toContain(searchToolBlockedReason);
     },
   );
 
@@ -2222,7 +2254,9 @@ describe("ripgrep protected exclusions", () => {
     expect(result?.reason).toContain(
       searchRootSpellingReason({
         root,
-        plain: path.posix.normalize(expandHome({ value: root })),
+        plain: path.posix.normalize(
+          expandHome({ value: root, home: os.homedir() }),
+        ),
       }),
     );
   });
@@ -2240,7 +2274,7 @@ describe("ripgrep protected exclusions", () => {
         searchRootSpellingReason({
           root,
           plain: path.posix
-            .normalize(expandHome({ value: root }))
+            .normalize(expandHome({ value: root, home: os.homedir() }))
             .replace(/\/$/, ""),
         }),
       );
@@ -2368,16 +2402,12 @@ describe("ripgrep protected exclusions", () => {
     await harness.callToolWithoutPrompt({ toolName: "bash", input });
     const result = await createBashTool(workspace).execute("search", input);
     expect(listedNames({ result })).toEqual([unprotectedFile]);
-    const grepInput: { pattern: string; path: string; glob?: string } = {
-      pattern: secretProbe,
-      path: `../home/Code/${name}`,
-    };
-    await harness.callToolWithoutPrompt({ toolName: "grep", input: grepInput });
-    const grepped = await createGrepTool(workspace).execute(
-      "search",
-      grepInput,
-    );
-    expect(listedNames({ result: grepped })).toEqual([unprotectedFile]);
+    const grepped = await harness.observeDecision({
+      toolName: "grep",
+      input: { pattern: secretProbe, path: `../home/Code/${name}` },
+    });
+    expect(grepped.decision).toBe("deny");
+    expect(grepped.result?.reason).toContain(searchToolBlockedReason);
   });
 
   // A `~name` root is asked for; the other roots keep their exclusions.
@@ -2596,61 +2626,6 @@ describe("ripgrep protected exclusions", () => {
         ({ request }) => request,
       ),
     ).toContain(names.join(", "));
-  });
-
-  it("explains a grep whose path names two entries as refused", async () => {
-    const roots = [straightName, curlyName].map((name) =>
-      path.join(workspace, name),
-    );
-    for (const root of roots) fs.mkdirSync(root);
-    const harness = await startedHarness();
-    await harness.runCommand({
-      name: "permissions",
-      args: `explain grep ${straightName}`,
-    });
-    const report = lastCallArgument({ mock: harness.ui.notify, index: 0 });
-    expect(report).toContain("Decision: deny");
-    expect(report).toContain(ambiguousGrepRootReason({ roots }));
-  });
-
-  it("decides every root of a grep that needs no exclusions", async () => {
-    const [straight, curly] = [straightName, curlyName].map((name) =>
-      path.join(workspace, name),
-    );
-    for (const root of [straight, curly]) fs.mkdirSync(root);
-    writeConfig({
-      defaultProtectedPaths: false,
-      writePaths: [{ pattern: `${workspace}/**`, decision: "allow" }],
-      readPaths: [{ pattern: curly, decision: "deny" }],
-    });
-    const harness = await startedHarness();
-    const { decision, result } = await harness.observeDecision({
-      toolName: "grep",
-      input: { pattern: secretProbe, path: straightName },
-    });
-    expect(decision).toBe("deny");
-    expect(result?.reason).toContain(
-      denialReasons.pathPolicy({
-        toolName: "grep",
-        displayedPath: displayPath(curly, process.cwd()),
-      }),
-    );
-  });
-
-  // Pi searches the directory the spelling names, so exclusions are placed there.
-  it.each([
-    { named: "@code", spelled: "@code" },
-    { named: `${curlyName} code`, spelled: `${straightName} code` },
-  ])("hides it from Pi's grep of $spelled", async ({ named, spelled }) => {
-    fs.symlinkSync(code(), path.join(workspace, named));
-    const harness = await startedHarness();
-    const input: { pattern: string; path: string; glob?: string } = {
-      pattern: secretProbe,
-      path: spelled,
-    };
-    await harness.callToolWithoutPrompt({ toolName: "grep", input });
-    const result = await createGrepTool(workspace).execute("search", input);
-    expect(listedNames({ result })).toEqual([unprotectedFile]);
   });
 
   it.each([

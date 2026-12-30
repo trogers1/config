@@ -1,0 +1,67 @@
+import {
+  type RequestMessage,
+  type ResponseMessage,
+} from "../modules/protocol.lib";
+import { handleCallBegin } from "./beginCall";
+import { handleCallCancel, handleCallRequest } from "./calls";
+import { handleAskDecide } from "./decideAsk";
+import { type HandlerConnection } from "./handler";
+import { handleSessionOpenUi } from "./openUi";
+import { handlePostureSet } from "./posture";
+import { handleExecRedeem } from "./redeem";
+import { registerSession } from "./registerSession";
+import {
+  handleSessionExplain,
+  handleSessionPrompt,
+  handleSessionStatus,
+} from "./sessionQueries";
+
+// What the daemon does with a request that has passed the protocol checks,
+// which include the role check: each method goes to its own handler.
+
+function handle({
+  request,
+  connection,
+}: {
+  readonly request: RequestMessage;
+  readonly connection: HandlerConnection;
+}): ResponseMessage | Promise<ResponseMessage> {
+  switch (request.method) {
+    case "session.register":
+      return registerSession({ request, connection });
+    case "call.request":
+      return handleCallRequest({ request, connection });
+    case "call.cancel":
+      return handleCallCancel({ request, connection });
+    case "call.begin":
+      return handleCallBegin({ request, connection });
+    case "exec.redeem":
+      return handleExecRedeem({ request, connection });
+    case "session.status":
+      return handleSessionStatus({ request, connection });
+    case "session.explain":
+      return handleSessionExplain({ request, connection });
+    case "session.prompt":
+      return handleSessionPrompt({ request, connection });
+    case "session.openUi":
+      return handleSessionOpenUi({ request, connection });
+    case "posture.set":
+      return handlePostureSet({ request, connection });
+    case "ask.decide":
+      return handleAskDecide({ request, connection });
+  }
+}
+
+/**
+ * Answer one request. Resolves with the response to write for it; a handler
+ * that throws rejects, and the connection reports `internal_error`.
+ */
+export function dispatch({
+  request,
+  connection,
+}: {
+  readonly request: RequestMessage;
+  readonly connection: HandlerConnection;
+}): Promise<ResponseMessage> {
+  return Promise.resolve().then(() => handle({ request, connection }));
+}

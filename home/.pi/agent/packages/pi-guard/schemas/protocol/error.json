@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["type", "error"],
+  "properties": {
+    "type": { "type": "string", "const": "error" },
+    "requestId": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "protocol_mismatch",
+            "handshake_required",
+            "malformed_frame",
+            "frame_too_large",
+            "invalid_message",
+            "role_not_allowed",
+            "peer_not_authorized",
+            "too_many_approvers",
+            "too_many_connections",
+            "duplicate_request_id",
+            "unknown_method",
+            "internal_error"
+          ]
+        },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

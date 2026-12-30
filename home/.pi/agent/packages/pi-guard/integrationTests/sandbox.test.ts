@@ -4,11 +4,12 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { isErrnoError } from "../modules/errno";
 import type { RuleSetName } from "../modules/ruleSets.lib/index";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import { createExtensionHarness } from "./support/extensionHarness";
 import { loadProfileConfig } from "../modules/profileConfig";
-import { policyConfig } from "../modules/policy";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { resolveSandbox } from "../modules/sandbox.lib";
 
 const tempDirectories: string[] = [];
@@ -59,7 +60,7 @@ function createLoopbackServer(): net.Server {
     // their close handshake completes. That reset is expected test transport
     // behavior, not an unhandled server failure.
     socket.on("error", (error) => {
-      if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") throw error;
+      if (!isErrnoError(error) || error.code !== "ECONNRESET") throw error;
     });
     socket.end("connected");
   });
@@ -1909,7 +1910,7 @@ func main() {
         );
         process.env.PI_GUARD_PROFILE_CONFIG = configPath;
         const resolvedProfile = loadProfileConfig({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath,
         }).profiles.ceiling;
         for (const scoped of [false, true]) {
@@ -1925,6 +1926,8 @@ func main() {
               profile: "ceiling",
               resolvedProfile,
               startupCwd: root,
+              home: os.homedir(),
+              guardPaths: piRuntimeInputs({}).guardPaths,
               subagentScopes: scoped
                 ? [{ pattern: ".", decision: "allow" }]
                 : [],

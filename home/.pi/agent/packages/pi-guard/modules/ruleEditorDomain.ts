@@ -4,6 +4,7 @@ import {
   writePathContexts,
   type CustomToolRule,
   type Decision,
+  type DurableDecision,
   type PathContext,
   type ReadPathRule,
 } from "./policyHelpers";
@@ -31,6 +32,7 @@ type RuleEditorFocus = "tool" | "path" | "pattern" | "guidance";
 export type GlobMatcher = { readonly kind: "glob"; readonly pattern: string };
 /** Read rules may match their whole pattern literally instead of as a glob. */
 export type ReadPathMatch = NonNullable<ReadPathRule["pathMatch"]>;
+
 /** Canonical clause state. Every clause is identified before it enters state. */
 type RuleInput = {
   readonly id: string;
@@ -97,7 +99,7 @@ export type RuleEditorOptions = {
   readonly builtin?: {
     readonly allowedTools: readonly BuiltInRuleKind[];
     readonly defaultTool: BuiltInRuleKind;
-    readonly defaultDecision?: "allow" | "deny";
+    readonly defaultDecision?: DurableDecision;
   };
 };
 

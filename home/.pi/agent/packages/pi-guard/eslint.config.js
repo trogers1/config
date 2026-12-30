@@ -2,7 +2,12 @@ const tseslint = require("typescript-eslint");
 
 module.exports = tseslint.config(
   {
-    ignores: ["node_modules/**", "coverage/**"],
+    ignores: [
+      "node_modules/**",
+      "coverage/**",
+      "native/target/**",
+      "native/dist/**",
+    ],
   },
   ...tseslint.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked.map((config) => ({

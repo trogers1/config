@@ -9,13 +9,13 @@ import { parseOrThrow, type ToolPathContext } from "../policyHelpers";
  */
 
 /** A shell command line, decided by the Bash command and path stages. */
-const shellOperationSchema = Type.Object(
+export const shellOperationSchema = Type.Object(
   { kind: Type.Literal("shell"), command: Type.String() },
   { additionalProperties: false },
 );
 
 /** A path a native tool reads, lists, or writes, in the tool's own context. */
-const pathOperationSchema = Type.Object(
+export const pathOperationSchema = Type.Object(
   {
     kind: Type.Literal("path"),
     context: Type.Union([
@@ -32,7 +32,7 @@ const pathOperationSchema = Type.Object(
 );
 
 /** A content search rooted at a path; decided as a `grep` read. */
-const searchOperationSchema = Type.Object(
+export const searchOperationSchema = Type.Object(
   {
     kind: Type.Literal("search"),
     /** As requested, before resolution against the call's working directory. */
@@ -41,8 +41,15 @@ const searchOperationSchema = Type.Object(
   { additionalProperties: false },
 );
 
+/** What to do instead of Pi's grep, which pi-guard blocks (P-10). */
+export const searchWithRipgrepGuidance =
+  "For content searches, use Bash + rg (for example, rg --glob '**/*.ts' 'PATTERN' .); pi-guard appends the protected-path exclusions automatically.";
+
+/** Why a `search` operation is always denied. */
+export const searchToolBlockedReason = `Pi's grep tool is blocked by pi-guard. ${searchWithRipgrepGuidance}`;
+
 /** A native network fetch (Pi has none; its webfetch is a custom tool). */
-const networkFetchOperationSchema = Type.Object(
+export const networkFetchOperationSchema = Type.Object(
   { kind: Type.Literal("networkFetch"), url: Type.String({ minLength: 1 }) },
   { additionalProperties: false },
 );
@@ -51,7 +58,7 @@ const networkFetchOperationSchema = Type.Object(
  * A custom or MCP tool, or a native tool no mapping covers. Its arguments
  * are untrusted data, decided by custom-tool rules and implicit ASK (D15).
  */
-const customToolOperationSchema = Type.Object(
+export const customToolOperationSchema = Type.Object(
   {
     kind: Type.Literal("customTool"),
     /**
@@ -66,7 +73,7 @@ const customToolOperationSchema = Type.Object(
 );
 
 /** A harness launched as a child of a guarded session (D10). */
-const childLaunchOperationSchema = Type.Object(
+export const childLaunchOperationSchema = Type.Object(
   {
     kind: Type.Literal("childLaunch"),
     harness: Type.Union([
@@ -83,7 +90,7 @@ const childLaunchOperationSchema = Type.Object(
  * Code that runs outside tool calls, ASK at load time and remembered by name
  * plus content hash, so a changed component asks again (D7).
  */
-const componentLoadOperationSchema = Type.Object(
+export const componentLoadOperationSchema = Type.Object(
   {
     kind: Type.Literal("componentLoad"),
     component: Type.Union([
@@ -97,7 +104,7 @@ const componentLoadOperationSchema = Type.Object(
   { additionalProperties: false },
 );
 
-const operationSchema = Type.Union([
+export const operationSchema = Type.Union([
   shellOperationSchema,
   pathOperationSchema,
   searchOperationSchema,
@@ -142,4 +149,8 @@ export function parseOperation({
  * keeps its native mapping; a governed name another component owns is
  * decided as a custom tool (P5, adopted in Phase 4).
  */
-export type ToolOwner = "guard" | "other";
+export const toolOwnerSchema = Type.Union([
+  Type.Literal("guard"),
+  Type.Literal("other"),
+]);
+export type ToolOwner = Static<typeof toolOwnerSchema>;

@@ -97,7 +97,7 @@ describe("built-in test profiles", () => {
     expect(section).toContain("You are writing tests only");
     expect(section).toContain("Only create or modify test files");
     expect(section).toContain("Tooling constraints");
-    expect(section).toContain("read`, `grep`, `find`, and `ls`");
+    expect(section).toContain("read`, `find`, and `ls`");
   });
 
   it("allows proven tests-only Bash inspection while retaining edit denials", async () => {

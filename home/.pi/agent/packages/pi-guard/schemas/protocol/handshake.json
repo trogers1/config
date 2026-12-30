@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": ["type", "protocol", "role", "client"],
+      "properties": {
+        "type": { "type": "string", "const": "hello" },
+        "protocol": { "type": "number", "const": 1 },
+        "role": {
+          "anyOf": [
+            { "type": "string", "const": "adapter" },
+            { "type": "string", "const": "exec" },
+            { "type": "string", "const": "approver" }
+          ]
+        },
+        "client": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "version": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "protocol", "epoch", "daemon"],
+      "properties": {
+        "type": { "type": "string", "const": "welcome" },
+        "protocol": { "type": "number", "const": 1 },
+        "epoch": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "daemon": {
+          "type": "object",
+          "required": ["version", "mode"],
+          "properties": {
+            "version": { "type": "string", "minLength": 1 },
+            "mode": {
+              "anyOf": [
+                { "type": "string", "const": "cooperative" },
+                { "type": "string", "const": "dev" }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "title": "Guard daemon handshake"
+}

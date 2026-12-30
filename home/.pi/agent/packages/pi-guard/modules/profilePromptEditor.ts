@@ -55,12 +55,15 @@ export async function editProfilePrompt({
   ctx,
   initial,
   profile,
+  home,
   title,
   custom,
 }: {
   readonly ctx: EditorContext;
   readonly initial: ProfilePromptAuthoring;
   readonly profile: string;
+  /** The session's home a `~/` prompt file expands under. */
+  readonly home: Parameters<typeof validatePromptFile>[0]["home"];
   readonly title: string;
   readonly custom?: ProfileAuthoringCustom;
 }): Promise<ProfilePromptEditorResult> {
@@ -88,6 +91,7 @@ export async function editProfilePrompt({
               profile,
               declaredPath: draft.path,
               allowMissing: true,
+              home,
             });
           } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);

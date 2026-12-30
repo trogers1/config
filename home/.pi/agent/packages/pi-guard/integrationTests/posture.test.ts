@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { posturePicker } from "../extensions/guard";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import { postureEnvironmentVariable } from "../modules/posture";
 import {
@@ -285,7 +286,7 @@ describe("session posture", () => {
     const command = harness.runCommand({ name: "posture" });
     const picker = await harness.ui.waitForCustomModal();
     const rendered = picker.render().join("\n");
-    expect(rendered).toContain("Select session posture");
+    expect(rendered).toContain(posturePicker.title);
     expect(rendered).toContain("Active. Prompt for every remaining");
     picker.type("deny");
     picker.press("Enter");
@@ -305,7 +306,7 @@ describe("session posture", () => {
       interactiveUi: true,
     });
     await harness.start();
-    const opened = harness.runShortcut({ key: "ctrl+shift+o" });
+    const opened = harness.runShortcut({ key: posturePicker.shortcut });
     const picker = await harness.ui.waitForCustomModal();
     expect(picker.render().join("\n")).toContain("Active. Refuse every");
     picker.type("off");

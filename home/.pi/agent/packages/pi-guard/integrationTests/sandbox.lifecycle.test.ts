@@ -12,10 +12,11 @@ import {
   type PreparedSandbox,
   type SandboxBackend,
   type SandboxBackendProbe,
-  type SandboxSpec,
 } from "../modules/sandbox.lib";
+import type { SandboxSpec } from "../modules/core.lib";
 import { createExtensionHarness } from "./support/extensionHarness";
 import { policyConfig } from "../modules/policy";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 
 const temporaryDirectories: string[] = [];
@@ -30,6 +31,8 @@ const sandboxedDefaultState = {
   profile: "builtin:default",
   resolvedProfile: sandboxedDefaultProfile,
   startupCwd: process.cwd(),
+  home: os.homedir(),
+  guardPaths: piRuntimeInputs({}).guardPaths,
 };
 
 function writeTempProfileConfig(config: unknown): string {

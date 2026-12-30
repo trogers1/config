@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  maxCustomProfileNameLength,
   parseOrThrow,
   profileConfigFileSchema,
   type ProfileConfigFile,
@@ -349,6 +350,13 @@ describe("switchable startup profile lifecycle", () => {
   it("preserves existing authority and tools when a human selection exceeds the byte limit", async () => {
     vi.stubEnv("PI_SUBAGENT_PROFILE", profileNames.automatic);
     vi.stubEnv("PI_SUBAGENT_SESSION_ID", "oversized-profile-worker");
+    // The authority holds the scope and the profile name: this scope leaves
+    // room for a short name, but not for the longest one the config allows.
+    const oversizedProfile = "😀".repeat(maxCustomProfileNameLength);
+    const scopePadding = "s".repeat(
+      workerProfileAuthorityMaxBytes - Buffer.byteLength(oversizedProfile),
+    );
+    vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", `result.ts,${scopePadding}`);
     const harness = createExtensionHarness();
     await harness.start();
     await harness.runCommand({
@@ -358,7 +366,6 @@ describe("switchable startup profile lifecycle", () => {
     const root = workerProfileAuthorityDirectory({});
     const file = path.join(root, fs.readdirSync(root)[0]);
     const before = fs.readFileSync(file, "utf8");
-    const oversizedProfile = "p".repeat(workerProfileAuthorityMaxBytes);
     const config = parseOrThrow({
       unverifiedData: JSON.parse(fs.readFileSync(configPath, "utf8")),
       schema: profileConfigFileSchema,
@@ -446,16 +453,25 @@ describe("switchable startup profile lifecycle", () => {
     expect(await writeDecision({ harness: resumed })).toBeUndefined();
   });
 
-  it.each([{ ancestors: 0 }, { ancestors: 1 }, { ancestors: 2 }])(
+  /** A dangling symlink at the worker authority directory or an ancestor. */
+  function linkDanglingAuthorityEntry({
+    ancestors,
+  }: {
+    readonly ancestors: number;
+  }): string {
+    let entry = workerProfileAuthorityDirectory({});
+    for (let level = 0; level < ancestors; level++) entry = path.dirname(entry);
+    fs.mkdirSync(path.dirname(entry), { recursive: true, mode: 0o700 });
+    fs.symlinkSync(path.join(directory, "missing-target"), entry);
+    return entry;
+  }
+
+  it.each([{ ancestors: 0 }])(
     "fails startup closed for a dangling authority directory symlink ($ancestors ancestors)",
     async ({ ancestors }) => {
       vi.stubEnv("PI_SUBAGENT_PROFILE", profileNames.explicit);
       vi.stubEnv("PI_SUBAGENT_SESSION_ID", "dangling-directory-worker");
-      let entry = workerProfileAuthorityDirectory({});
-      for (let level = 0; level < ancestors; level++)
-        entry = path.dirname(entry);
-      fs.mkdirSync(path.dirname(entry), { recursive: true, mode: 0o700 });
-      fs.symlinkSync(path.join(directory, "missing-target"), entry);
+      const entry = linkDanglingAuthorityEntry({ ancestors });
       const harness = createExtensionHarness();
       await harness.start();
       expect(harness.ui.notify).toHaveBeenCalledWith(
@@ -469,6 +485,26 @@ describe("switchable startup profile lifecycle", () => {
       );
       expect(process.env.PI_GUARD_ACTIVE_PROFILE).toBeUndefined();
       expect(fs.lstatSync(entry).isSymbolicLink()).toBe(true);
+    },
+  );
+
+  // A dangling `~/.pi` or `~/.pi/agent` is the session home's installed
+  // resource root, which the built-in catalog reads when Guard loads, so
+  // loading Guard throws before it can check worker authority. Pi 1.3.0
+  // aborts startup (exit 1) when an extension factory throws, so this fails
+  // closed and leaves Pi unusable rather than ungated
+  // (plans/harness-agnostic-guard-server/probes/results/pi/README.md §4).
+  // The fail-open case is a configured Guard path that no longer exists
+  // (D10 residual).
+  it.each([{ ancestors: 1 }, { ancestors: 2 }])(
+    "throws while loading for a dangling installed resource root ($ancestors ancestors)",
+    async ({ ancestors }) => {
+      vi.stubEnv("PI_SUBAGENT_PROFILE", profileNames.explicit);
+      vi.stubEnv("PI_SUBAGENT_SESSION_ID", "dangling-directory-worker");
+      linkDanglingAuthorityEntry({ ancestors });
+      await expect(async () => {
+        await createExtensionHarness().start();
+      }).rejects.toThrow(/ENOENT/);
     },
   );
 

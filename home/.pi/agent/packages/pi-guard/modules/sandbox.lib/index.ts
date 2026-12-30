@@ -1,35 +1,19 @@
-import path from "node:path";
-import { matchesGlobPattern } from "../shell/pathPolicy";
-import { parseResolvedProfile } from "../policyHelpers";
-import {
-  resolveRuntimeRequirementWritePaths,
-  runtimeRequirementDefinition,
-} from "../runtimeRequirements";
+import { translateSessionSandbox, type CoverageReport } from "../core.lib";
 import { getSandboxBackend } from "./backend";
 import {
   currentUserTemporaryDirectory,
   ensureSandboxTemporaryDirectory,
 } from "./temporaryDirectory";
-import { translatePolicy } from "./translate";
-import type {
-  CoverageReport,
-  SandboxBackend,
-  SandboxResolution,
-  SandboxState,
-} from "./types";
+import type { SandboxConfig } from "../policyHelpers";
+import type { SandboxBackend, SandboxResolution, SandboxState } from "./types";
 
-export { translatePolicy } from "./translate";
+// The real sandbox-runtime backend: guard-sbpl's oracle prepares specs with it.
+export { getSandboxBackend } from "./backend";
 export type {
-  CoverageItem,
-  CoverageReport,
   PreparedSandbox,
   SandboxBackend,
   SandboxBackendProbe,
-  SandboxFilesystemSpec,
-  SandboxPathRule,
   SandboxResolution,
-  SandboxRuleSource,
-  SandboxSpec,
   SandboxState,
 } from "./types";
 
@@ -69,154 +53,42 @@ async function resolveSandboxLocked(
     };
   }
 
-  const { policy: resolvedPolicy, runtime } = parseResolvedProfile({
-    unverifiedProfile: state.resolvedProfile,
-  });
-  const sandbox = resolvedPolicy.sandbox;
-  if (typeof sandbox !== "object" || sandbox === null) {
-    return { kind: "none" };
-  }
-
-  // SRT overwrites TMPDIR for filesystem-sandboxed children. Its private
-  // directory and selected audited requirements are operational roots, not
-  // workspace access, so preserve them when a subagent scope narrows writes.
-  const userTemporaryDirectory = state.subagentScopes?.length
-    ? currentUserTemporaryDirectory()
-    : undefined;
-  const parentTranslation = userTemporaryDirectory
-    ? translatePolicy(resolvedPolicy, state.profile, state.startupCwd)
-    : undefined;
-  // This is a task-scope exception, never a new parent/role grant. Preserve
-  // only the exact OS-selected user scratch root that the parent already opens.
-  const coversUserTemp = (root: string): boolean => {
-    if (!userTemporaryDirectory) return false;
-    const normalizedRoot = root
-      .replace(/^\/private\/var\//, "/var/")
-      .replace(/\/\*\*\/\*$/, "");
-    const normalizedTemp = userTemporaryDirectory.replace(
-      /^\/private\/var\//,
-      "/var/",
-    );
-    return (
-      normalizedTemp === normalizedRoot ||
-      normalizedTemp.startsWith(`${normalizedRoot}${path.sep}`) ||
-      matchesGlobPattern(normalizedRoot, normalizedTemp)
-    );
-  };
-  const authorizedUserTemp =
-    userTemporaryDirectory &&
-    parentTranslation?.kind === "active" &&
-    parentTranslation.spec.filesystem.writeAllowRoots.some(coversUserTemp) &&
-    !parentTranslation.spec.filesystem.writeDenyRoots.some(coversUserTemp)
-      ? [
-          userTemporaryDirectory,
-          userTemporaryDirectory.replace(/^\/private\/var\//, "/var/"),
-        ]
-      : [];
-  const userTempPatterns = runtime.requirements.flatMap(
-    (name) =>
-      runtimeRequirementDefinition({ name }).sandboxUserTemporaryFilePatterns ??
-      [],
-  );
-  const runtimeUserTemp = userTempPatterns.length
-    ? currentUserTemporaryDirectory()
-    : undefined;
-  const runtimeTempPaths = runtimeUserTemp
-    ? userTempPatterns.flatMap((pattern) => {
-        const canonical = path.join(runtimeUserTemp, pattern);
-        return [canonical, canonical.replace(/^\/private\/var\//, "/var/")];
-      })
-    : [];
-  const runtimeWritePaths = [
-    ...runtimeTempPaths,
-    ...resolveRuntimeRequirementWritePaths({
-      requirements: runtime.requirements,
-    }),
-    ensureSandboxTemporaryDirectory(),
-  ];
-  const policy = {
-    ...resolvedPolicy,
-    sandbox: {
-      ...sandbox,
-      extraWritePaths: [
-        ...(sandbox.extraWritePaths ?? []),
-        ...runtimeWritePaths,
-      ],
-    },
-  };
-  const subagentScopes = state.subagentScopes?.length
-    ? [
-        ...state.subagentScopes,
-        ...runtimeWritePaths.map((pattern) => ({
-          pattern,
-          decision: "allow" as const,
-        })),
-      ]
-    : [];
-  const allowMachLookup = [
-    ...new Set(
-      runtime.requirements.flatMap(
-        (name) =>
-          runtimeRequirementDefinition({ name }).sandboxMachServices ?? [],
-      ),
-    ),
-  ];
-  const cacheKey = JSON.stringify({
-    allowMachLookup,
+  const session = translateSessionSandbox({
     profile: state.profile,
-    policy,
+    resolvedProfile: state.resolvedProfile,
     startupCwd: state.startupCwd,
-    subagentScopes,
-    authorizedUserTemp,
+    home: state.home,
+    guardPaths: state.guardPaths,
+    subagentScopes: state.subagentScopes,
+    resolveScratchDirectory: ensureSandboxTemporaryDirectory,
+    resolveUserTemporaryDirectory: currentUserTemporaryDirectory,
   });
+  if (session.kind === "none") return session;
+  const { translation, onUnavailable, cacheKey } = session;
   const cached = sandboxCache.get(cacheKey);
   if (cached) return cached;
 
   const backend = sandboxBackendOverride ?? getSandboxBackend();
   const probe = await safeProbe(backend);
   if (!probe.supported) {
-    const translated = translatePolicy(
-      policy,
-      state.profile,
-      state.startupCwd,
-      subagentScopes,
-    );
-    const resolution = unavailableResolution(
-      probe.reason ?? "Sandbox backend unavailable.",
-      translated.report,
-      sandbox,
-    );
+    const resolution = unavailableResolution({
+      reason: probe.reason ?? "Sandbox backend unavailable.",
+      report: translation.report,
+      onUnavailable,
+    });
     sandboxCache.set(cacheKey, resolution);
     return resolution;
   }
 
-  const translated = translatePolicy(
-    policy,
-    state.profile,
-    state.startupCwd,
-    subagentScopes,
-  );
-  if (translated.kind === "unavailable") {
+  if (translation.kind === "unavailable") {
     const resolution: SandboxResolution = {
       kind: "unavailable",
-      reason: translated.reason,
-      onUnavailable: sandbox.onUnavailable ?? "block",
-      report: translated.report,
+      reason: translation.reason,
+      onUnavailable,
+      report: translation.report,
     };
     sandboxCache.set(cacheKey, resolution);
     return resolution;
-  }
-
-  translated.spec.allowMachLookup = allowMachLookup;
-
-  // Add scratch only after translation: putting it in extraWritePaths would
-  // preauthorize parent ASK rules. Retain every effective parent deny/ask root,
-  // including those otherwise clipped out of the child workspace.
-  if (authorizedUserTemp.length && parentTranslation?.kind === "active") {
-    translated.spec.filesystem.writeAllowRoots.push(...authorizedUserTemp);
-    translated.spec.filesystem.writeDenyRoots.push(
-      ...parentTranslation.spec.filesystem.writeDenyRoots,
-    );
   }
 
   try {
@@ -224,36 +96,40 @@ async function resolveSandboxLocked(
     // resident at a time. Dispose any prior policy before initializing this
     // exact translated spec.
     await disposeCachedPreparations(backend);
-    const prepared = await backend.prepare(translated.spec);
+    const prepared = await backend.prepare(translation.spec);
     const resolution: SandboxResolution = {
       kind: "active",
-      spec: translated.spec,
-      report: translated.report,
+      spec: translation.spec,
+      report: translation.report,
       prepared,
     };
     sandboxCache.set(cacheKey, resolution);
     return resolution;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const resolution = unavailableResolution(
+    const resolution = unavailableResolution({
       reason,
-      translated.report,
-      sandbox,
-    );
+      report: translation.report,
+      onUnavailable,
+    });
     sandboxCache.set(cacheKey, resolution);
     return resolution;
   }
 }
 
-function unavailableResolution(
-  reason: string,
-  report: CoverageReport,
-  sandbox: { onUnavailable?: "block" | "warn" },
-): SandboxResolution {
+function unavailableResolution({
+  reason,
+  report,
+  onUnavailable,
+}: {
+  reason: string;
+  report: CoverageReport;
+  onUnavailable: NonNullable<SandboxConfig["onUnavailable"]>;
+}): SandboxResolution {
   return {
     kind: "unavailable",
     reason,
-    onUnavailable: sandbox.onUnavailable ?? "block",
+    onUnavailable,
     report,
   };
 }

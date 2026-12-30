@@ -8,7 +8,11 @@ export type RuntimeRequirementDefinition = {
   readonly sandboxWritePaths: readonly string[];
   /** Direct Pi access remains denied even when a selected child needs these roots. */
   readonly protectedPathPatterns: readonly string[];
-  /** Exact macOS Mach service names; no wildcard or global IPC exception. */
+  /**
+   * Exact macOS Mach service names; no wildcard or global IPC exception.
+   * core.lib's `execSpecSchema` enforces the no-wildcard rule on
+   * `allowMachLookup`.
+   */
   readonly sandboxMachServices?: readonly string[];
   /** Narrow filenames beneath Darwin's validated current-user scratch root. */
   readonly sandboxUserTemporaryFilePatterns?: readonly string[];

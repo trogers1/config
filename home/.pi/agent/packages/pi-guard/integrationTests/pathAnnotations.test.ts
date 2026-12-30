@@ -2,13 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { explainPiPermission } from "../modules/piToolOperations";
+import { postureEnvironmentVariable } from "../modules/posture";
 import {
   absentAnnotatedArgumentNotice,
   denialReasons,
+  emptyPathPolicyState,
+  explainPermission,
+  loadPathPolicies,
   noPathProtectionNotice,
+  noPathProtectionPrefix,
 } from "../modules/core.lib";
-import { policyConfig } from "../modules/policy";
-import { loadProfileConfig } from "../modules/profileConfig";
+import {
+  loadProfileConfig,
+  loadRawProfileConfig,
+} from "../modules/profileConfig";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
 import {
@@ -23,6 +30,7 @@ import {
   installProfileUpdateFixture,
   writeConfig,
 } from "./support/profileUpdateTestSupport";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 installProfileUpdateFixture({});
 
@@ -32,6 +40,23 @@ installProfileUpdateFixture({});
 // gets no path protection, and its ASK says so.
 const workspace = process.cwd();
 const [, , saveChoice] = askPermissionChoices;
+
+/** A policy's path state, loaded as Guard loads it when the policy takes effect. */
+function pathStateFor({
+  policy,
+}: {
+  readonly policy: Parameters<typeof explainPermission>[0]["policy"];
+}) {
+  const runtime = piRuntimeInputs({});
+  return loadPathPolicies({
+    previous: emptyPathPolicyState(),
+    policies: [policy],
+    scopeRules: [],
+    startupCwd: workspace,
+    home: runtime.home,
+    guardPaths: runtime.guardPaths,
+  });
+}
 
 function useProfile({
   profile,
@@ -226,7 +251,10 @@ describe("annotated custom-tool arguments get path rules (D15)", () => {
         },
       },
     });
-    const loaded = loadProfileConfig({ configPath, fallback: policyConfig });
+    const loaded = loadProfileConfig({
+      configPath,
+      runtimeInputs: piRuntimeInputs({}),
+    });
     expect(loaded.profiles.current?.policy.toolPathArguments).toEqual({
       deploy: { manifest: "writePath", log: "writePath" },
     });
@@ -234,12 +262,17 @@ describe("annotated custom-tool arguments get path rules (D15)", () => {
 
   it("reports the same decision through /permissions explain", () => {
     const configPath = useProfile({ profile: annotatedDeployer });
-    const loaded = loadProfileConfig({ configPath, fallback: policyConfig });
+    const loaded = loadProfileConfig({
+      configPath,
+      runtimeInputs: piRuntimeInputs({}),
+    });
     const resolved = loaded.profiles.current;
     if (resolved === undefined) throw new Error("profile did not load");
     const explained = explainPiPermission({
+      pathState: pathStateFor({ policy: resolved.policy }),
       policy: resolved.policy,
       profileName: "current",
+      rawConfig: loadRawProfileConfig({ configPath }),
       tool: "deploy",
       input: JSON.stringify({ manifest: ".env" }),
       cwd: workspace,
@@ -316,7 +349,7 @@ describe("annotation schema", () => {
       },
     });
     expect(() =>
-      loadProfileConfig({ configPath, fallback: policyConfig }),
+      loadProfileConfig({ configPath, runtimeInputs: piRuntimeInputs({}) }),
     ).toThrow();
   });
 });
@@ -656,5 +689,78 @@ describe("annotation keys, absent arguments and ASK transforms (D15)", () => {
         displayedPath: ".env",
       }),
     );
+  });
+});
+
+describe("what blocks saving a custom-tool rule (D15)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("gives the asking path rule's guidance when a deny posture refuses the call", async () => {
+    const guidance = "Keep deploy manifests inside the workspace.";
+    useProfile({
+      profile: {
+        ...annotatedDeployer,
+        readPaths: [{ pattern: "../outside.yaml", decision: "ask", guidance }],
+      },
+    });
+    vi.stubEnv(postureEnvironmentVariable, "deny");
+    const harness = await startHarness({ interactive: true });
+    const result = await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "deploy",
+      input: { manifest: "../outside.yaml" },
+    });
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(guidance);
+  });
+
+  function explainUnderLabel({
+    toolName,
+    input,
+  }: {
+    readonly toolName: string;
+    readonly input: Readonly<Record<string, string>>;
+  }) {
+    const configPath = useProfile({ profile: annotatedDeployer });
+    const resolved = loadProfileConfig({
+      configPath,
+      runtimeInputs: piRuntimeInputs({}),
+    }).profiles.current;
+    if (resolved === undefined) throw new Error("profile did not load");
+    return explainPermission({
+      pathState: pathStateFor({ policy: resolved.policy }),
+      policy: resolved.policy,
+      profileName: "current",
+      rawConfig: loadRawProfileConfig({ configPath }),
+      operation: { kind: "customTool", toolName, input },
+      tool: `${toolName} (another harness's label)`,
+      input: JSON.stringify(input),
+      cwd: workspace,
+      startupCwd: workspace,
+      implicitAskDecision: resolved.runtime.implicitAskDecision,
+    });
+  }
+
+  it("keys explain's path protection on the operation's tool, not the name shown", () => {
+    const explained = explainUnderLabel({
+      toolName: "deploy",
+      input: { manifest: "package.json" },
+    });
+    expect(explained.decision).toBe("allow");
+    expect(
+      explained.notes.filter((note) => note.startsWith(noPathProtectionPrefix)),
+    ).toEqual([]);
+  });
+
+  it("names the operation's tool, not the name shown, when it has no path protection", () => {
+    const toolName = "inspect";
+    const explained = explainUnderLabel({
+      toolName,
+      input: { target: "package.json" },
+    });
+    expect(
+      explained.notes.filter((note) => note.startsWith(noPathProtectionPrefix)),
+    ).toEqual([noPathProtectionNotice({ toolName })]);
   });
 });

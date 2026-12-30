@@ -1,6 +1,8 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { HomeDirectoryError } from "../modules/canonicalPath";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { policyConfig } from "../modules/policy";
 import {
   translatePolicy,
@@ -10,59 +12,58 @@ import {
   type SandboxPathRule,
   type SandboxRuleSource,
   type SandboxSpec,
-} from "../modules/sandbox.lib";
+} from "../modules/core.lib";
+
+const { guardPaths } = piRuntimeInputs({});
 
 describe("sandbox policy translation", () => {
-  it("keeps repeated-separator home allows beneath HOME", () => {
+  // `~` expands under the session's home input, never the process's HOME.
+  it("keeps repeated-separator home allows beneath the session home", () => {
     const home = path.resolve(process.cwd(), "translation/home");
-    vi.stubEnv("HOME", home);
-    try {
-      const result = translatePolicy(
-        {
-          ...policyConfig.profiles["builtin:default"].policy,
-          protectedPathRules: [],
-          readPaths: [],
-          writePaths: [{ pattern: "~//", decision: "allow" }],
-          sandbox: { network: "deny", extraWritePaths: [] },
-        },
-        "home-separators",
-        process.cwd(),
-      );
-      if (result.kind !== "active") throw new Error(result.reason);
-      expect(result.spec.filesystem.writeAllowRoots).toContain(home);
-      expect(result.spec.filesystem.writeAllowRoots).not.toContain("/");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    expect(homedir()).not.toBe(home);
+    const result = translatePolicy({
+      policy: {
+        ...policyConfig.profiles["builtin:default"].policy,
+        protectedPathRules: [],
+        readPaths: [],
+        writePaths: [{ pattern: "~//", decision: "allow" }],
+        sandbox: { network: "deny", extraWritePaths: [] },
+      },
+      profileName: "home-separators",
+      workingDirectory: process.cwd(),
+      home,
+      guardPaths,
+    });
+    if (result.kind !== "active") throw new Error(result.reason);
+    expect(result.spec.filesystem.writeAllowRoots).toContain(home);
+    expect(result.spec.filesystem.writeAllowRoots).not.toContain(homedir());
+    expect(result.spec.filesystem.writeAllowRoots).not.toContain("/");
   });
 
   // A home `~` cannot expand under leaves a `~/` restriction uncovered,
   // so the sandbox is unavailable instead of enforcing it at `/`.
-  it("is unavailable when HOME is not absolute", () => {
+  it("is unavailable when the home is not absolute", () => {
     const unusableHomeDeny = "~/.ssh/**";
-    vi.stubEnv("HOME", "");
-    try {
-      const result = translatePolicy(
-        {
-          ...policyConfig.profiles["builtin:default"].policy,
-          protectedPathRules: [{ pattern: unusableHomeDeny, decision: "deny" }],
-          readPaths: [],
-          writePaths: [],
-          sandbox: { network: "deny", extraWritePaths: [] },
-        },
-        "unusable-home",
-        process.cwd(),
-      );
-      expect(result.kind).toBe("unavailable");
-      expect(result.report.uncoveredRestrictions).toContainEqual(
-        expect.objectContaining({
-          pattern: unusableHomeDeny,
-          reason: new HomeDirectoryError({ home: "" }).message,
-        }),
-      );
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const result = translatePolicy({
+      policy: {
+        ...policyConfig.profiles["builtin:default"].policy,
+        protectedPathRules: [{ pattern: unusableHomeDeny, decision: "deny" }],
+        readPaths: [],
+        writePaths: [],
+        sandbox: { network: "deny", extraWritePaths: [] },
+      },
+      profileName: "unusable-home",
+      workingDirectory: process.cwd(),
+      home: "",
+      guardPaths,
+    });
+    expect(result.kind).toBe("unavailable");
+    expect(result.report.uncoveredRestrictions).toContainEqual(
+      expect.objectContaining({
+        pattern: unusableHomeDeny,
+        reason: new HomeDirectoryError({ home: "" }).message,
+      }),
+    );
   });
 
   it.each([
@@ -76,8 +77,8 @@ describe("sandbox policy translation", () => {
     "extra-root precedence covers only proven whole ask regions: $ask / $extra",
     ({ ask, extra, allow, waived }) => {
       const cwd = path.resolve(process.cwd(), "translation/workspace");
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...policyConfig.profiles["builtin:default"].policy,
           protectedPathRules: [],
           writePaths: [
@@ -86,9 +87,11 @@ describe("sandbox policy translation", () => {
           ],
           sandbox: { network: "deny", extraWritePaths: [extra] },
         },
-        "extra-root",
-        cwd,
-      );
+        profileName: "extra-root",
+        workingDirectory: cwd,
+        home: homedir(),
+        guardPaths,
+      });
       if (result.kind !== "active") {
         // Linux cannot compile glob restrictions, and must fail closed.
         expect(process.platform).toBe("linux");
@@ -120,8 +123,8 @@ describe("sandbox policy translation", () => {
     (extra) => {
       const cwd = path.resolve(process.cwd(), "translation/workspace");
       const denied = path.resolve(cwd, "..");
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...policyConfig.profiles["builtin:default"].policy,
           protectedPathRules: [],
           writePaths: [
@@ -131,9 +134,11 @@ describe("sandbox policy translation", () => {
           ],
           sandbox: { network: "deny", extraWritePaths: [extra] },
         },
-        "extra-root",
-        cwd,
-      );
+        profileName: "extra-root",
+        workingDirectory: cwd,
+        home: homedir(),
+        guardPaths,
+      });
       expect(result.kind).toBe("active");
       if (result.kind !== "active") throw new Error(result.reason);
       expect(result.spec.filesystem.writeDenyRoots).toContain(denied);
@@ -147,11 +152,13 @@ describe("sandbox policy translation", () => {
 
   it("extra-root precedence preserves default parent asks without closing the workspace", () => {
     const cwd = process.cwd();
-    const result = translatePolicy(
-      policyConfig.profiles["builtin:default"].policy,
-      "builtin:default",
-      cwd,
-    );
+    const result = translatePolicy({
+      policy: policyConfig.profiles["builtin:default"].policy,
+      profileName: "builtin:default",
+      workingDirectory: cwd,
+      home: homedir(),
+      guardPaths,
+    });
     expect(result.kind).toBe("active");
     if (result.kind !== "active") throw new Error(result.reason);
     expect(result.spec.filesystem.writeAllowRoots).toContain(cwd);
@@ -162,11 +169,13 @@ describe("sandbox policy translation", () => {
 
   it("extra-root precedence keeps worker startup writes inside transformed parent boundaries", () => {
     const cwd = process.cwd();
-    const result = translatePolicy(
-      policyConfig.profiles["builtin:worker"].policy,
-      "builtin:worker",
-      cwd,
-    );
+    const result = translatePolicy({
+      policy: policyConfig.profiles["builtin:worker"].policy,
+      profileName: "builtin:worker",
+      workingDirectory: cwd,
+      home: homedir(),
+      guardPaths,
+    });
     expect(result.kind).toBe("active");
     if (result.kind !== "active") throw new Error(result.reason);
     expect(result.spec.filesystem.writeAllowRoots).toContain(cwd);
@@ -185,14 +194,16 @@ describe("sandbox policy translation", () => {
       const cwd = path.resolve(process.cwd(), "translation/workspace");
       const worker = policyConfig.profiles["builtin:worker"].policy;
       const granted = path.resolve(cwd, extra);
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...worker,
           sandbox: { network: "deny", extraWritePaths: [granted] },
         },
-        "worker-with-extra-root",
-        cwd,
-      );
+        profileName: "worker-with-extra-root",
+        workingDirectory: cwd,
+        home: homedir(),
+        guardPaths,
+      });
       expect(result.kind).toBe("active");
       if (result.kind !== "active") throw new Error(result.reason);
       expect(result.spec.filesystem.writeDenyRoots).toContain(granted);
@@ -210,15 +221,17 @@ describe("sandbox policy translation", () => {
       .spyOn(process, "platform", "get")
       .mockReturnValue("linux");
     try {
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...policyConfig.profiles["builtin:default"].policy,
           protectedPathRules: [{ pattern: "**/.git/**", decision: "deny" }],
           sandbox: { network: "deny" },
         },
-        "sandboxed",
-        process.cwd(),
-      );
+        profileName: "sandboxed",
+        workingDirectory: process.cwd(),
+        home: homedir(),
+        guardPaths,
+      });
 
       expect(result).toMatchObject({ kind: "unavailable" });
     } finally {
@@ -227,8 +240,8 @@ describe("sandbox policy translation", () => {
   });
 
   it("fails closed when a protected deny is nested inside an allow exception", () => {
-    const result = translatePolicy(
-      {
+    const result = translatePolicy({
+      policy: {
         ...policyConfig.profiles["builtin:default"].policy,
         protectedPathRules: [
           { pattern: "**/.env*", decision: "deny" },
@@ -237,23 +250,27 @@ describe("sandbox policy translation", () => {
         ],
         sandbox: { network: "deny" },
       },
-      "sandboxed",
-      process.cwd(),
-    );
+      profileName: "sandboxed",
+      workingDirectory: process.cwd(),
+      home: homedir(),
+      guardPaths,
+    });
 
     expect(result).toMatchObject({ kind: "unavailable" });
   });
 
   it("preserves whitespace in literal sandbox paths", () => {
-    const result = translatePolicy(
-      {
+    const result = translatePolicy({
+      policy: {
         ...policyConfig.profiles["builtin:default"].policy,
         protectedPathRules: [],
         sandbox: { network: "deny", extraDenyReadPaths: [" secret "] },
       },
-      "sandboxed",
-      process.cwd(),
-    );
+      profileName: "sandboxed",
+      workingDirectory: process.cwd(),
+      home: homedir(),
+      guardPaths,
+    });
 
     expect(result).toMatchObject({
       kind: "active",
@@ -265,9 +282,9 @@ describe("sandbox policy translation", () => {
     });
   });
 
-  it("enables macOS trustd access when networking is allowed", () => {
-    const result = translatePolicy(
-      {
+  it("carries local binding and Apple Events through when networking is allowed", () => {
+    const result = translatePolicy({
+      policy: {
         ...policyConfig.profiles["builtin:default"].policy,
         protectedPathRules: [],
         sandbox: {
@@ -276,41 +293,45 @@ describe("sandbox policy translation", () => {
           allowAppleEvents: true,
         },
       },
-      "sandboxed",
-      process.cwd(),
-    );
+      profileName: "sandboxed",
+      workingDirectory: process.cwd(),
+      home: homedir(),
+      guardPaths,
+    });
 
     expect(result.kind).toBe("active");
     if (result.kind !== "active") return;
-    expect(result.spec.enableWeakerNetworkIsolation).toBe(true);
     expect(result.spec.allowLocalBinding).toBe(true);
     expect(result.spec.allowAppleEvents).toBe(true);
   });
 
-  it("keeps trustd unavailable with denied networking", () => {
-    const result = translatePolicy(
-      {
+  it("defaults local binding and Apple Events off with denied networking", () => {
+    const result = translatePolicy({
+      policy: {
         ...policyConfig.profiles["builtin:default"].policy,
         protectedPathRules: [],
         sandbox: { network: "deny" },
       },
-      "sandboxed",
-      process.cwd(),
-    );
+      profileName: "sandboxed",
+      workingDirectory: process.cwd(),
+      home: homedir(),
+      guardPaths,
+    });
 
     expect(result.kind).toBe("active");
     if (result.kind !== "active") return;
-    expect(result.spec.enableWeakerNetworkIsolation).toBe(false);
     expect(result.spec.allowLocalBinding).toBe(false);
     expect(result.spec.allowAppleEvents).toBe(false);
   });
 
   it("enables local binding for the built-in default profile", () => {
-    const result = translatePolicy(
-      policyConfig.profiles["builtin:default"].policy,
-      "builtin:default",
-      process.cwd(),
-    );
+    const result = translatePolicy({
+      policy: policyConfig.profiles["builtin:default"].policy,
+      profileName: "builtin:default",
+      workingDirectory: process.cwd(),
+      home: homedir(),
+      guardPaths,
+    });
 
     expect(result.kind).toBe("active");
     if (result.kind !== "active") return;
@@ -320,17 +341,19 @@ describe("sandbox policy translation", () => {
   it.skipIf(process.platform !== "darwin")(
     "preserves protected-rule provenance while narrowing writable subagent roots",
     () => {
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...policyConfig.profiles["builtin:default"].policy,
           protectedPathRules: [{ pattern: "**/.git/**", decision: "deny" }],
           writePaths: [{ pattern: "allowed/**", decision: "allow" }],
           sandbox: { network: "deny" },
         },
-        "sandboxed",
-        process.cwd(),
-        [{ pattern: "allowed/scoped/**", decision: "allow" }],
-      );
+        profileName: "sandboxed",
+        workingDirectory: process.cwd(),
+        home: homedir(),
+        guardPaths,
+        subagentScopes: [{ pattern: "allowed/scoped/**", decision: "allow" }],
+      });
 
       expect(result.kind).toBe("active");
       if (result.kind !== "active") return;

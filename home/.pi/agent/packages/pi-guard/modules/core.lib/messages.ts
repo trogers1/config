@@ -21,7 +21,9 @@ import {
 import {
   pathPatternCovers,
   rankedPathRuleSpecificity,
+  type PathPolicyState,
 } from "../shell/pathPolicy";
+import { terminalSafeText } from "./terminalText";
 
 export type PolicyDecision = {
   decision: Decision;
@@ -61,6 +63,12 @@ export const denialReasons = {
   explicitCommandRule: "Command denied by explicit rule.",
   customToolPolicy: ({ toolName }: { readonly toolName: string }) =>
     `${toolName} denied by custom tool policy.`,
+  /** No custom-tool rule matched, and the profile denies implicit ASKs. */
+  customToolImplicitAskDenied: ({ toolName }: { readonly toolName: string }) =>
+    `${toolName} denied: no custom tool policy matched and this profile denies implicit permission requests.`,
+  /** A command that did not parse completely, under a profile denying implicit ASKs. */
+  bashParseErrorImplicitAskDenied:
+    "Bash command denied: it could not be classified completely and this profile denies implicit permission requests.",
   annotatedPathPolicy: ({
     toolName,
     argument,
@@ -98,17 +106,19 @@ export const reachedPathHeading = "Through links, it reaches:";
 
 /** The Bash command-rule stage alone: the most specific matching rule. */
 export function decideBashCommand({
+  pathState,
   command,
   policy = defaultPolicy,
-  location,
 }: {
+  readonly pathState: PathPolicyState;
   readonly command: string;
   readonly policy?: ProfilePolicy;
-  /** Absent when no directory is known: cwd-scoped rules see it as unknown. */
-  readonly location?: SegmentLocation;
 }): Decision {
-  return evaluateBash({ segment: command, activePolicy: policy, location })
-    .decision;
+  return evaluateBash({
+    pathState,
+    segment: command,
+    activePolicy: policy,
+  }).decision;
 }
 
 /**
@@ -137,16 +147,20 @@ export type SegmentLocation = {
 
 /** One shell segment, raw: rules match its normalized form. */
 export function evaluateBash({
+  pathState,
   segment,
   activePolicy,
   location,
 }: {
+  /** Expands a `~` in a rule's `cwd` (`loadPathPolicies`). */
+  readonly pathState: PathPolicyState;
   readonly segment: string;
   readonly activePolicy: ProfilePolicy;
   /** Absent when no directory is known: cwd-scoped rules see it as unknown. */
   readonly location?: SegmentLocation;
 }): PolicyDecision {
   const winner = rankCommandRules({
+    pathState,
     segment,
     rules: activePolicy.tools.bash ?? [],
     location,
@@ -170,10 +184,12 @@ const argumentPolicies = {
  * the normalized command; an argument policy checks the raw segment.
  */
 export function rankCommandRules({
+  pathState,
   segment,
   rules,
   location,
 }: {
+  readonly pathState: PathPolicyState;
   readonly segment: string;
   readonly rules: readonly Rule[];
   readonly location?: SegmentLocation;
@@ -185,13 +201,16 @@ export function rankCommandRules({
       matchesCommandPattern(rule.pattern, command) &&
       (rule.argumentPolicy === undefined ||
         argumentPolicies[rule.argumentPolicy]({ command: segment })) &&
-      matchesRuleCwd({ rule, location }),
+      matchesRuleCwd({ pathState, rule, location }),
     (rule) => ({
       ...commandPatternSpecificity(rule.pattern),
       ...(rule.cwd === undefined
         ? {}
         : {
-            scope: rankedPathRuleSpecificity({ rule: { pattern: rule.cwd } }),
+            scope: rankedPathRuleSpecificity({
+              pathState,
+              rule: { pattern: rule.cwd },
+            }),
           }),
     }),
   );
@@ -203,9 +222,11 @@ export function rankCommandRules({
  * still ask or deny there but never allow or unsandbox.
  */
 function matchesRuleCwd({
+  pathState,
   rule,
   location,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: Rule;
   readonly location: SegmentLocation | undefined;
 }): boolean {
@@ -213,6 +234,7 @@ function matchesRuleCwd({
   if (location?.cwd === undefined)
     return rule.decision !== "allow" && rule.sandbox !== "off";
   return pathPatternCovers({
+    pathState,
     pattern: rule.cwd,
     decision: rule.decision,
     directory: location.cwd,
@@ -265,7 +287,14 @@ export function appendPolicySteering({
   const guidance = uniqueNonEmpty(rules.map((rule) => rule?.guidance));
   if (guidance.length === 0) return reason;
   // Guidance is multiline, so separate each rule's block with a blank line.
-  return `${reason}\n\nPolicy guidance:\n${guidance.join("\n\n")}`;
+  // It is authored text, so escape each line rather than the newlines.
+  const shown = guidance.map((block) =>
+    block
+      .split("\n")
+      .map((text) => terminalSafeText({ text }))
+      .join("\n"),
+  );
+  return `${reason}\n\nPolicy guidance:\n${shown.join("\n\n")}`;
 }
 
 function uniqueNonEmpty(values: Array<string | undefined>): string[] {

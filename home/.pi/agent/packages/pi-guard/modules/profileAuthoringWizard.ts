@@ -51,6 +51,7 @@ import {
   encodeCustomRuleGroups,
 } from "./ruleEditorDomain";
 import { toolsSchema, parseOrThrow } from "./policyHelpers";
+import type { RuntimeInputs } from "./runtimeInputs";
 import type {
   CustomToolRule,
   ProfileConfigProfile,
@@ -71,6 +72,8 @@ type SectionEditContext = {
   readonly ctx: ExtensionContext;
   readonly flow: ProfileAuthoringFlow;
   readonly startupCwd: string;
+  /** The session's home a `~/` prompt file expands under. */
+  readonly home: RuntimeInputs["home"];
   readonly compositionOptions: readonly OrderedSelectionOption<string>[];
   readonly transformOptions: readonly OrderedSelectionOption<ProfileTransformName>[];
   readonly resolvedParentSandbox: ({
@@ -247,6 +250,7 @@ const sectionRegistry = defineSectionRegistry({
           ctx: context.ctx,
           custom: context.flow.custom,
           profile: draft.name,
+          home: context.home,
           initial: decodePromptAuthoring({
             promptFile: draft.definition.promptFile,
           }),
@@ -640,6 +644,7 @@ export async function runProfileAuthoringWizard({
   flow,
   initial,
   startupCwd,
+  home,
   compositionOptions,
   transformOptions,
   resolvedParentSandbox,
@@ -650,6 +655,7 @@ export async function runProfileAuthoringWizard({
   readonly flow: ProfileAuthoringFlow;
   readonly initial: ProfileAuthoringDraft;
   readonly startupCwd: string;
+  readonly home: SectionEditContext["home"];
   readonly compositionOptions: readonly OrderedSelectionOption<string>[];
   readonly transformOptions: readonly OrderedSelectionOption<ProfileTransformName>[];
   readonly resolvedParentSandbox: SectionEditContext["resolvedParentSandbox"];
@@ -666,6 +672,7 @@ export async function runProfileAuthoringWizard({
     ctx,
     flow,
     startupCwd,
+    home,
     compositionOptions,
     transformOptions,
     resolvedParentSandbox,

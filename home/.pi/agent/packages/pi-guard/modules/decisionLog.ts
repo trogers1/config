@@ -3,7 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Type, type Static } from "typebox";
-import { askRuleCandidateSchema, parseOrThrow } from "./policyHelpers";
+import {
+  decisionOutcomeSchema,
+  decisionSourceSchema,
+  decisionSuggestionSchema,
+  parseOrThrow,
+  permissionRequestKindSchema,
+  type DecisionOutcome,
+  type DecisionSuggestion,
+  type PermissionRequestKind,
+} from "./policyHelpers";
 import { postureSchema } from "./posture";
 import {
   checkPrivateDirectory,
@@ -14,8 +23,9 @@ import {
 import { decisionLogDirectoryEnvironmentVariable } from "./sessionLineage";
 
 /**
- * Every permission decision the gate makes, kept so `/posture-audit` can
- * suggest profile rules. See plans/posture-audit.md. Records hold raw
+ * Every permission decision the gate makes in a Pi session, kept so
+ * `/posture-audit` can suggest profile rules (the daemon keeps its own audit
+ * log instead). See plans/posture-audit.md. Records hold raw
  * requests (no redaction); protection is the private directory and the
  * default protected-path rule.
  */
@@ -73,52 +83,6 @@ function decisionLogLocation(): {
   // a shared temporary directory.
   return { directory: override, root: override };
 }
-
-const permissionRequestKindSchema = Type.Union([
-  Type.Literal("bash"),
-  Type.Literal("read"),
-  Type.Literal("write"),
-  Type.Literal("custom"),
-]);
-export type PermissionRequestKind = Static<typeof permissionRequestKindSchema>;
-
-/** What the prompt would have offered to save, as replayable data. */
-const decisionSuggestionSchema = Type.Union([
-  Type.Object(
-    {
-      kind: Type.Literal("rules"),
-      candidates: Type.Array(askRuleCandidateSchema, { minItems: 1 }),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      kind: Type.Literal("custom"),
-      toolName: Type.String({ minLength: 1 }),
-      input: Type.Unknown(),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { kind: Type.Literal("none"), reason: Type.String({ minLength: 1 }) },
-    { additionalProperties: false },
-  ),
-]);
-export type DecisionSuggestion = Static<typeof decisionSuggestionSchema>;
-
-const decisionSourceSchema = Type.Union([
-  Type.Literal("posture"),
-  Type.Literal("user"),
-  Type.Literal("no-ui"),
-]);
-const decisionOutcomeSchema = Type.Union([
-  Type.Literal("deny"),
-  Type.Literal("allow"),
-  Type.Literal("allow-once"),
-  Type.Literal("saved-allow"),
-  Type.Literal("saved-deny"),
-]);
-export type DecisionOutcome = Static<typeof decisionOutcomeSchema>;
 
 /** Outcomes that refused the request, including a saved deny rule. */
 const deniedOutcomes: ReadonlySet<DecisionOutcome> = new Set([
@@ -423,7 +387,12 @@ function groupKey({ record }: { readonly record: SuggestedRecord }): string {
             kind: candidate.kind,
             pattern: candidate.initialPattern,
             ...(candidate.kind === "bash"
-              ? {}
+              ? // Absent without a scope, so keys dismissed before scopes
+                // were recorded still match.
+                candidate.scope === undefined ||
+                Object.keys(candidate.scope).length === 0
+                ? {}
+                : { scope: candidate.scope }
               : { context: candidate.context, pathMatch: candidate.pathMatch }),
           }))
           .sort((left, right) =>

@@ -1,5 +1,8 @@
 /** The path decision for native path tools, their scope, and explanations. */
-import { evaluatePathByPattern } from "../shell/pathPolicy";
+import {
+  evaluatePathByPattern,
+  type PathPolicyState,
+} from "../shell/pathPolicy";
 import {
   hasReadPathContext,
   type PathContext,
@@ -8,6 +11,8 @@ import {
 } from "../policyHelpers";
 
 type PathDecisionRequest = {
+  /** The session's loaded path policies (`loadPathPolicies`). */
+  readonly pathState: PathPolicyState;
   readonly policy: ProfilePolicy;
   readonly context: PathContext;
   /** Absolute, as the tool opens it (see `resolveToolPaths`). */
@@ -21,40 +26,47 @@ type PathDecisionRequest = {
  * the requested and the link-reached path; allow when none matches.
  */
 export function decidePath({
+  pathState,
   policy,
   context,
   path,
   startupCwd,
 }: PathDecisionRequest): ReturnType<typeof evaluatePathByPattern> {
-  return evaluatePathByPattern(
-    path,
+  return evaluatePathByPattern({
+    pathState,
+    requestedPath: path,
     startupCwd,
-    hasReadPathContext({ context }) ? policy.readPaths : policy.writePaths,
-    "allow",
+    rules: hasReadPathContext({ context })
+      ? policy.readPaths
+      : policy.writePaths,
+    defaultDecision: "allow",
     context,
-    policy.protectedPathRules ?? [],
-  );
+    protectedPathRules: policy.protectedPathRules ?? [],
+  });
 }
 
 /** The protected-path stage alone, as the gate applies it first. */
 export function decideProtectedPath({
+  pathState,
   policy,
   context,
   path,
   startupCwd,
 }: PathDecisionRequest): ReturnType<typeof evaluatePathByPattern> {
-  return evaluatePathByPattern(
-    path,
+  return evaluatePathByPattern({
+    pathState,
+    requestedPath: path,
     startupCwd,
-    [],
-    "allow",
+    rules: [],
+    defaultDecision: "allow",
     context,
-    policy.protectedPathRules ?? [],
-  );
+    protectedPathRules: policy.protectedPathRules ?? [],
+  });
 }
 
 /** A subagent's declared scope: deny whatever its rules do not allow. */
 export function decidePathScope({
+  pathState,
   policy,
   context,
   path,
@@ -63,12 +75,13 @@ export function decidePathScope({
 }: PathDecisionRequest & {
   readonly scopeRules: readonly Rule[];
 }): ReturnType<typeof evaluatePathByPattern> {
-  return evaluatePathByPattern(
-    path,
+  return evaluatePathByPattern({
+    pathState,
+    requestedPath: path,
     startupCwd,
-    [...scopeRules],
-    "deny",
+    rules: scopeRules,
+    defaultDecision: "deny",
     context,
-    policy.protectedPathRules ?? [],
-  );
+    protectedPathRules: policy.protectedPathRules ?? [],
+  });
 }

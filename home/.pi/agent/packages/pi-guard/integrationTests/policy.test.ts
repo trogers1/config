@@ -11,10 +11,15 @@ import {
   emptyResolvedRuntime,
   extendProfile,
   finalizeResolvedProfile,
+  maxCustomProfileNameLength,
+  profileConfigFileSchema,
   withProtectedPathRules,
   type ProfilePolicy,
 } from "../modules/policyHelpers";
 import { evaluatePathByPattern } from "../modules/shell/pathPolicy";
+import { loadGuardFloor } from "./support/loadGuardFloor";
+
+const pathState = loadGuardFloor();
 import type {
   CustomToolRule,
   Decision,
@@ -76,14 +81,15 @@ function evaluateReadProtectedPath(
   context: "read" | "grep" | "find" | "ls",
   requestedPath: string,
 ): ReturnType<typeof evaluatePathByPattern> {
-  return evaluatePathByPattern(
-    path.resolve(startupCwd, requestedPath),
+  return evaluatePathByPattern({
+    pathState,
+    requestedPath: path.resolve(startupCwd, requestedPath),
     startupCwd,
-    policy.readPaths,
-    "allow",
+    rules: policy.readPaths,
+    defaultDecision: "allow",
     context,
-    policy.protectedPathRules,
-  );
+    protectedPathRules: policy.protectedPathRules,
+  });
 }
 
 function evaluateWriteProtectedPath(
@@ -91,14 +97,15 @@ function evaluateWriteProtectedPath(
   context: "edit" | "write" | "bash",
   requestedPath: string,
 ): ReturnType<typeof evaluatePathByPattern> {
-  return evaluatePathByPattern(
-    path.resolve(startupCwd, requestedPath),
+  return evaluatePathByPattern({
+    pathState,
+    requestedPath: path.resolve(startupCwd, requestedPath),
     startupCwd,
-    policy.writePaths,
-    "allow",
+    rules: policy.writePaths,
+    defaultDecision: "allow",
     context,
-    policy.protectedPathRules,
-  );
+    protectedPathRules: policy.protectedPathRules,
+  });
 }
 
 describe("policy configuration contract", () => {
@@ -254,6 +261,27 @@ describe("policy configuration contract", () => {
           },
         },
       }),
+    ).toBe(false);
+  });
+
+  it("bounds a custom profile name's length in the profile file schema", () => {
+    const fileWith = ({ name }: { readonly name: string }) => ({
+      profiles: {
+        [name]: { description: "Bounded.", extends: [builtinProfileNames[0]] },
+      },
+    });
+
+    expect(
+      Value.Check(
+        profileConfigFileSchema,
+        fileWith({ name: "n".repeat(maxCustomProfileNameLength) }),
+      ),
+    ).toBe(true);
+    expect(
+      Value.Check(
+        profileConfigFileSchema,
+        fileWith({ name: "n".repeat(maxCustomProfileNameLength + 1) }),
+      ),
     ).toBe(false);
   });
 

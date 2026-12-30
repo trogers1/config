@@ -1,8 +1,8 @@
 import { lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expandHome } from "../canonicalPath";
 import type { ToolPathContext } from "../policyHelpers";
+import { expandSessionHome, type PathPolicyState } from "./pathPolicy";
 
 /** Unicode spaces a model may have typed as, or read from, plain ones. */
 const unicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
@@ -32,6 +32,13 @@ const spellings: readonly Spell[] = [
   ),
 ];
 
+/** One path argument, read under the session's loaded home. */
+type PathRequest = {
+  readonly pathState: PathPolicyState;
+  readonly requestedPath: string;
+  readonly cwd: string;
+};
+
 /**
  * The absolute path Pi reads `requestedPath` as, exactly as given: only `~`
  * and `~/` are expanded, and a `file://` URL is read as its path. Mirrors
@@ -39,15 +46,16 @@ const spellings: readonly Spell[] = [
  * export. `write` creates this path.
  */
 function resolveGivenPath({
+  pathState,
   requestedPath,
   cwd,
-}: {
-  readonly requestedPath: string;
-  readonly cwd: string;
-}): string {
+}: PathRequest): string {
   if (requestedPath.startsWith("file://"))
     return path.resolve(fileURLToPath(requestedPath));
-  return path.resolve(cwd, expandHome({ value: requestedPath }));
+  return path.resolve(
+    cwd,
+    expandSessionHome({ pathState, value: requestedPath }),
+  );
 }
 
 /** `href` with every name in its path respelled, or undefined if malformed. */
@@ -80,19 +88,21 @@ function respelledUrl({
 
 /** Where Pi looks for an existing entry, in order (Pi's `readCandidates`). */
 function existingPathCandidates({
+  pathState,
   requestedPath,
   cwd,
-}: {
-  readonly requestedPath: string;
-  readonly cwd: string;
-}): ReadonlySet<string> {
-  const candidates = new Set([resolveGivenPath({ requestedPath, cwd })]);
+}: PathRequest): ReadonlySet<string> {
+  const candidates = new Set([
+    resolveGivenPath({ pathState, requestedPath, cwd }),
+  ]);
   for (const spell of spellings) {
     const spelled = requestedPath.startsWith("file://")
       ? respelledUrl({ href: requestedPath, spell })
       : spell({ text: requestedPath });
     if (spelled !== undefined)
-      candidates.add(resolveGivenPath({ requestedPath: spelled, cwd }));
+      candidates.add(
+        resolveGivenPath({ pathState, requestedPath: spelled, cwd }),
+      );
   }
   return candidates;
 }
@@ -129,9 +139,7 @@ function lookupStop({
  * (a sibling call deleted it), it opens the next. Spellings the filesystem
  * reads as one name (NFC and NFD on APFS) are one entry, under the first.
  */
-function existingPaths(
-  request: Parameters<typeof existingPathCandidates>[0],
-): readonly string[] {
+function existingPaths(request: PathRequest): readonly string[] {
   const entries = new Map<string, string>();
   for (const candidate of existingPathCandidates(request)) {
     const stop = lookupStop({ candidate });
@@ -147,19 +155,18 @@ function existingPaths(
  * given (which they report missing).
  */
 export function resolveToolPaths({
+  pathState,
   requestedPath,
   cwd,
   context,
-}: {
-  readonly requestedPath: string;
-  readonly cwd: string;
+}: PathRequest & {
   readonly context: ToolPathContext;
 }): readonly string[] {
   const existing =
-    context === "write" ? [] : existingPaths({ requestedPath, cwd });
+    context === "write" ? [] : existingPaths({ pathState, requestedPath, cwd });
   return existing.length > 0
     ? existing
-    : [resolveGivenPath({ requestedPath, cwd })];
+    : [resolveGivenPath({ pathState, requestedPath, cwd })];
 }
 
 /**
@@ -169,16 +176,14 @@ export function resolveToolPaths({
  * dropped), and every existing entry Pi's own lookup finds for either.
  */
 export function resolveCustomToolPaths({
+  pathState,
   requestedPath,
   cwd,
-}: {
-  readonly requestedPath: string;
-  readonly cwd: string;
-}): readonly string[] {
+}: PathRequest): readonly string[] {
   const readings = [
     requestedPath,
     withPlainSpaces({ text: requestedPath }).replace(/^@/, ""),
-  ].map((reading) => ({ requestedPath: reading, cwd }));
+  ].map((reading) => ({ pathState, requestedPath: reading, cwd }));
   return [
     ...new Set([
       ...readings.map(resolveGivenPath),

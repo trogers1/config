@@ -62,12 +62,12 @@ export const defaultGuardRules: Rule[] = [
     pattern: "grep *",
     decision: "deny",
     guidance:
-      "Raw grep cannot be safely augmented with the active profile's protected-path exclusions. Use Pi's grep tool or ripgrep, which apply profile-derived exclusions automatically.",
+      "Raw grep cannot be safely augmented with the active profile's protected-path exclusions. Use rg instead, which gets profile-derived exclusions automatically.",
   },
   {
     pattern: "git grep *",
     decision: "deny",
     guidance:
-      "git grep cannot be safely augmented with the active profile's protected-path exclusions. Use Pi's grep tool or ripgrep, which apply profile-derived exclusions automatically.",
+      "git grep cannot be safely augmented with the active profile's protected-path exclusions. Use rg instead, which gets profile-derived exclusions automatically.",
   },
 ];

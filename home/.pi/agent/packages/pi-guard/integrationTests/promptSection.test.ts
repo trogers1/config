@@ -149,6 +149,7 @@ describe("the pi_guard prompt section", () => {
     expect(await guardSection({ harness })).toBe(
       [
         guardPromptLines.activeProfile({ profile: profileNames.sandboxed }),
+        guardPromptLines.searchTool,
         guardPromptLines.sandboxActive({
           backend: fakeBackendName,
           network: sandboxNetwork,
@@ -188,6 +189,7 @@ describe("the pi_guard prompt section", () => {
     expect(await guardSection({ harness })).toBe(
       [
         guardPromptLines.activeProfile({ profile: profileNames.unsandboxed }),
+        guardPromptLines.searchTool,
         guardPromptLines.sandboxDisabled,
         promptGuidance,
       ].join("\n\n"),

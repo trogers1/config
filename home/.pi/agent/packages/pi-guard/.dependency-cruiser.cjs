@@ -36,7 +36,10 @@ module.exports = {
       severity: "error",
       comment:
         "Pi runtime code must not depend on packages declared only for development; host-provided peer APIs may also be installed as development dependencies for tests.",
-      from: { path: "^(extensions|modules)/", pathNot: "\\.test\\.ts$" },
+      from: {
+        path: "^(extensions|modules|daemon)/",
+        pathNot: "\\.test\\.ts$",
+      },
       // Host-provided peers also have exact dev pins for local SDK checks.
       to: { dependencyTypes: ["npm-dev"], dependencyTypesNot: ["npm-peer"] },
     },
@@ -47,6 +50,37 @@ module.exports = {
         "Runtime modules must remain reusable and must not import Pi extension entrypoints.",
       from: { path: "^modules/" },
       to: { path: "^extensions/" },
+    },
+    {
+      name: "modules-do-not-import-daemon",
+      severity: "error",
+      comment:
+        "The daemon is an application: shared code lives in flat modules/ files and the *.lib directories, which the Pi adapter can import, and never the other way around (D33).",
+      from: { path: "^modules/" },
+      to: { path: "^daemon/" },
+    },
+    {
+      name: "daemon-allowed-imports",
+      severity: "error",
+      comment:
+        "The daemon imports only its own files, the wire protocol and the core through their public entries, the session engine through its public entry (one engine per session, Q-1), kernel peer identity, the errno guard, policyHelpers (parseOrThrow), the shared guard layout, typebox, the package's own package.json (its version), and Node built-ins.",
+      from: { path: "^daemon/" },
+      to: {
+        dependencyTypesNot: ["core"],
+        pathNot:
+          "^(daemon/|modules/(protocol\\.lib|core\\.lib)/index\\.ts$|modules/engine\\.lib/index\\.ts$|modules/(errno|peerIdentity|policyHelpers|guardLayout)\\.ts$|package\\.json$|node_modules/typebox/)",
+      },
+    },
+    {
+      name: "daemon-no-harness-sdk-or-extensions",
+      severity: "error",
+      comment:
+        "Nothing the daemon reaches may load a harness SDK or TUI, Pi's extension, or adapter code: the daemon serves every harness (D25).",
+      from: { path: "^daemon/" },
+      to: {
+        path: "^(node_modules/@earendil-works/|extensions/|adapters/)",
+        reachable: true,
+      },
     },
     {
       name: "core-no-harness-sdk",
@@ -63,12 +97,82 @@ module.exports = {
       name: "core-no-adapters-or-transport",
       severity: "error",
       comment:
-        "The core must not reach adapter, UI, execution, or transport code: Pi's extension and its mapping, runtime discovery, prompt delivery, TUI editors, the sandbox executor, and any future daemon or adapter directory.",
+        "The core must not reach the session engine (it depends on the core, never the reverse), adapter, UI, execution, or transport code: Pi's extension and its mapping, runtime discovery, prompt delivery, TUI editors, the sandbox executor, and any future daemon or adapter directory.",
       from: { path: "^modules/core\\.lib/" },
       to: {
-        path: "^(extensions/|daemon/|adapters/|modules/(piToolOperations|piRuntimeInputs|policy|permissionUi|promptSections|startupProfile|embeddedComponents|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
+        path: "^(extensions/|daemon/|adapters/|modules/(engine\\.lib|piToolOperations|piRuntimeInputs|policy|permissionUi|promptSections|startupProfile|embeddedComponents|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
         reachable: true,
       },
+    },
+    {
+      name: "core-no-protocol",
+      severity: "error",
+      comment:
+        "The core must not reach the daemon wire protocol: the protocol depends on the core's schemas, never the reverse (D25).",
+      from: { path: "^modules/core\\.lib/" },
+      to: { path: "^modules/protocol\\.lib/", reachable: true },
+    },
+    {
+      name: "protocol-lib-allowed-imports",
+      severity: "error",
+      comment:
+        "The wire protocol (modules/protocol.lib) imports only its own files, the core's public entry, policyHelpers (parseOrThrow and rule schemas), typebox, and Node built-ins, so the daemon, every adapter, guard-exec's contract, and the trusted UI can share it (D25).",
+      from: { path: "^modules/protocol\\.lib/" },
+      to: {
+        dependencyTypesNot: ["core"],
+        pathNot:
+          "^(modules/protocol\\.lib/|modules/core\\.lib/index\\.ts$|modules/policyHelpers\\.ts$|node_modules/typebox/)",
+      },
+    },
+    {
+      name: "protocol-lib-no-harness-sdk-or-adapters",
+      severity: "error",
+      comment:
+        "Nothing the wire protocol reaches may load a harness SDK or TUI, Pi's extension, or daemon and adapter code (D25).",
+      from: { path: "^modules/protocol\\.lib/" },
+      to: {
+        path: "^(node_modules/@earendil-works/|extensions/|daemon/|adapters/)",
+        reachable: true,
+      },
+    },
+    {
+      name: "protocol-lib-no-index-self-import",
+      severity: "error",
+      comment:
+        "Files inside protocol.lib import siblings directly, never through protocol.lib/index.ts, so the index stays the protocol's true public boundary (docs/.lib_definition.md).",
+      from: { path: "^modules/protocol\\.lib/" },
+      to: { path: "^modules/protocol\\.lib/index\\.ts$" },
+    },
+    {
+      name: "engine-lib-allowed-imports",
+      severity: "error",
+      comment:
+        "The session engine (modules/engine.lib) imports only its own files, the core's public entry, a named list of harness-free flat modules, and Node built-ins, so any adapter can drive it. A failure is the intended guard: never loosen this list to make an import pass.",
+      from: { path: "^modules/engine\\.lib/" },
+      to: {
+        dependencyTypesNot: ["core"],
+        pathNot:
+          "^(modules/engine\\.lib/|modules/core\\.lib/index\\.ts$|modules/(policyHelpers|profileConfig|profileStore|directoryGlobs|posture|subagentScopes|workerProfileAuthority|profilePromptFile|profileColors|sandboxDenialHints)\\.ts$|modules/(profiles|ruleSets)\\.lib/index\\.ts$)",
+      },
+    },
+    {
+      name: "engine-lib-no-harness-sdk-or-adapters",
+      severity: "error",
+      comment:
+        "Nothing the session engine reaches may load a harness SDK or TUI, Pi's extension, daemon or adapter code, Pi's tool and runtime mapping, prompt delivery, the TUI editors, or the sandbox executor: the engine talks to them only through ports its adapter supplies.",
+      from: { path: "^modules/engine\\.lib/" },
+      to: {
+        path: "^(node_modules/@earendil-works/|extensions/|daemon/|adapters/|modules/(piToolOperations|piRuntimeInputs|startupProfile|permissionUi|promptSections|profile[A-Za-z]*Editor|profileAuthoringFlow|profileAuthoringWizard|profileAuthoringOverview|profilePicker\\.lib|sandbox\\.lib)[./])",
+        reachable: true,
+      },
+    },
+    {
+      name: "engine-lib-no-index-self-import",
+      severity: "error",
+      comment:
+        "Files inside engine.lib import siblings directly, never through engine.lib/index.ts, so the index stays the engine's true public boundary (docs/.lib_definition.md).",
+      from: { path: "^modules/engine\\.lib/" },
+      to: { path: "^modules/engine\\.lib/index\\.ts$" },
     },
     {
       name: "gates-decide-through-core",

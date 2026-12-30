@@ -63,13 +63,19 @@ function escapeRegExp({ value }: { readonly value: string }): string {
 /** Points blocked cache writes beside the namespace at the allowed spelling. */
 export function cacheNamespaceDenialHint({
   namespace,
+  home,
 }: {
   readonly namespace: CacheNamespace;
+  /** The session's home (`RuntimeInputs.home`) a `~` root expands to. */
+  readonly home: string;
 }): SandboxDenialHint {
   return {
     id: `cache-namespace:${namespace.root}/${namespace.prefix}`,
     advise({ output }) {
-      const roots = [namespace.root, expandHome({ value: namespace.root })];
+      const roots = [
+        namespace.root,
+        expandHome({ value: namespace.root, home }),
+      ];
       const pattern = new RegExp(
         `(?:${roots.map((value) => escapeRegExp({ value })).join("|")})/([^/\\s'"\`:,;)]+)`,
         "g",

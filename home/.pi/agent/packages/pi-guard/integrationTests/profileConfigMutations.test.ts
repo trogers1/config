@@ -8,6 +8,7 @@ import {
   appendCustomToolRules,
   applyProfileAuthoringCommit,
   applyProfileRuleChanges,
+  type ProfileRuleChange,
   loadProfileConfig,
   loadProfileConfigSnapshot,
   loadRawProfileConfig,
@@ -18,6 +19,7 @@ import {
   profileConfigLockSettings,
   resolveProfileConfigPath,
   setProfileConfigLockWaitForTesting,
+  UnsandboxedRuleRequiresUserPresenceError,
   validateProfileAuthoringCommit,
 } from "../modules/profileConfig";
 import {
@@ -38,14 +40,21 @@ import {
   decodeSandboxAuthoring,
   serializeSandboxAuthoring,
 } from "../modules/profileAuthoring";
-import { policyConfig } from "../modules/policy";
 import {
   parseOrThrow,
+  bashRuleScope,
+  collectPolicyRuleConflicts,
   customToolNameError,
   profileConfigFileSchema,
   type CustomToolRule,
   type ProfileConfigProfile,
 } from "../modules/policyHelpers";
+
+type BashRule = NonNullable<
+  NonNullable<ProfileConfigProfile["tools"]>["bash"]
+>[number];
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
+import { thrownBy } from "./support/thrownBy";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -121,7 +130,7 @@ function editDraft({
   readonly name: string;
 }): Extract<ProfileAuthoringDraft, { readonly mode: "edit" }> {
   const definition = loadProfileConfigSnapshot({
-    fallback: policyConfig,
+    runtimeInputs: piRuntimeInputs({}),
     configPath: configPath,
   }).raw?.profiles[name];
   if (!definition) throw new Error(`missing profile '${name}'`);
@@ -137,7 +146,7 @@ function commitEdit({
   readonly expectedRevision?: string;
 }): void {
   applyProfileAuthoringCommit({
-    fallback: policyConfig,
+    runtimeInputs: piRuntimeInputs({}),
     configPath,
     draft,
     expectedRevision,
@@ -155,7 +164,7 @@ const storeFixture = {
 } as const;
 
 function profileStore({ configPath }: { readonly configPath: string }) {
-  return createProfileStore({ fallback: policyConfig, configPath });
+  return createProfileStore({ runtimeInputs: piRuntimeInputs({}), configPath });
 }
 
 describe("profile config mutations", () => {
@@ -185,7 +194,7 @@ describe("profile config mutations", () => {
     });
     expect(() =>
       applyProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         draft,
       }),
@@ -210,9 +219,13 @@ describe("profile config mutations", () => {
       name: "local-work",
       definition: { ...initial.definition, description: "Local work" },
     };
-    applyProfileAuthoringCommit({ fallback: policyConfig, configPath, draft });
+    applyProfileAuthoringCommit({
+      runtimeInputs: piRuntimeInputs({}),
+      configPath,
+      draft,
+    });
     applyProfileRuleChanges({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       target: { mode: "update", profile: "local-work" },
       changes: [
@@ -221,8 +234,10 @@ describe("profile config mutations", () => {
     });
     expect(fs.readFileSync(configPath, "utf8")).toContain("// retained");
     expect(
-      loadProfileConfig({ fallback: policyConfig, configPath: configPath })
-        .profiles["local-work"].policy.tools.bash,
+      loadProfileConfig({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath: configPath,
+      }).profiles["local-work"].policy.tools.bash,
     ).toContainEqual({
       pattern: "echo profile-rule",
       decision: "allow",
@@ -450,7 +465,7 @@ describe("profile config mutations", () => {
     };
     expect(() =>
       applyProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         draft: invalid,
       }),
@@ -479,7 +494,7 @@ describe("profile config mutations", () => {
 
     try {
       validateProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         draft: invalid,
       });
@@ -499,7 +514,7 @@ describe("profile config mutations", () => {
     fs.writeFileSync(configPath, reviewed);
     const initial = editDraft({ configPath, name: "existing" });
     const prepared = validateProfileAuthoringCommit({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       draft: initial,
     });
@@ -524,14 +539,14 @@ describe("profile config mutations", () => {
     const reviewed = `{"profiles":{"existing":{"description":"Existing","extends":["builtin:default"],"tools":{"bash":[{"pattern":"unchanged","decision":"allow"}]}}}}`;
     fs.writeFileSync(configPath, reviewed);
     const expectedRevision = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: configPath,
     }).sourceRevision;
     const externallyChanged = `${reviewed}\n// changed by another editor\n`;
     fs.writeFileSync(configPath, externallyChanged);
     expect(() =>
       applyProfileRuleChanges({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         expectedRevision,
         target: { mode: "update", profile: "existing" },
@@ -542,6 +557,195 @@ describe("profile config mutations", () => {
     expect(fs.readdirSync(path.dirname(configPath))).toEqual([
       "profiles.jsonc",
     ]);
+  });
+
+  describe("an ASK save replaces only the Bash rule with its own scope", () => {
+    const cwdScoped = {
+      pattern: "make deploy",
+      decision: "deny",
+      cwd: "~/work/**",
+    } satisfies BashRule;
+    const unsandboxed = {
+      pattern: "make deploy",
+      decision: "allow",
+      cwd: "~/tools",
+      sandbox: "off",
+    } satisfies BashRule;
+    const unscoped = {
+      pattern: "make deploy",
+      decision: "ask",
+    } satisfies BashRule;
+    /** A profile file whose only profile has these Bash rules. */
+    function configWithBashRules({
+      rules,
+    }: {
+      readonly rules: readonly BashRule[];
+    }): string {
+      const configPath = tempConfig();
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({
+          profiles: {
+            existing: { ...baseDefinition, tools: { bash: rules } },
+          },
+        }),
+      );
+      return configPath;
+    }
+    function savedBashRules({
+      change,
+      rules = [cwdScoped, unsandboxed, unscoped],
+    }: {
+      readonly change: ProfileRuleChange;
+      readonly rules?: readonly BashRule[];
+    }): unknown {
+      const configPath = configWithBashRules({ rules });
+      applyProfileRuleChanges({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath,
+        target: { mode: "update", profile: "existing" },
+        changes: [change],
+      });
+      return profiles(configPath).existing.tools;
+    }
+
+    it("keeps cwd-scoped and unsandboxed rules when the same pattern is saved unscoped", () => {
+      const saved = {
+        kind: "bash",
+        pattern: "make deploy",
+        decision: "allow",
+      } as const;
+      expect(savedBashRules({ change: saved })).toEqual({
+        bash: [
+          cwdScoped,
+          unsandboxed,
+          { pattern: saved.pattern, decision: saved.decision },
+        ],
+      });
+    });
+
+    it("keeps cwd-scoped and unsandboxed rules when an edited pattern replaces theirs", () => {
+      const saved = {
+        kind: "bash",
+        pattern: "make deploy --dry-run",
+        decision: "allow",
+        replacePattern: unscoped.pattern,
+      } as const;
+      expect(savedBashRules({ change: saved })).toEqual({
+        bash: [
+          cwdScoped,
+          unsandboxed,
+          { pattern: saved.pattern, decision: saved.decision },
+        ],
+      });
+    });
+
+    it("saves in the scope it carries, replacing only the rule with that scope", () => {
+      const scope = bashRuleScope({ rule: cwdScoped });
+      const saved = {
+        kind: "bash",
+        pattern: cwdScoped.pattern,
+        decision: "allow",
+        scope,
+      } as const;
+      expect(savedBashRules({ change: saved })).toEqual({
+        bash: [
+          unsandboxed,
+          unscoped,
+          { pattern: saved.pattern, ...scope, decision: saved.decision },
+        ],
+      });
+    });
+
+    it("replaces the scoped rule an edited pattern came from, and keeps its scope", () => {
+      const scope = bashRuleScope({ rule: cwdScoped });
+      const saved = {
+        kind: "bash",
+        pattern: "make deploy --dry-run",
+        decision: "allow",
+        replacePattern: cwdScoped.pattern,
+        scope,
+      } as const;
+      expect(savedBashRules({ change: saved })).toEqual({
+        bash: [
+          unsandboxed,
+          unscoped,
+          { pattern: saved.pattern, ...scope, decision: saved.decision },
+        ],
+      });
+    });
+
+    it("keeps an argumentPolicy rule when the same pattern is saved unscoped", () => {
+      // Not `date`: builtin:default already has a `date` rule, which would
+      // add a conflict of its own.
+      const argumentPolicyRule = {
+        pattern: "pi-guard-argument-policy-probe",
+        decision: "allow",
+        argumentPolicy: "date-display",
+      } satisfies BashRule;
+      const saved = {
+        kind: "bash",
+        pattern: argumentPolicyRule.pattern,
+        decision: "deny",
+      } as const;
+      const configPath = configWithBashRules({
+        rules: [
+          argumentPolicyRule,
+          { pattern: saved.pattern, decision: "ask" },
+        ],
+      });
+      applyProfileRuleChanges({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath,
+        target: { mode: "update", profile: "existing" },
+        changes: [saved],
+      });
+      expect(profiles(configPath).existing.tools).toEqual({
+        bash: [
+          argumentPolicyRule,
+          { pattern: saved.pattern, decision: saved.decision },
+        ],
+      });
+
+      // Same-pattern rules that differ only in argumentPolicy tie, so the
+      // saved file warns that the later one wins.
+      const policyConfig = loadProfileConfig({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath,
+      });
+      const conflicts = collectPolicyRuleConflicts({ policyConfig }).filter(
+        ({ profileName }) => profileName === "existing",
+      );
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0]?.message).toContain(`'${saved.pattern}'`);
+    });
+
+    it("refuses a save in an unsandboxed rule's scope and writes nothing", () => {
+      const configPath = configWithBashRules({
+        rules: [cwdScoped, unsandboxed, unscoped],
+      });
+      const before = fs.readFileSync(configPath, "utf8");
+
+      const error = thrownBy({
+        run: () =>
+          applyProfileRuleChanges({
+            runtimeInputs: piRuntimeInputs({}),
+            configPath,
+            target: { mode: "update", profile: "existing" },
+            changes: [
+              {
+                kind: "bash",
+                pattern: unsandboxed.pattern,
+                decision: "deny",
+                scope: bashRuleScope({ rule: unsandboxed }),
+              },
+            ],
+          }),
+      });
+
+      expect(error).toBeInstanceOf(UnsandboxedRuleRequiresUserPresenceError);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+    });
   });
 
   it("rewrites complete declarations, omitting explicit fields while preserving custom siblings", () => {
@@ -593,7 +797,7 @@ describe("profile config mutations", () => {
     const initial = editDraft({ configPath, name: "existing" });
     expect(
       validateProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         draft: initial,
       }).updated,
@@ -605,7 +809,7 @@ describe("profile config mutations", () => {
     };
     expect(() =>
       applyProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         draft: invalid,
       }),
@@ -701,8 +905,10 @@ describe("profile config mutations", () => {
       }),
     );
     expect(
-      loadProfileConfig({ fallback: policyConfig, configPath: configPath })
-        .profiles.standalone.policy.sandbox,
+      loadProfileConfig({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath: configPath,
+      }).profiles.standalone.policy.sandbox,
     ).toEqual({ network: "deny", extraWritePaths: [] });
   });
 
@@ -871,7 +1077,7 @@ describe("profile config mutations", () => {
     let reads = 0;
 
     const snapshot = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       runtime: {
         readSource: ({ configPath: requestedPath }) => {
@@ -915,7 +1121,7 @@ describe("profile config mutations", () => {
       {
         apply: () =>
           applyProfileRuleChanges({
-            fallback: policyConfig,
+            runtimeInputs: piRuntimeInputs({}),
             configPath,
             target: { mode: "update", profile: storeFixture.profile },
             changes: [
@@ -930,7 +1136,7 @@ describe("profile config mutations", () => {
       {
         apply: () =>
           applyProfileAuthoringCommit({
-            fallback: policyConfig,
+            runtimeInputs: piRuntimeInputs({}),
             configPath,
             draft,
           }),
@@ -975,7 +1181,7 @@ describe("profile config mutations", () => {
           : readFileSync(file, options),
       );
     try {
-      const store = createProfileStore({ fallback: policyConfig });
+      const store = createProfileStore({ runtimeInputs: piRuntimeInputs({}) });
       expect(refreshProfileStore({ store }).status).toBe(
         profileStoreStatus.refreshed,
       );
@@ -992,7 +1198,10 @@ describe("profile config mutations", () => {
   it("accepts an active built-in profile from the resolved configuration", () => {
     const configPath = tempConfig();
     fs.writeFileSync(configPath, JSON.stringify({ profiles: {} }));
-    const store = createProfileStore({ fallback: policyConfig, configPath });
+    const store = createProfileStore({
+      runtimeInputs: piRuntimeInputs({}),
+      configPath,
+    });
 
     const result = { state: refreshProfileStore({ store }) };
     expect(isUsableProfileStoreState(result)).toBe(true);
@@ -1071,7 +1280,7 @@ describe("profile config mutations", () => {
         fs.writeFileSync(lockPath, contents);
         expect(() =>
           applyProfileRuleChanges({
-            fallback: policyConfig,
+            runtimeInputs: piRuntimeInputs({}),
             configPath,
             target: { mode: "update", profile: storeFixture.profile },
             changes: [
@@ -1189,7 +1398,7 @@ describe("profile config mutations", () => {
     expect(fs.lstatSync(foreignSidecar).nlink).toBe(1);
 
     applyProfileRuleChanges({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       target: { mode: "update", profile: storeFixture.profile },
       changes: [{ kind: "bash", pattern: "echo acquired", decision: "allow" }],
@@ -1222,7 +1431,7 @@ describe("profile config mutations", () => {
     try {
       expect(() =>
         applyProfileRuleChanges({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath,
           target: { mode: "update", profile: storeFixture.profile },
           changes: [
@@ -1242,7 +1451,7 @@ describe("profile config mutations", () => {
     const configPath = tempConfig();
     fs.writeFileSync(configPath, storeFixture.source);
     applyProfileRuleChanges({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       target: { mode: "update", profile: storeFixture.profile },
       changes: [
@@ -1266,7 +1475,7 @@ describe("profile config mutations", () => {
     try {
       expect(() =>
         applyProfileRuleChanges({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath,
           target: { mode: "update", profile: storeFixture.profile },
           changes: [
@@ -1313,7 +1522,7 @@ describe("profile config mutations", () => {
     try {
       expect(() =>
         applyProfileAuthoringCommit({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath,
           draft,
         }),
@@ -1352,7 +1561,7 @@ describe("profile config mutations", () => {
     });
     try {
       applyProfileRuleChanges({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         target: { mode: "update", profile: storeFixture.profile },
         changes: [{ kind: "bash", pattern: "echo late", decision: "allow" }],
@@ -1381,7 +1590,7 @@ describe("profile config mutations", () => {
     });
     try {
       applyProfileRuleChanges({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         target: { mode: "update", profile: storeFixture.profile },
         changes: [
@@ -1424,7 +1633,7 @@ describe("profile config mutations", () => {
     });
     try {
       applyProfileRuleChanges({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         target: { mode: "update", profile: storeFixture.profile },
         changes: [
@@ -1447,11 +1656,11 @@ describe("profile config mutations", () => {
     const configPath = tempConfig();
     fs.writeFileSync(configPath, storeFixture.source);
     const expectedRevision = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
     }).sourceRevision;
     applyProfileRuleChanges({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       expectedRevision,
       target: { mode: "update", profile: storeFixture.profile },
@@ -1509,11 +1718,11 @@ describe("profile config mutations", () => {
     const source = JSON.stringify({ profiles: { existing: baseDefinition } });
     fs.writeFileSync(configPath, source);
     const revision = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
     }).sourceRevision;
     const request = {
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       expectedRevision: revision,
       profile: "existing",
@@ -1546,7 +1755,7 @@ describe("profile config mutations", () => {
     fs.writeFileSync(configPath, source);
 
     const result = appendCustomToolRules({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       expectedRevision: createHash("sha256").update(source).digest("hex"),
       profile: "existing",
@@ -1574,7 +1783,7 @@ describe("profile config mutations", () => {
     fs.writeFileSync(configPath, source);
 
     const result = appendCustomToolRules({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
       expectedRevision: createHash("sha256").update(source).digest("hex"),
       profile: "existing",
@@ -1604,13 +1813,13 @@ describe("profile config mutations", () => {
     );
     const source = fs.readFileSync(configPath, "utf8");
     const expectedRevision = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath,
     }).sourceRevision;
 
     expect(
       appendCustomToolRules({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
         expectedRevision,
         profile: "existing",

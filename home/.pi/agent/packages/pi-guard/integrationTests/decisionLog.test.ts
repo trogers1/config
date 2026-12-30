@@ -2,7 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decisionLogMessages, postureAuditMessages } from "../extensions/guard";
+import {
+  decisionLogMessages,
+  postureAuditActions,
+  postureAuditMessages,
+} from "../extensions/guard";
 import {
   customToolSuggestionMaxBytes,
   decisionLogDefaultDirectory,
@@ -19,7 +23,7 @@ import { postureEnvironmentVariable, postureNames } from "../modules/posture";
 import { unsafePrivateStatePathMessage } from "../modules/privateState";
 import { defaultProtectedPathRules } from "../modules/protectedPaths";
 import { parseRuntimeInputs } from "../modules/runtimeInputs";
-import { translatePolicy } from "../modules/sandbox.lib";
+import { translatePolicy } from "../modules/core.lib";
 import {
   decisionLogDirectoryEnvironmentVariable,
   parentSessionEnvironmentVariable,
@@ -401,7 +405,12 @@ describe("decision log", () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-home-"));
       trackTemporaryDirectory({ directory: home });
       const runtime = parseRuntimeInputs({
-        unverifiedInputs: { home, agentDir: path.join(home, ".pi", "agent") },
+        unverifiedInputs: {
+          home,
+          agentDir: path.join(home, ".pi", "agent"),
+          sessionRoot: process.cwd(),
+          guardPaths: [path.join(home, "guard")],
+        },
       });
       const directory = decisionLogDefaultDirectory({ home });
       const canonical = decisionLogDefaultDirectory({
@@ -409,16 +418,18 @@ describe("decision log", () => {
       });
       expect(canonical).not.toBe(directory);
 
-      const result = translatePolicy(
-        {
+      const result = translatePolicy({
+        policy: {
           ...policyConfig.profiles["builtin:default"].policy,
           protectedPathRules: defaultProtectedPathRules({ runtime }),
           // A writable home, so only the protected rules keep writes out.
           sandbox: { network: "deny", extraWritePaths: [home] },
         },
-        "sandboxed",
-        process.cwd(),
-      );
+        profileName: "sandboxed",
+        workingDirectory: process.cwd(),
+        home: runtime.home,
+        guardPaths: runtime.guardPaths,
+      });
       if (result.kind !== "active") throw new Error(result.reason);
       for (const root of [directory, canonical]) {
         expect(result.spec.filesystem.readDenyRoots).toContain(root);
@@ -443,7 +454,7 @@ describe("decision log", () => {
     ]) {
       const result = await harness.callToolDecisivelyWithoutPrompt(request);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain("decision log");
+      expect(result?.reason).toContain(decisionLogLabel);
     }
   });
 });
@@ -498,7 +509,7 @@ describe("/posture-audit", () => {
     const rendered = groups.render().join("\n");
     groups.press("Enter");
     const actions = await harness.ui.waitForCustomModal();
-    actions.type("save rule");
+    actions.type(postureAuditActions.save);
     actions.press("Enter");
     (await harness.ui.waitForRuleForm()).press("Enter");
     await audit;
@@ -718,7 +729,7 @@ describe("/posture-audit", () => {
     const audit = harness.runCommand({ name: "posture-audit" });
     (await harness.ui.waitForCustomModal()).press("Enter");
     const actions = await harness.ui.waitForCustomModal();
-    actions.type("save rule");
+    actions.type(postureAuditActions.save);
     actions.press("Enter");
     const afterBlockedSave = await harness.ui.waitForCustomModal();
     expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
@@ -750,6 +761,69 @@ describe("/posture-audit", () => {
     );
   });
 
+  it("hides a custom-tool group whose path argument a rule now asks about", async () => {
+    // Saving a custom-tool rule could not answer the path rule's ASK.
+    const manifest = path.join(path.dirname(logDirectory), "manifest.yaml");
+    fs.writeFileSync(manifest, "");
+    const recorder = await startHarness({ posture: "allow" });
+    await recorder.callToolDecisivelyWithoutPrompt({
+      toolName: deploy.toolName,
+      input: { ...deploy.input, manifest },
+    });
+    await recorder.dispose();
+    expect(loggedLines()).toEqual([
+      expect.objectContaining({
+        suggestion: expect.objectContaining({ kind: "custom" }) as unknown,
+      }),
+    ]);
+
+    const config = fixtureConfig();
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        ...config,
+        profiles: {
+          ...config.profiles,
+          [fixtureProfile]: {
+            ...config.profiles[fixtureProfile],
+            description: "Decision log fixture with an annotated path",
+            toolPathArguments: { [deploy.toolName]: { manifest: "readPath" } },
+            readPaths: [{ pattern: manifest, decision: "ask" }],
+          },
+        },
+      },
+    });
+    const harness = await startHarness();
+    await harness.runCommand({ name: "posture-audit" });
+    expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
+      nothingLeft,
+    );
+  });
+
+  it("still shows a custom-tool group whose profile no longer exists", async () => {
+    const recorder = await startHarness({ posture: "allow" });
+    await recorder.callToolDecisivelyWithoutPrompt(deploy);
+    await recorder.dispose();
+    const remaining = "other";
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: remaining,
+        profiles: {
+          [remaining]: {
+            description: "The only profile left",
+            extends: ["builtin:default"],
+          },
+        },
+      },
+    });
+
+    const harness = await startHarness();
+    const audit = harness.runCommand({ name: "posture-audit" });
+    const groups = await harness.ui.waitForCustomModal();
+    expect(groups.render().join("\n")).toContain(`1. ${deploy.toolName}`);
+    groups.press("Escape");
+    await audit;
+  });
+
   it("refuses to save a group recorded under another profile and shows where requests came from", async () => {
     await recordDecisions({ postures: ["allow"] });
     process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
@@ -760,7 +834,7 @@ describe("/posture-audit", () => {
     (await harness.ui.waitForCustomModal()).press("Enter");
 
     const showRequests = await harness.ui.waitForCustomModal();
-    showRequests.type("show requests");
+    showRequests.type(postureAuditActions.showRequests);
     showRequests.press("Enter");
     const save = await harness.ui.waitForCustomModal();
     const requests = String(
@@ -773,7 +847,7 @@ describe("/posture-audit", () => {
     ])
       expect(requests).toContain(detail);
 
-    save.type("save rule");
+    save.type(postureAuditActions.save);
     save.press("Enter");
     const afterBlockedSave = await harness.ui.waitForCustomModal();
     expect(lastCallArgument({ mock: harness.ui.notify, index: 0 })).toBe(
@@ -786,13 +860,61 @@ describe("/posture-audit", () => {
     await audit;
   });
 
+  it("keeps a dismissal made before scopes were recorded, and groups a scoped rule apart from it", async () => {
+    await recordDecisions({ postures: ["deny"] });
+    // An older record has no scope field at all.
+    const current = fs.readFileSync(todayFile(), "utf8");
+    const older = current.replace(`,"scope":{}`, "");
+    expect(older).not.toBe(current);
+    fs.writeFileSync(todayFile(), older);
+    const dismisser = await startHarness();
+    const dismissal = dismisser.runCommand({ name: "posture-audit" });
+    (await dismisser.ui.waitForCustomModal()).press("Enter");
+    const actions = await dismisser.ui.waitForCustomModal();
+    actions.type(postureAuditActions.dismiss);
+    actions.press("Enter");
+    await dismissal;
+    await dismisser.dispose();
+
+    await recordDecisions({ postures: ["deny"] });
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: fixtureProfile,
+        profiles: {
+          [fixtureProfile]: {
+            description: "Decision log fixture scoped to the session directory",
+            extends: ["builtin:default"],
+            tools: {
+              bash: [
+                { pattern: askedCommand, decision: "ask", cwd: process.cwd() },
+              ],
+            },
+          },
+        },
+      },
+    });
+    await recordDecisions({ postures: ["deny"] });
+    expect(loggedLines()).toHaveLength(3);
+
+    const harness = await startHarness();
+    const audit = harness.runCommand({ name: "posture-audit" });
+    const groups = await harness.ui.waitForCustomModal();
+    const rendered = groups.render().join("\n");
+    // Only the scoped request is left to review.
+    expect(rendered).toContain(`1. bash ${askedCommand}`);
+    expect(rendered).toContain("1×");
+    expect(rendered).not.toContain("2. bash");
+    groups.press("Escape");
+    await audit;
+  });
+
   it("keeps a dismissed group out of later audits", async () => {
     await recordDecisions({ postures: ["deny"] });
     const harness = await startHarness();
     const audit = harness.runCommand({ name: "posture-audit" });
     (await harness.ui.waitForCustomModal()).press("Enter");
     const actions = await harness.ui.waitForCustomModal();
-    actions.type("dismiss");
+    actions.type(postureAuditActions.dismiss);
     actions.press("Enter");
     await audit;
     const afterDismissal = postureAuditMessages.nothingToReview({

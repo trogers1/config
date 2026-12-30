@@ -1,0 +1,32 @@
+[package]
+name = "guard-exec"
+version = "0.1.0"
+description = "Runs one pi-guard ExecSpec under its compiled Seatbelt profile, and the B6 Seatbelt self-check."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "guard-exec"
+path = "src/main.rs"
+
+[features]
+# `guard-exec --spec-file <path>` runs a spec read from a file, bypassing the
+# daemon's single-use ticket. For tests and the oracle only: it is off by
+# default, so release builds (`cargo build --release`) never contain it.
+test-spec-file = []
+
+[dependencies]
+guard-client = { path = "../guard-client" }
+guard-sbpl = { path = "../guard-sbpl" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+# Enables `test-spec-file` for this crate's own integration tests only: dev
+# dependencies are not part of `cargo build`.
+guard-exec = { path = ".", features = ["test-spec-file"] }
+libc = "=0.2.191"

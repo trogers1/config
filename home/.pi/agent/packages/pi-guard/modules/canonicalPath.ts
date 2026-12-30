@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
+import { isErrnoError } from "./errno";
 
 /** Matches the kernel's symlink limit so a link loop fails loudly. */
 const maximumLinkDepth = 40;
@@ -17,14 +17,6 @@ const reasonByCode: ReadonlyMap<string, ResolutionReason> = new Map([
   ["EACCES", "access"],
   ["EPERM", "access"],
 ]);
-
-function isErrnoError(
-  error: unknown,
-): error is Error & { readonly code: string } {
-  return (
-    error instanceof Error && "code" in error && typeof error.code === "string"
-  );
-}
 
 function reasonForCode({ code }: { readonly code: string }): ResolutionReason {
   return reasonByCode.get(code) ?? "other";
@@ -123,6 +115,83 @@ export function joinUnnormalized({
     : `${base}${path.sep}${value}`;
 }
 
+/**
+ * Guard's own paths and their canonical forms, without repeats: the roots
+ * the D23 floor protects. The floor's rules, its drop filter and the kernel
+ * denies all name them through this, so none can disagree about the roots.
+ */
+export function guardRoots({
+  guardPaths,
+}: {
+  readonly guardPaths: readonly string[];
+}): string[] {
+  return [
+    ...new Set(
+      guardPaths.flatMap((guardPath) => [
+        guardPath,
+        canonicalPath({ filePath: guardPath }),
+      ]),
+    ),
+  ];
+}
+
+/**
+ * `filePath` folded the way a default macOS volume compares names: case
+ * and Unicode normalization do not distinguish files there. APFS folds case
+ * fully, so `auth.jſon` opens `auth.json` and `ﬁ` names `fi`: lowercasing
+ * alone keeps those apart, and uppercasing first expands them (the leading
+ * lowercase is for `ẞ`, which is already uppercase). It may also equate
+ * names APFS keeps apart (`ı` and `i`), which only makes a floor deny more.
+ * Elsewhere the path is unchanged. Only the Guard-path and credential floors
+ * compare through this.
+ */
+export function floorComparablePath({
+  filePath,
+}: {
+  readonly filePath: string;
+}): string {
+  if (process.platform !== "darwin") return filePath;
+  return filePath
+    .normalize("NFC")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase()
+    .normalize("NFC");
+}
+
+/** Whether `candidate` is `root` or lies beneath it, compared folded. */
+export function isEqualOrUnder({
+  candidate,
+  root,
+}: {
+  readonly candidate: string;
+  readonly root: string;
+}): boolean {
+  const folded = floorComparablePath({ filePath: candidate });
+  const foldedRoot = floorComparablePath({ filePath: root });
+  return folded === foldedRoot || folded.startsWith(`${foldedRoot}${path.sep}`);
+}
+
+/**
+ * Whether `root` lies strictly beneath `ancestor`, compared folded. The
+ * floor's drop filter must never use this: an ancestor of a Guard root is
+ * not itself protected.
+ */
+export function isAncestorOf({
+  ancestor,
+  root,
+}: {
+  readonly ancestor: string;
+  readonly root: string;
+}): boolean {
+  const folded = floorComparablePath({ filePath: root });
+  const foldedAncestor = floorComparablePath({ filePath: ancestor });
+  const prefix = foldedAncestor.endsWith(path.sep)
+    ? foldedAncestor
+    : `${foldedAncestor}${path.sep}`;
+  return folded !== foldedAncestor && folded.startsWith(prefix);
+}
+
 /** `~name/…`, which names another account's home directory. */
 const otherHomePrefix = /^~[^/]/;
 
@@ -151,22 +220,28 @@ export class HomeDirectoryError extends Error {
   }
 }
 
+/** Whether `value` is `~` or starts with `~/`: the forms `expandHome` expands. */
+export function isHomeRelative({ value }: { readonly value: string }): boolean {
+  return value === "~" || value.startsWith("~/");
+}
+
 /**
- * `~` and `~/…` expanded as the shell does (`$HOME`, else the account's
- * home, which is `os.homedir()`), without normalizing the rest. Another
- * user's `~name` is not expanded; callers treat it as unresolvable or
- * reject it. Shell operands, path rules, sandbox patterns, directory globs
- * and prompt files all expand `~` through this, so a home that is not
- * absolute fails every one of them loudly (`HomeDirectoryError`).
+ * `~` and `~/…` expanded as the shell does, under `home`, without
+ * normalizing the rest. Callers pass the session's home
+ * (`RuntimeInputs.home`), never the process's. Another user's `~name` is
+ * not expanded; callers treat it as unresolvable or reject it. Shell
+ * operands, path rules, sandbox patterns, directory globs and prompt files
+ * all expand `~` through this, so a home that is not absolute fails every
+ * one of them loudly (`HomeDirectoryError`).
  */
 export function expandHome({
   value,
-  home = homedir(),
+  home,
 }: {
   readonly value: string;
-  readonly home?: string;
+  readonly home: string;
 }): string {
-  if (value !== "~" && !value.startsWith("~/")) return value;
+  if (!isHomeRelative({ value })) return value;
   if (!path.isAbsolute(home)) throw new HomeDirectoryError({ home });
   if (value === "~") return home;
   return joinUnnormalized({ base: home, value: value.replace(/^~\/+/, "") });

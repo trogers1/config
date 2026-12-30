@@ -19,7 +19,7 @@ describe("runtime requirements", () => {
       }),
     ).toEqual(definition.sandboxWritePaths);
     expect(
-      defaultProtectedPathRules({ runtime: piRuntimeInputs })
+      defaultProtectedPathRules({ runtime: piRuntimeInputs({}) })
         .filter((rule) =>
           definition.protectedPathPatterns.some(
             (pattern) => pattern === rule.pattern,

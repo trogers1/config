@@ -1,4 +1,4 @@
-import type { Rule } from "../policyHelpers";
+import type { DurableDecision, Rule } from "../policyHelpers";
 
 const npmMutationGuidance =
   "Package manager mutations install code, run lifecycle scripts, modify the project, or manage credentials and publishing. Ask the user to run the command directly.";
@@ -69,7 +69,7 @@ const yarnCredentialMutations = [
 ] as const;
 const uvCredentialMutations = ["publish", "tool install"] as const;
 
-function dependencyMutationRules(decision: "allow" | "deny"): Rule[] {
+function dependencyMutationRules(decision: DurableDecision): Rule[] {
   return Object.entries(dependencyMutationSubcommands).flatMap(
     ([executable, subcommands]) =>
       subcommands.flatMap((subcommand): Rule[] => [

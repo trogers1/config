@@ -19,6 +19,9 @@ import {
 } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
 import * as pathPolicy from "../modules/shell/pathPolicy";
+import { loadGuardFloor } from "./support/loadGuardFloor";
+
+const pathState = loadGuardFloor();
 
 const temporaryDirectories: string[] = [];
 
@@ -48,11 +51,30 @@ describe("protected-path rules", () => {
     "../../../Users/example/Library/Caches/go-build/cache-entry",
   ])("keeps direct Go-cache access protected at %s", (candidate) => {
     expect(
-      pathPolicy.evaluateProtectedPath(
-        candidate,
-        genericPolicyConfig.profiles["builtin:default"].policy,
-      ).decision,
+      pathPolicy.evaluateProtectedPath({
+        pathState,
+        requestedPath: candidate,
+        policy: genericPolicyConfig.profiles["builtin:default"].policy,
+      }).decision,
     ).toBe("deny");
+  });
+
+  it("denies a Guard path to a rule list that allows it, whatever it allows", () => {
+    const [guardPath] = piRuntimeInputs({}).guardPaths;
+    if (guardPath === undefined) throw new Error("Pi has a Guard path");
+
+    const decision = pathPolicy.evaluateProtectedPath({
+      pathState,
+      requestedPath: path.join(guardPath, "state", "x.json"),
+      policy: {
+        protectedPathRules: [
+          { pattern: `${guardPath}*/**`, decision: "allow" },
+        ],
+      },
+    });
+
+    expect(decision.decision).toBe("deny");
+    expect(decision.rule?.pattern).toBe(path.join(guardPath, "**"));
   });
 
   it("schema accepts protectedPathRules with allow and deny decisions", () => {
@@ -130,14 +152,18 @@ describe("protected-path rules", () => {
     } satisfies ProfilePolicyOverride);
 
     expect(
-      pathPolicy.evaluateProtectedPath(".env.template", child).decision,
+      pathPolicy.evaluateProtectedPath({
+        pathState,
+        requestedPath: ".env.template",
+        policy: child,
+      }).decision,
     ).toBe("allow");
   });
 
   it("exact-pattern protected conflicts across layers are load errors", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             conflict: {
@@ -222,10 +248,14 @@ describe("protected-path rules", () => {
     "denies common credential, key, and infrastructure-state path %s",
     (requestedPath) => {
       expect(
-        pathPolicy.evaluateProtectedPath(requestedPath, {
-          protectedPathRules: defaultProtectedPathRules({
-            runtime: piRuntimeInputs,
-          }),
+        pathPolicy.evaluateProtectedPath({
+          pathState,
+          requestedPath,
+          policy: {
+            protectedPathRules: defaultProtectedPathRules({
+              runtime: piRuntimeInputs({}),
+            }),
+          },
         }).decision,
       ).toBe("deny");
     },
@@ -235,10 +265,14 @@ describe("protected-path rules", () => {
     "explains how a profile can allow the Terraform variable file %s",
     (requestedPath) => {
       expect(
-        pathPolicy.evaluateProtectedPath(requestedPath, {
-          protectedPathRules: defaultProtectedPathRules({
-            runtime: piRuntimeInputs,
-          }),
+        pathPolicy.evaluateProtectedPath({
+          pathState,
+          requestedPath,
+          policy: {
+            protectedPathRules: defaultProtectedPathRules({
+              runtime: piRuntimeInputs({}),
+            }),
+          },
         }).rule?.guidance,
       ).toBe(terraformVariablesGuidance);
     },
@@ -247,24 +281,27 @@ describe("protected-path rules", () => {
   it("a profile allow for committed tfvars leaves JSON variable files denied", () => {
     const policy = {
       protectedPathRules: [
-        ...defaultProtectedPathRules({ runtime: piRuntimeInputs }),
+        ...defaultProtectedPathRules({ runtime: piRuntimeInputs({}) }),
         { pattern: "terraform/envs/*.tfvars", decision: "allow" as const },
       ],
     };
 
     expect({
-      tfvars: pathPolicy.evaluateProtectedPath(
-        "terraform/envs/dev.tfvars",
+      tfvars: pathPolicy.evaluateProtectedPath({
+        pathState,
+        requestedPath: "terraform/envs/dev.tfvars",
         policy,
-      ).decision,
-      json: pathPolicy.evaluateProtectedPath(
-        "terraform/envs/dev.tfvars.json",
+      }).decision,
+      json: pathPolicy.evaluateProtectedPath({
+        pathState,
+        requestedPath: "terraform/envs/dev.tfvars.json",
         policy,
-      ).decision,
-      otherDirectory: pathPolicy.evaluateProtectedPath(
-        "terraform/other/dev.tfvars",
+      }).decision,
+      otherDirectory: pathPolicy.evaluateProtectedPath({
+        pathState,
+        requestedPath: "terraform/other/dev.tfvars",
         policy,
-      ).decision,
+      }).decision,
     }).toEqual({ tfvars: "allow", json: "deny", otherDirectory: "deny" });
   });
 
@@ -277,10 +314,14 @@ describe("protected-path rules", () => {
     "allows conventional dotenv template, example, and sample file %s",
     (requestedPath) => {
       expect(
-        pathPolicy.evaluateProtectedPath(requestedPath, {
-          protectedPathRules: defaultProtectedPathRules({
-            runtime: piRuntimeInputs,
-          }),
+        pathPolicy.evaluateProtectedPath({
+          pathState,
+          requestedPath,
+          policy: {
+            protectedPathRules: defaultProtectedPathRules({
+              runtime: piRuntimeInputs({}),
+            }),
+          },
         }).decision,
       ).toBe("allow");
     },

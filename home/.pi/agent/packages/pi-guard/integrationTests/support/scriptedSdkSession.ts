@@ -20,13 +20,13 @@ import {
   type ProviderConfig,
   type ProviderModelConfig,
 } from "@earendil-works/pi-coding-agent";
-import { policyConfig } from "../../modules/policy";
 import {
   parseOrThrow,
   profileConfigFileSchema,
 } from "../../modules/policyHelpers";
 import { loadProfileConfig } from "../../modules/profileConfig";
 import { emptyUsage, scriptedModelCapabilities } from "./scriptedModelShape";
+import { piRuntimeInputs } from "../../modules/piRuntimeInputs";
 
 export type ScriptedToolCall = Pick<ToolCall, "name" | "arguments">;
 
@@ -68,7 +68,7 @@ export function createScriptedSdkWorkspace({
   // The file schema admits profiles the loader rejects after composition
   // (for example one without writePaths); Guard would then fail closed on
   // every call and a deny test would pass vacuously. Load it as Guard does.
-  loadProfileConfig({ fallback: policyConfig, configPath });
+  loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
   return {
     directory,
     cwd,

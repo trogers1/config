@@ -3,8 +3,9 @@ import {
   readProfileConfigSnapshotSource,
   resolveProfileConfigPath,
   type ProfileConfigSnapshot,
+  type ProfileConfigSnapshotRuntime,
 } from "./profileConfig";
-import type { PolicyConfig } from "./policyHelpers";
+import type { RuntimeInputs } from "./runtimeInputs";
 
 export const profileStoreStatus = {
   uninitialized: "uninitialized",
@@ -37,9 +38,10 @@ export type ProfileStoreRefreshResult = ProfileStoreState;
 
 export type ProfileStore = object;
 type ProfileStoreData = {
-  readonly fallback: PolicyConfig;
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath: string;
-  /** A persisted source was adopted, so losing it may not broaden to fallback. */
+  readonly readSource: ProfileConfigSnapshotRuntime["readSource"];
+  /** A persisted source was adopted, so losing it may not broaden to the shipped catalog. */
   hasLoadedFile: boolean;
   /** Exact source for the last successfully adopted snapshot. */
   adoptedSource: string | undefined;
@@ -65,16 +67,24 @@ function dataFor({
  * considered.
  */
 export function createProfileStore({
-  fallback,
+  runtimeInputs,
   configPath,
+  readSource = readProfileConfigSnapshotSource,
 }: {
-  readonly fallback: PolicyConfig;
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath?: string;
+  /**
+   * Where each refresh reads the source; the file at `configPath` when
+   * absent. A host that verifies its source (the daemon's store) reads it
+   * here, and a throw is an invalid store, so calls fail closed.
+   */
+  readonly readSource?: ProfileConfigSnapshotRuntime["readSource"];
 }): ProfileStore {
   const store = {};
   profileStoreData.set(store, {
-    fallback,
+    runtimeInputs,
     configPath: resolveProfileConfigPath({ configPath }),
+    readSource,
     hasLoadedFile: false,
     adoptedSource: undefined,
     state: { status: profileStoreStatus.uninitialized },
@@ -132,7 +142,7 @@ export function refreshProfileStore({
   let source: string | undefined;
   let snapshot: ProfileConfigSnapshot;
   try {
-    source = readProfileConfigSnapshotSource({ configPath: data.configPath });
+    source = data.readSource({ configPath: data.configPath });
     const previousSnapshot = usableSnapshot({ state: data.state });
     if (previousSnapshot && source === data.adoptedSource) {
       const state: UsableProfileStoreState = {
@@ -143,7 +153,7 @@ export function refreshProfileStore({
       return state;
     }
     snapshot = loadProfileConfigSnapshot({
-      fallback: data.fallback,
+      runtimeInputs: data.runtimeInputs,
       configPath: data.configPath,
       runtime: { readSource: () => source },
       // Store-owned deduplication preserves normal direct-loader linting.

@@ -65,7 +65,7 @@ function createFixture() {
               sandbox: false,
               writePaths: [{ pattern: "**", decision: "deny" }],
               readPaths: ruleSetDefinition({
-                runtime: piRuntimeInputs,
+                runtime: piRuntimeInputs({}),
                 name: "ruleset:path-guards",
               }).policy.readPaths,
             },

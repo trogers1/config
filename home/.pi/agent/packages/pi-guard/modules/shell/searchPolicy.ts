@@ -1,4 +1,3 @@
-import { existsSync, statSync } from "node:fs";
 import { parse, type Command } from "unbash";
 import { isRipgrepCommand, ripgrepArguments } from "./classify";
 import { shellQuote } from "./parse";
@@ -6,8 +5,8 @@ import {
   protectedSearchGlobs,
   ripgrepSearches,
   SearchExclusionError,
+  type PathPolicyState,
 } from "./pathPolicy";
-import { pathPatternSpecificity } from "../ruleSpecificity";
 import type { ProtectedPathRule } from "../policyHelpers";
 
 /**
@@ -28,11 +27,13 @@ export function unclearOptionsEndReason({
 // every non-exception file. Explicitly named paths bypass glob filtering, so
 // exception files remain searchable by naming them directly.
 export function injectRipgrepProtectedPathGlobs({
+  pathState,
   command,
   cwd,
   startupCwd,
   protectedPathRules,
 }: {
+  readonly pathState: PathPolicyState;
   readonly command: string;
   /** The cwd the command starts in. */
   readonly cwd: string;
@@ -47,7 +48,7 @@ export function injectRipgrepProtectedPathGlobs({
   // The Bash analysis supplies each call's cwd. A call it does not reach
   // follows an operand the gate denies, so the command never runs; it still
   // gets the exclusions that do not depend on a cwd.
-  const searches = ripgrepSearches({ command, startupCwd, cwd });
+  const searches = ripgrepSearches({ pathState, command, startupCwd, cwd });
   const insertions: Array<{ readonly at: number; readonly text: string }> = [];
   for (const call of calls) {
     const search = searches.find(
@@ -58,6 +59,7 @@ export function injectRipgrepProtectedPathGlobs({
     let globs: readonly string[];
     try {
       globs = protectedSearchGlobs({
+        pathState,
         roots: search?.roots,
         cwd: knownCwd,
         searchCwd: knownCwd,
@@ -102,258 +104,6 @@ export function injectRipgrepProtectedPathGlobs({
     output = `${output.slice(0, insertion.at)}${insertion.text}${output.slice(insertion.at)}`;
   }
   return { command: output };
-}
-
-function hasProtectedDeny({
-  protectedPathRules,
-}: {
-  readonly protectedPathRules: readonly ProtectedPathRule[];
-}): boolean {
-  return protectedPathRules.some((rule) => rule.decision === "deny");
-}
-
-/**
- * Why a built-in grep is refused when its path names several entries. Its one
- * exclusion glob is placed for one root, and Pi looks the root up again when
- * it searches, so it may search another.
- */
-export function ambiguousGrepRootReason({
-  roots,
-}: {
-  readonly roots: readonly string[];
-}): string {
-  return `grep denied because Pi reads its path as any of several existing names, and Guard can place protected-path exclusions for only one: ${roots.map((root) => JSON.stringify(root)).join(", ")}. Search with Bash + rg and the exact name instead.`;
-}
-
-/** Why a built-in grep's roots cannot take exclusions it needs, if so. */
-export function grepRootDenial({
-  roots,
-  protectedPathRules,
-}: {
-  readonly roots: readonly string[];
-  readonly protectedPathRules: readonly ProtectedPathRule[];
-}): string | undefined {
-  return roots.length > 1 && hasProtectedDeny({ protectedPathRules })
-    ? ambiguousGrepRootReason({ roots })
-    : undefined;
-}
-
-export function injectGrepProtectedPathGlob({
-  input,
-  roots,
-  cwd,
-  searchCwd,
-  startupCwd,
-  protectedPathRules,
-}: {
-  readonly input: { glob?: string };
-  /** Every path the tool could search, the one it searches now first. */
-  readonly roots: readonly string[];
-  /** The call's working directory. */
-  readonly cwd: string;
-  /**
-   * The tool process's working directory: where ripgrep runs for a file
-   * root. A directory root is searched from inside it (see below).
-   */
-  readonly searchCwd: string;
-  readonly startupCwd: string;
-  readonly protectedPathRules: readonly ProtectedPathRule[];
-}): string | undefined {
-  if (!hasProtectedDeny({ protectedPathRules })) return undefined;
-  const rootDenial = grepRootDenial({ roots, protectedPathRules });
-  if (rootDenial !== undefined) return rootDenial;
-  const [root] = roots;
-  if (root === undefined) throw new Error("A grep call has no search root");
-
-  // Pi's built-in grep forwards one --glob to ripgrep, with the path
-  // resolved against its cwd. Brace alternation lets that one argument
-  // carry every profile-derived exclusion.
-  // Pi's grep refuses a path that does not exist ("Path not found")
-  // before it runs ripgrep, so a missing root is searched by nothing.
-  // Pi's grep runs ripgrep inside a directory root and searches `.` there,
-  // so model that call: ripgrep reports and matches --glob against paths
-  // relative to the root. A file root is searched from the tool's cwd.
-  const search = !existsSync(root)
-    ? { roots: [], cwd, searchCwd }
-    : statSync(root).isDirectory()
-      ? { roots: ["."], cwd: root, searchCwd: root }
-      : { roots: [root], cwd, searchCwd };
-  let exclusion: string;
-  try {
-    exclusion = combinedExclusionGlob({
-      globs: protectedSearchGlobs({
-        ...search,
-        startupCwd,
-        protectedPathRules,
-      }),
-    });
-  } catch (error) {
-    if (error instanceof SearchExclusionError) return error.message;
-    throw error;
-  }
-  if (!input.glob) {
-    input.glob = exclusion;
-    return undefined;
-  }
-  if (
-    input.glob === exclusion ||
-    isSafeSearchGlob(input.glob, protectedPathRules)
-  )
-    return undefined;
-
-  return [
-    "grep denied because its glob could include a path protected by the active profile.",
-    "Pi's built-in grep forwards only one --glob to ripgrep, so a caller glob can re-include protected files. For filtered searches, use Bash + rg instead (for example, rg --glob '**/*.ts' 'PATTERN' .); pi-guard appends the protected exclusions automatically. Otherwise, search an explicit configured exception or omit glob to apply the profile-derived exclusions automatically.",
-  ].join("\n\n");
-}
-
-function combinedExclusionGlob({
-  globs,
-}: {
-  readonly globs: readonly string[];
-}): string {
-  return globs.length === 1 ? `!${globs[0]}` : `!{${globs.join(",")}}`;
-}
-
-function isSafeSearchGlob(
-  glob: string,
-  rules: readonly ProtectedPathRule[],
-): boolean {
-  if (glob.startsWith("!") || /[\[\]{}]/.test(glob)) return false;
-
-  const exactAllow = rules.find(
-    (rule) => rule.decision === "allow" && rule.pattern === glob,
-  );
-  if (exactAllow && exactAllowOutranksOverlappingDenies(exactAllow, rules)) {
-    return true;
-  }
-
-  return !rules.some(
-    (rule) =>
-      rule.decision === "deny" && globPatternsOverlap(glob, rule.pattern),
-  );
-}
-
-function exactAllowOutranksOverlappingDenies(
-  allowRule: ProtectedPathRule,
-  rules: readonly ProtectedPathRule[],
-): boolean {
-  const allowIndex = rules.indexOf(allowRule);
-  const allowScore = pathPatternSpecificity(allowRule.pattern);
-
-  for (let index = 0; index < rules.length; index++) {
-    const rule = rules[index];
-    if (rule.decision !== "deny") continue;
-    if (!globPatternsOverlap(allowRule.pattern, rule.pattern)) continue;
-
-    const denyScore = pathPatternSpecificity(rule.pattern);
-    if (compareRulePriority(allowScore, allowIndex, denyScore, index) <= 0) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function compareRulePriority(
-  leftScore: ReturnType<typeof pathPatternSpecificity>,
-  leftIndex: number,
-  rightScore: ReturnType<typeof pathPatternSpecificity>,
-  rightIndex: number,
-): number {
-  if (leftScore.literalSegments !== rightScore.literalSegments) {
-    return leftScore.literalSegments - rightScore.literalSegments;
-  }
-  if (leftScore.literalCharacters !== rightScore.literalCharacters) {
-    return leftScore.literalCharacters - rightScore.literalCharacters;
-  }
-  return leftIndex - rightIndex;
-}
-
-function globPatternsOverlap(left: string, right: string): boolean {
-  return pathPatternOverlap(left.replace(/^!/, ""), right.replace(/^!/, ""));
-}
-
-function pathPatternOverlap(left: string, right: string): boolean {
-  const leftSegments = left.split("/");
-  const rightSegments = right.split("/");
-  const queue: Array<[number, number]> = [[0, 0]];
-  const seen = new Set<string>();
-
-  while (queue.length > 0) {
-    const [leftIndex, rightIndex] = queue.pop()!;
-    const key = `${leftIndex}:${rightIndex}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    if (
-      leftIndex === leftSegments.length &&
-      rightIndex === rightSegments.length
-    ) {
-      return true;
-    }
-
-    const leftSegment = leftSegments[leftIndex];
-    const rightSegment = rightSegments[rightIndex];
-
-    if (leftSegment === "**") {
-      queue.push([leftIndex + 1, rightIndex]);
-      if (rightSegment !== undefined) queue.push([leftIndex, rightIndex + 1]);
-      continue;
-    }
-    if (rightSegment === "**") {
-      queue.push([leftIndex, rightIndex + 1]);
-      if (leftSegment !== undefined) queue.push([leftIndex + 1, rightIndex]);
-      continue;
-    }
-
-    if (
-      leftSegment !== undefined &&
-      rightSegment !== undefined &&
-      segmentPatternOverlap(leftSegment, rightSegment)
-    ) {
-      queue.push([leftIndex + 1, rightIndex + 1]);
-    }
-  }
-
-  return false;
-}
-
-function segmentPatternOverlap(left: string, right: string): boolean {
-  const queue: Array<[number, number]> = [[0, 0]];
-  const seen = new Set<string>();
-
-  while (queue.length > 0) {
-    const [leftIndex, rightIndex] = queue.pop()!;
-    const key = `${leftIndex}:${rightIndex}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    if (leftIndex === left.length && rightIndex === right.length) return true;
-
-    const leftChar = left[leftIndex];
-    const rightChar = right[rightIndex];
-
-    if (leftChar === "*") {
-      queue.push([leftIndex + 1, rightIndex]);
-      if (rightChar !== undefined && rightChar !== "/")
-        queue.push([leftIndex, rightIndex + 1]);
-      continue;
-    }
-    if (rightChar === "*") {
-      queue.push([leftIndex, rightIndex + 1]);
-      if (leftChar !== undefined && leftChar !== "/")
-        queue.push([leftIndex + 1, rightIndex]);
-      continue;
-    }
-
-    if (leftChar === undefined || rightChar === undefined) continue;
-    if (leftChar === "?" || rightChar === "?" || leftChar === rightChar) {
-      queue.push([leftIndex + 1, rightIndex + 1]);
-    }
-  }
-
-  return false;
 }
 
 /** Every ripgrep call in `command`, nested ones included. */

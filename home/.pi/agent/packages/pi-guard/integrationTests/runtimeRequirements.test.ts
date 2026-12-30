@@ -7,14 +7,15 @@ import {
   finalizeResolvedProfile,
 } from "../modules/policyHelpers";
 import { policyConfig } from "../modules/policy";
-import { decideBashCommand } from "../modules/core.lib";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
+import { type SandboxSpec } from "../modules/core.lib";
+import { decideBashCommand } from "./support/decideBashCommand";
 import { runtimeRequirementDefinition } from "../modules/runtimeRequirements";
 import {
   clearSandboxCaches,
   resolveSandbox,
   setSandboxBackendForTesting,
   type SandboxBackend,
-  type SandboxSpec,
 } from "../modules/sandbox.lib";
 import { createExtensionHarness } from "./support/extensionHarness";
 
@@ -357,6 +358,8 @@ describe("runtime requirement sandbox resolution", () => {
       profile: "empty-scope",
       resolvedProfile,
       startupCwd,
+      home: os.homedir(),
+      guardPaths: piRuntimeInputs({}).guardPaths,
       subagentScopes: [],
     });
 

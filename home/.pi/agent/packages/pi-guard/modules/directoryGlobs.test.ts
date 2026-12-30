@@ -9,6 +9,8 @@ import {
 import { extendProfile, type ProfilePolicyFragment } from "./policyHelpers";
 import { Value } from "typebox/value";
 
+const testHome = "/Users/test";
+
 describe("directory glob declarations", () => {
   it("strips declaration-only metadata while composing runtime policy", () => {
     const base: ProfilePolicyFragment = {
@@ -89,14 +91,23 @@ describe("directory glob declarations", () => {
     const declarations: DirectoryGlobDeclaration[] = [
       ["project", ["/work/app"]],
     ];
-    expect(matchDirectoryGlobs("/work/app", declarations)?.profile).toBe(
-      "project",
-    );
     expect(
-      matchDirectoryGlobs("/work/app/src/../src", declarations),
+      matchDirectoryGlobs({ cwd: "/work/app", declarations, home: testHome })
+        ?.profile,
+    ).toBe("project");
+    expect(
+      matchDirectoryGlobs({
+        cwd: "/work/app/src/../src",
+        declarations,
+        home: testHome,
+      }),
     ).toBeUndefined();
     expect(
-      matchDirectoryGlobs("/work/application", declarations),
+      matchDirectoryGlobs({
+        cwd: "/work/application",
+        declarations,
+        home: testHome,
+      }),
     ).toBeUndefined();
   });
 
@@ -109,35 +120,58 @@ describe("directory glob declarations", () => {
       ["home-root", ["~"]],
     ];
     expect(
-      matchDirectoryGlobs("/work/app/one", declarations, {
-        home: "/Users/test",
+      matchDirectoryGlobs({
+        cwd: "/work/app/one",
+        declarations,
+        home: testHome,
       })?.profile,
     ).toBe("star");
     expect(
-      matchDirectoryGlobs("/work/a/b/frontend/src", declarations)?.profile,
+      matchDirectoryGlobs({
+        cwd: "/work/a/b/frontend/src",
+        declarations,
+        home: testHome,
+      })?.profile,
     ).toBe("deep");
-    expect(matchDirectoryGlobs("/work/frontend", declarations)?.profile).toBe(
-      "deep",
-    );
     expect(
-      matchDirectoryGlobs("/work/a/b/c/frontend", declarations)?.profile,
+      matchDirectoryGlobs({
+        cwd: "/work/frontend",
+        declarations,
+        home: testHome,
+      })?.profile,
     ).toBe("deep");
-    expect(matchDirectoryGlobs("/work/app/v2", declarations)?.profile).toBe(
-      "question",
-    );
+    expect(
+      matchDirectoryGlobs({
+        cwd: "/work/a/b/c/frontend",
+        declarations,
+        home: testHome,
+      })?.profile,
+    ).toBe("deep");
+    expect(
+      matchDirectoryGlobs({ cwd: "/work/app/v2", declarations, home: testHome })
+        ?.profile,
+    ).toBe("question");
     // `/work/app/*` selects a one-segment project root, then that root's
     // descendants remain in scope.
-    expect(matchDirectoryGlobs("/work/app/v/a", declarations)?.profile).toBe(
-      "star",
-    );
     expect(
-      matchDirectoryGlobs("/Users/test/Code/client/src", declarations, {
-        home: "/Users/test",
+      matchDirectoryGlobs({
+        cwd: "/work/app/v/a",
+        declarations,
+        home: testHome,
+      })?.profile,
+    ).toBe("star");
+    expect(
+      matchDirectoryGlobs({
+        cwd: `${testHome}/Code/client/src`,
+        declarations,
+        home: testHome,
       })?.profile,
     ).toBe("home");
     expect(
-      matchDirectoryGlobs("/Users/test/Documents", declarations, {
-        home: "/Users/test",
+      matchDirectoryGlobs({
+        cwd: `${testHome}/Documents`,
+        declarations,
+        home: testHome,
       })?.profile,
     ).toBe("home-root");
   });
@@ -147,22 +181,30 @@ describe("directory glob declarations", () => {
       ["home", ["~/Code/client"]],
     ];
     expect(
-      matchDirectoryGlobs("/Code/client/src", declarations, { home: "/" })
+      matchDirectoryGlobs({ cwd: "/Code/client/src", declarations, home: "/" })
         ?.profile,
     ).toBe("home");
   });
 
   it("rejects non-canonical CWDs and homes without resolving paths", () => {
     expect(
-      matchDirectoryGlobs("work/app", [["relative", ["/work/**"]]]),
-    ).toBeUndefined();
-    expect(
-      matchDirectoryGlobs("/Users/test/Code/app", [["home", ["~/Code/app"]]], {
-        home: "/Users/test/",
+      matchDirectoryGlobs({
+        cwd: "work/app",
+        declarations: [["relative", ["/work/**"]]],
+        home: testHome,
       }),
     ).toBeUndefined();
     expect(
-      matchDirectoryGlobs("/work/app", [["bad-home", ["~/app"]]], {
+      matchDirectoryGlobs({
+        cwd: `${testHome}/Code/app`,
+        declarations: [["home", ["~/Code/app"]]],
+        home: `${testHome}/`,
+      }),
+    ).toBeUndefined();
+    expect(
+      matchDirectoryGlobs({
+        cwd: "/work/app",
+        declarations: [["bad-home", ["~/app"]]],
         home: "relative",
       }),
     ).toBeUndefined();
@@ -170,24 +212,29 @@ describe("directory glob declarations", () => {
 
   it("ranks expanded literal prefix before matched ancestor depth", () => {
     expect(
-      matchDirectoryGlobs("/work/client/src", [
-        ["broad", ["/work/**"]],
-        ["exact", ["/work/client"]],
-      ])?.profile,
+      matchDirectoryGlobs({
+        cwd: "/work/client/src",
+        declarations: [
+          ["broad", ["/work/**"]],
+          ["exact", ["/work/client"]],
+        ],
+        home: testHome,
+      })?.profile,
     ).toBe("exact");
   });
 
   it("treats expanded home and absolute patterns as equally specific", () => {
-    const match = matchDirectoryGlobs(
-      "/Users/test/Code/app/src",
-      [
-        ["absolute", ["/Users/test/Code/app"]],
+    const absoluteRoot = `${testHome}/Code/app`;
+    const match = matchDirectoryGlobs({
+      cwd: `${absoluteRoot}/src`,
+      declarations: [
+        ["absolute", [absoluteRoot]],
         ["home", ["~/Code/app"]],
       ],
-      { home: "/Users/test" },
-    );
+      home: testHome,
+    });
     expect(match?.profile).toBe("home");
-    expect(match?.literalPrefixCharacters).toBe("/Users/test/Code/app".length);
+    expect(match?.literalPrefixCharacters).toBe(absoluteRoot.length);
   });
 
   it("ranks literal prefix, then matched root depth, then declaration order", () => {
@@ -197,17 +244,29 @@ describe("directory glob declarations", () => {
       ["deep", ["/work/client-app"]],
       ["latest", ["/work/client-app"]],
     ];
-    const match = matchDirectoryGlobs("/work/client-app/src", declarations);
+    const match = matchDirectoryGlobs({
+      cwd: "/work/client-app/src",
+      declarations,
+      home: testHome,
+    });
     expect(match?.profile).toBe("latest");
     expect(match?.declarationIndex).toBe(3);
   });
 
   it("matches the root declaration and uses lexical ancestor roots", () => {
     expect(
-      matchDirectoryGlobs("/any/project", [["root", ["/"]]])?.profile,
+      matchDirectoryGlobs({
+        cwd: "/any/project",
+        declarations: [["root", ["/"]]],
+        home: testHome,
+      })?.profile,
     ).toBe("root");
     expect(
-      matchDirectoryGlobs("/work/app/src", [["project", ["/work/app"]]])?.glob,
+      matchDirectoryGlobs({
+        cwd: "/work/app/src",
+        declarations: [["project", ["/work/app"]]],
+        home: testHome,
+      })?.glob,
     ).toBe("/work/app");
   });
 
@@ -216,13 +275,16 @@ describe("directory glob declarations", () => {
       ["bad", ["relative"]],
       ["good", ["/work/app"]],
     ];
-    expect(matchDirectoryGlobs("/work/app", declarations)?.profile).toBe(
-      "good",
-    );
     expect(
-      matchDirectoryGlobs(`/work/${"x".repeat(5000)}`, [
-        ["huge", ["/work/**"]],
-      ]),
+      matchDirectoryGlobs({ cwd: "/work/app", declarations, home: testHome })
+        ?.profile,
+    ).toBe("good");
+    expect(
+      matchDirectoryGlobs({
+        cwd: `/work/${"x".repeat(5000)}`,
+        declarations: [["huge", ["/work/**"]]],
+        home: testHome,
+      }),
     ).toBeUndefined();
   });
 });

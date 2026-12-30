@@ -6,27 +6,33 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   decidePath,
+  emptyPathPolicyState,
   loadPathPolicies,
   parseRuntimeInputs,
 } from "../modules/core.lib";
+import { defaultStateRoot, guardProtectedPaths } from "../modules/guardLayout";
 import { policyConfig } from "../modules/policy";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { loadProfileConfig } from "../modules/profileConfig";
-import {
-  builtinPolicyConfig,
-  shippedRuleSetDefinition,
-} from "../modules/profiles.lib";
+import { builtinPolicyConfig } from "../modules/profiles.lib";
 import type { PathContext, ProfilePolicy } from "../modules/policyHelpers";
-import type { RuntimeInputs } from "../modules/runtimeInputs";
+import {
+  invalidRuntimeInputsMessage,
+  type RuntimeInputs,
+} from "../modules/runtimeInputs";
 
-// Phase 3 step 3: the core is built from validated runtime inputs (home,
-// agent directory) that the adapter supplies, never from discovery.
+// Phase 3 step 3 and Phase 4 step 12: the core is built from validated
+// runtime inputs (home, agent directory, session root) that the adapter
+// supplies, never from discovery.
 const roots: string[] = [];
 afterAll(() => {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A synthetic user: a home with installed skills and its own agent dir. */
+/**
+ * A synthetic user: a home with installed skills, its own agent dir, and a
+ * session started in its own workspace.
+ */
 function syntheticRuntime(): RuntimeInputs {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-runtime-")),
@@ -43,8 +49,22 @@ function syntheticRuntime(): RuntimeInputs {
   );
   fs.mkdirSync(agentDir, { recursive: true });
   fs.writeFileSync(path.join(agentDir, "auth.json"), "{}");
-  return parseRuntimeInputs({ unverifiedInputs: { home, agentDir } });
+  const sessionRoot = path.join(root, "workspace");
+  fs.mkdirSync(sessionRoot);
+  return parseRuntimeInputs({
+    unverifiedInputs: {
+      home,
+      agentDir,
+      sessionRoot,
+      guardPaths: guardProtectedPaths({
+        stateRoot: defaultStateRoot({ home }),
+      }),
+    },
+  });
 }
+
+/** Valid Guard paths, so a case below is invalid only for its own field. */
+const guardPaths = ["/guard"];
 
 function decide({
   policy,
@@ -56,37 +76,125 @@ function decide({
   readonly target: string;
 }) {
   const startupCwd = process.cwd();
-  loadPathPolicies({ policies: [policy], scopeRules: [], startupCwd });
-  return decidePath({ policy, context, path: target, startupCwd }).decision;
+  const pathState = loadPathPolicies({
+    previous: emptyPathPolicyState(),
+    policies: [policy],
+    scopeRules: [],
+    startupCwd,
+    home: homedir(),
+    guardPaths,
+  });
+  return decidePath({ pathState, policy, context, path: target, startupCwd })
+    .decision;
 }
 
 describe("runtime inputs", () => {
   it.each([
-    { home: "relative/home", agentDir: "/agent" },
-    { home: "", agentDir: "/agent" },
-    { home: "/home" },
-    { home: "/home", agentDir: "/agent", extra: "/x" },
+    {
+      home: "relative/home",
+      agentDir: "/agent",
+      sessionRoot: "/work",
+      guardPaths,
+    },
+    { home: "", agentDir: "/agent", sessionRoot: "/work", guardPaths },
+    { home: "/home", agentDir: "/agent", sessionRoot: "work", guardPaths },
+    { home: "/home", sessionRoot: "/work", guardPaths },
+    { home: "/home", agentDir: "/agent", guardPaths },
+    {
+      home: "/home",
+      agentDir: "/agent",
+      sessionRoot: "/work",
+      guardPaths,
+      extra: "/x",
+    },
   ])("rejects invalid inputs: %j", (unverifiedInputs) => {
     expect(() => parseRuntimeInputs({ unverifiedInputs })).toThrow(
-      /Invalid Guard runtime inputs/,
+      invalidRuntimeInputsMessage,
     );
+  });
+
+  it.each([
+    { label: "absent", value: { guardPaths: undefined } },
+    { label: "empty", value: { guardPaths: [] } },
+    { label: "relative", value: { guardPaths: ["guard"] } },
+    { label: "not a list", value: { guardPaths: "/guard" } },
+  ])("rejects Guard paths that are $label", ({ value }) => {
+    expect(() =>
+      parseRuntimeInputs({
+        unverifiedInputs: {
+          home: "/home",
+          agentDir: "/agent",
+          sessionRoot: "/work",
+          ...value,
+        },
+      }),
+    ).toThrow(`${invalidRuntimeInputsMessage} at /guardPaths`);
   });
 
   it("normalizes absolute inputs", () => {
     expect(
       parseRuntimeInputs({
-        unverifiedInputs: { home: "/Users/x/", agentDir: "/Users/x/.pi/../a" },
+        unverifiedInputs: {
+          home: "/Users/x/",
+          agentDir: "/Users/x/.pi/../a",
+          sessionRoot: "/Users/x/work/",
+          guardPaths: ["/Users/x/Guard/", "/Users/x/./Other"],
+        },
       }),
-    ).toEqual({ home: "/Users/x", agentDir: "/Users/x/a" });
+    ).toEqual({
+      home: "/Users/x",
+      agentDir: "/Users/x/a",
+      sessionRoot: "/Users/x/work",
+      guardPaths: ["/Users/x/Guard", "/Users/x/Other"],
+      reportedAgentDirs: [],
+    });
   });
 
-  it("Pi supplies its own home and agent directory", () => {
-    expect(piRuntimeInputs).toEqual({
+  it("keeps only reported agent directories the catalog does not already cover", () => {
+    expect(
+      parseRuntimeInputs({
+        unverifiedInputs: {
+          home: "/Users/x",
+          agentDir: "/Users/x/a",
+          sessionRoot: "/Users/x/work",
+          guardPaths,
+          reportedAgentDirs: [
+            "/Users/x/b/",
+            "/Users/x/./b",
+            "/Users/x/a/",
+            "/Users/x/.pi/agent",
+          ],
+        },
+      }).reportedAgentDirs,
+    ).toEqual(["/Users/x/b"]);
+  });
+
+  it("rejects a relative reported agent directory", () => {
+    expect(() =>
+      parseRuntimeInputs({
+        unverifiedInputs: {
+          home: "/home",
+          agentDir: "/agent",
+          sessionRoot: "/work",
+          guardPaths,
+          reportedAgentDirs: ["agent"],
+        },
+      }),
+    ).toThrow(`${invalidRuntimeInputsMessage} at /reportedAgentDirs/0`);
+  });
+
+  it("Pi supplies its own home, agent directory and startup directory", () => {
+    expect(piRuntimeInputs({})).toEqual({
       home: path.resolve(homedir()),
       agentDir: path.resolve(getAgentDir()),
+      sessionRoot: path.resolve(process.cwd()),
+      guardPaths: guardProtectedPaths({
+        stateRoot: defaultStateRoot({ home: homedir() }),
+      }),
+      reportedAgentDirs: [],
     });
     expect(policyConfig).toBe(
-      builtinPolicyConfig({ runtime: piRuntimeInputs }),
+      builtinPolicyConfig({ runtime: piRuntimeInputs({}) }),
     );
   });
 });
@@ -101,12 +209,11 @@ describe("a catalog built for other runtime inputs", () => {
     expect(catalog).not.toBe(policyConfig);
   });
 
-  it("is keyed by every input: another agent dir is another catalog", () => {
+  it("protects another agent dir's credentials when built for it", () => {
     const otherAgentDir = syntheticRuntime().agentDir;
     const other = builtinPolicyConfig({
-      runtime: { home: runtime.home, agentDir: otherAgentDir },
+      runtime: { ...runtime, agentDir: otherAgentDir },
     });
-    expect(other).not.toBe(catalog);
     expect(
       decide({
         policy: other.profiles["builtin:default"].policy,
@@ -129,6 +236,58 @@ describe("a catalog built for other runtime inputs", () => {
     ).toBe(false);
   });
 
+  // APFS folds case fully, so each of these spellings opens the same file.
+  it.skipIf(process.platform !== "darwin")(
+    "protects credentials spelled with characters APFS folds to ASCII",
+    () => {
+      const foldings = [
+        ["ſ", "s"],
+        ["ß", "ss"],
+        ["ẞ", "ss"],
+        ["\u212A", "k"],
+        ["ﬀ", "ff"],
+        ["ﬁ", "fi"],
+        ["ﬂ", "fl"],
+        ["ﬃ", "ffi"],
+        ["ﬄ", "ffl"],
+        ["ﬅ", "st"],
+        ["ﬆ", "st"],
+      ] as const;
+      const parent = syntheticRuntime().agentDir;
+      const agentDir = path.join(
+        parent,
+        foldings.map(([, ascii]) => ascii).join("-"),
+      );
+      fs.mkdirSync(agentDir);
+      fs.writeFileSync(path.join(agentDir, "auth.json"), "{}");
+      const { policy: folded } = builtinPolicyConfig({
+        runtime: { ...runtime, agentDir },
+      }).profiles["builtin:default"];
+
+      // Control: the denies below come from the file, not its directory.
+      expect(
+        decide({
+          policy: folded,
+          context: "read",
+          target: path.join(agentDir, "notes.json"),
+        }),
+      ).not.toBe("deny");
+      for (const target of [
+        path.join(agentDir, "auth.jſon"),
+        path.join(
+          parent,
+          foldings.map(([variant]) => variant).join("-"),
+          "auth.json",
+        ),
+      ]) {
+        expect(fs.readFileSync(target, "utf8")).toBe("{}");
+        expect(decide({ policy: folded, context: "read", target })).toBe(
+          "deny",
+        );
+      }
+    },
+  );
+
   it("trusts that runtime's installed resources for reads", () => {
     const skill = path.join(
       runtime.home,
@@ -148,7 +307,7 @@ describe("a catalog built for other runtime inputs", () => {
     ).toBe("ask");
   });
 
-  it("composes shipped rule sets for the catalog's runtime in profile files", () => {
+  it("composes shipped profiles and rule sets for the loader's runtime in profile files", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-rt-"));
     roots.push(directory);
     const configPath = path.join(directory, "profiles.jsonc");
@@ -163,7 +322,11 @@ describe("a catalog built for other runtime inputs", () => {
         },
       }),
     );
-    const loaded = loadProfileConfig({ configPath, fallback: catalog });
+    const loaded = loadProfileConfig({ configPath, runtimeInputs: runtime });
+    // The shipped profiles beside the file's are that runtime's catalog.
+    expect(loaded.profiles["builtin:default"]).toBe(
+      catalog.profiles["builtin:default"],
+    );
     const paths = loaded.profiles.paths?.policy;
     if (paths === undefined) throw new Error("profile did not load");
     expect(
@@ -173,14 +336,5 @@ describe("a catalog built for other runtime inputs", () => {
         target: path.join(runtime.agentDir, "auth.json"),
       }),
     ).toBe("deny");
-  });
-
-  it("refuses to compose a shipped rule set without a built catalog", () => {
-    expect(() =>
-      shippedRuleSetDefinition({
-        catalog: { ...catalog },
-        name: "ruleset:path-guards",
-      }),
-    ).toThrow(/needs a built-in catalog/);
   });
 });

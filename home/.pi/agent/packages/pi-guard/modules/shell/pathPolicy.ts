@@ -1,5 +1,4 @@
 import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import {
   parse,
@@ -16,6 +15,7 @@ import {
 } from "unbash";
 import type {
   Decision,
+  DurableDecision,
   PathContext,
   PathRule,
   ProfilePolicy,
@@ -31,11 +31,15 @@ import {
 import {
   canonicalPath,
   expandHome,
+  guardRoots,
+  isEqualOrUnder,
+  isHomeRelative,
   joinUnnormalized,
   namesOtherHome,
   PathResolutionError,
 } from "../canonicalPath";
 import { pnpmStoreProtectedRules } from "../dependencyCaches";
+import type { RuntimeInputs } from "../runtimeInputs";
 import { decisionStrictness, hasReadPathContext } from "../policyHelpers";
 import {
   classifyCommandTokens,
@@ -168,20 +172,33 @@ function pathTraceFromDecision(
   };
 }
 
-export function analyzeBashPathReferences(
-  commandSegments: string[],
-  startupCwd: string,
-  cwd: string,
-  activePolicy: ProfilePolicy,
-  protectedPathRules: readonly ProtectedPathRule[] = [],
+/** What a Bash path analysis is asked about, and the state it reads. */
+type BashPathReferenceRequest = {
+  readonly pathState: PathPolicyState;
+  readonly commandSegments: readonly string[];
+  readonly startupCwd: string;
+  readonly cwd: string;
+  readonly activePolicy: ProfilePolicy;
+  readonly protectedPathRules?: readonly ProtectedPathRule[];
+  readonly stopOnAsk?: boolean;
+};
+
+export function analyzeBashPathReferences({
+  pathState,
+  commandSegments,
+  startupCwd,
+  cwd,
+  activePolicy,
+  protectedPathRules = [],
   stopOnAsk = true,
-): BashPathReferenceAnalysis {
+}: BashPathReferenceRequest): BashPathReferenceAnalysis {
   let state: CwdState = { cwd, known: true };
   const traceSink: BashPathTraceSink = { traces: [], nonAuthorableAsks: [] };
 
   for (const segment of commandSegments) {
     const script = parse(segment);
     const result = analyzeScript(
+      pathState,
       script,
       state,
       startupCwd,
@@ -209,38 +226,33 @@ export function analyzeBashPathReferences(
 }
 
 export function decideBashPathReferences(
-  commandSegments: string[],
-  startupCwd: string,
-  cwd: string,
-  activePolicy: ProfilePolicy,
-  protectedPathRules: readonly ProtectedPathRule[] = [],
-  stopOnAsk = true,
+  request: BashPathReferenceRequest,
 ): DecisionWithPath | undefined {
-  return analyzeBashPathReferences(
-    commandSegments,
-    startupCwd,
-    cwd,
-    activePolicy,
-    protectedPathRules,
-    stopOnAsk,
-  ).decision;
+  return analyzeBashPathReferences(request).decision;
 }
 
 /** Evaluate only the always-first protected-path stage for Bash operands. */
-export function decideProtectedBashPathReferences(
-  commandSegments: string[],
-  startupCwd: string,
-  cwd: string,
-  protectedPathRules: readonly ProtectedPathRule[],
-): DecisionWithPath | undefined {
-  const decision = decideBashPathReferences(
+export function decideProtectedBashPathReferences({
+  pathState,
+  commandSegments,
+  startupCwd,
+  cwd,
+  protectedPathRules,
+}: Omit<
+  BashPathReferenceRequest,
+  "activePolicy" | "stopOnAsk" | "protectedPathRules"
+> & {
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): DecisionWithPath | undefined {
+  const decision = decideBashPathReferences({
+    pathState,
     commandSegments,
     startupCwd,
     cwd,
-    ruleFreePolicy,
+    activePolicy: ruleFreePolicy,
     protectedPathRules,
-    false,
-  );
+    stopOnAsk: false,
+  });
   return decision?.decision === "deny" ? decision : undefined;
 }
 
@@ -258,16 +270,19 @@ const ruleFreePolicy: ProfilePolicy = {
  * denies for any policy (an unresolvable path), so its command is denied.
  */
 export function ripgrepSearches({
+  pathState,
   command,
   startupCwd,
   cwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly command: string;
   readonly startupCwd: string;
   readonly cwd: string;
 }): readonly RipgrepSearch[] {
   const searches: RipgrepSearch[] = [];
   analyzeScript(
+    pathState,
     parse(command),
     { cwd, known: true },
     startupCwd,
@@ -286,16 +301,19 @@ export function ripgrepSearches({
  * unknown.
  */
 export function commandLocations({
+  pathState,
   command,
   startupCwd,
   cwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly command: string;
   readonly startupCwd: string;
   readonly cwd: string;
 }): readonly CommandLocation[] {
   const commands: CommandLocation[] = [];
   analyzeScript(
+    pathState,
     parse(command),
     { cwd, known: true },
     startupCwd,
@@ -317,11 +335,13 @@ export function commandLocations({
  * everything for a deny or ask (fail closed).
  */
 export function pathPatternCovers({
+  pathState,
   pattern,
   decision,
   directory,
   startupCwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly pattern: string;
   readonly decision: Decision;
   readonly directory: string;
@@ -330,15 +350,21 @@ export function pathPatternCovers({
   if (!path.isAbsolute(directory))
     throw new Error(`Directory must be absolute: ${directory}`);
   const rule = { pattern, decision };
-  const spelled = rankPathRules(directory, startupCwd, [rule]).length > 0;
+  const spelled =
+    rankPathRules(pathState, directory, startupCwd, [rule]).length > 0;
   let reached: boolean;
   try {
-    const canonical = canonicalRules({ rules: [rule], resolveAllows: true });
+    const canonical = canonicalRules({
+      pathState,
+      rules: [rule],
+      resolveAllows: true,
+    });
     if (canonical.unresolvableAllows.length > 0) return false;
-    const startupDirectory = startupAnchor({ startupCwd });
+    const startupDirectory = startupAnchor({ pathState, startupCwd });
     if ("error" in startupDirectory) throw startupDirectory.error;
     reached =
       rankPathRules(
+        pathState,
         canonicalPath({ filePath: directory }),
         startupDirectory.resolved,
         canonical.matching,
@@ -429,12 +455,14 @@ export function searchRootSpellingReason({
  * searched tree is spelled through the link and not excluded.
  */
 export function protectedSearchGlobs({
+  pathState,
   roots,
   cwd,
   searchCwd,
   startupCwd,
   protectedPathRules,
 }: {
+  readonly pathState: PathPolicyState;
   /** The search's operands as the shell passes them (`ripgrepSearchRoots`); undefined when unknown. */
   readonly roots: readonly string[] | undefined;
   /** Where relative roots are resolved from; undefined when unknown. */
@@ -446,6 +474,7 @@ export function protectedSearchGlobs({
 }): readonly string[] {
   try {
     return protectedSearchGlobsOrThrow({
+      pathState,
       roots,
       cwd,
       searchCwd,
@@ -471,6 +500,7 @@ export function protectedSearchGlobs({
 }
 
 function protectedSearchGlobsOrThrow({
+  pathState,
   roots,
   cwd,
   searchCwd,
@@ -480,14 +510,16 @@ function protectedSearchGlobsOrThrow({
   const denies = protectedPathRules.filter((rule) => rule.decision === "deny");
   const patterns = [
     ...new Set(
-      canonicalRules({ rules: denies, resolveAllows: false }).matching.map(
-        (rule) => rulePattern({ rule }),
-      ),
+      canonicalRules({
+        pathState,
+        rules: denies,
+        resolveAllows: false,
+      }).matching.map((rule) => rulePattern({ pathState, rule })),
     ),
   ];
   // Relative rules name places under the startup directory, spelled and
   // as it led at load; the gate denies when that cannot be resolved.
-  const startup = startupAnchor({ startupCwd });
+  const startup = startupAnchor({ pathState, startupCwd });
   if ("error" in startup) throw startup.error;
   const startupDirectories = [
     ...new Set([path.resolve(startupCwd), startup.resolved]),
@@ -513,7 +545,7 @@ function protectedSearchGlobsOrThrow({
       : roots
           .filter((root) => !namesOtherHome({ value: root }))
           .flatMap((root) =>
-            searchRootGlobs({ root, cwd, searchCwd, anchored }),
+            searchRootGlobs({ pathState, root, cwd, searchCwd, anchored }),
           );
   return [
     ...new Set([
@@ -555,11 +587,13 @@ function escapeRuleGlob({ pattern }: { readonly pattern: string }): string {
 
 /** The globs placing each anchored pattern under one search root. */
 function searchRootGlobs({
+  pathState,
   root,
   cwd,
   searchCwd,
   anchored,
 }: {
+  readonly pathState: PathPolicyState;
   readonly root: string;
   readonly cwd: string;
   readonly searchCwd: string;
@@ -568,7 +602,7 @@ function searchRootGlobs({
     readonly pattern: string;
   }[];
 }): readonly string[] {
-  const value = expandHome({ value: root });
+  const value = expandSessionHome({ pathState, value: root });
   const location = joinUnnormalized({ base: path.resolve(cwd), value });
   // How ripgrep will report a root created later in the command is unknown.
   if (!existsSync(location))
@@ -814,8 +848,13 @@ type LoadedResolution =
   { readonly resolved: string } | { readonly error: PathResolutionError };
 
 /**
- * Rule prefixes and startup directories as resolved through links when a
- * policy was loaded, keyed by their text. Allows match only this load-time
+ * What `loadPathPolicies` loaded for one session: the home `~` expands to
+ * (the session's `RuntimeInputs.home`, never the process's `HOME`), Guard's
+ * own paths and their canonical forms (`guardRoots`), which the floor's
+ * clamp compares every request against, and `resolutions`.
+ *
+ * `resolutions` are rule prefixes and startup directories as resolved
+ * through links when a policy was loaded, keyed by their text. Allows match only this load-time
  * resolution, never a fresh one: an allow widens what a reached path may
  * be, so if it followed a link's current target, an agent could re-point
  * a link the allow names (or create one where it names a missing
@@ -829,19 +868,111 @@ type LoadedResolution =
  * saved rule, an edited file) re-resolved prefixes, an agent could
  * re-point a link first and have the user's next save move an allow, or
  * take a deny's original target away. Only text not yet seen in this
- * process, such as a newly saved rule, is resolved at its load. The cost:
+ * session, such as a newly saved rule, is resolved at its load. The cost:
  * a link the user deliberately changes takes effect for allows that name
- * it only after a restart.
+ * it only after a restart. The map is mutable because a startup directory
+ * first seen in a request is resolved then and kept (`startupAnchor`).
  */
-const loadedResolutions = new Map<string, LoadedResolution>();
+export type PathPolicyState = {
+  readonly home: RuntimeInputs["home"] | undefined;
+  readonly guardRoots: readonly string[] | undefined;
+  readonly resolutions: Map<string, LoadedResolution>;
+};
 
 /**
- * The home directory `~` in rule patterns expands to: the one in effect
- * when the policy last loaded, so a later change to `HOME` neither moves
- * a rule nor leaves it unloaded. Shell operands use the current home, as
- * bash does.
+ * A state nothing has been loaded into: a request that needs the home, the
+ * Guard paths or a load-time resolution throws PathPolicyNotLoadedError.
  */
-let loadedHome: string | undefined;
+export function emptyPathPolicyState(): PathPolicyState {
+  return { home: undefined, guardRoots: undefined, resolutions: new Map() };
+}
+
+/**
+ * Guard's own paths and their canonical forms, as `pathState` loaded them;
+ * throws until a policy has loaded them.
+ */
+function loadedGuardPathRoots({
+  pathState,
+  subject,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly subject: string;
+}): readonly string[] {
+  if (pathState.guardRoots === undefined)
+    throw new PathPolicyNotLoadedError({ subject });
+  return pathState.guardRoots;
+}
+
+/** What a denied request under a Guard path is told. */
+export const guardPathGuidance =
+  "Guard's own files are protected: they hold its sockets, profiles, authority state and audit log.";
+
+/** What a denied request for a Pi credential file (`auth.json`) is told. */
+export const credentialGuidance =
+  "Pi credentials are protected even when other Pi configuration is readable.";
+
+/**
+ * Whether `rule` is one of the credential floor's denies (`credentialRules`
+ * in protectedPaths): a deny of an absolute path carrying
+ * `credentialGuidance`. The floor gives every adopted profile these rules
+ * and replaces a profile's own rule with the same pattern, so the gate and
+ * the kernel translation find the credential files in the rules they
+ * already receive. A profile's own deny written the same way only becomes
+ * as absolute as the floor's; it can never allow anything.
+ */
+export function isCredentialFloorRule({
+  rule,
+}: {
+  readonly rule: ProtectedPathRule;
+}): boolean {
+  return (
+    rule.decision === "deny" &&
+    rule.guidance === credentialGuidance &&
+    path.isAbsolute(rule.pattern)
+  );
+}
+
+/**
+ * A request needed what `loadPathPolicies` loads (the session home, or a
+ * path's load-time resolution) before any policy was loaded for it.
+ */
+export class PathPolicyNotLoadedError extends Error {
+  /** The operand, rule pattern or path that needed the loaded policy. */
+  readonly subject: string;
+
+  constructor({ subject }: { readonly subject: string }) {
+    super(
+      `Path policy for ${subject} was not loaded; call loadPathPolicies with the session's home when the policy takes effect`,
+    );
+    this.name = "PathPolicyNotLoadedError";
+    this.subject = subject;
+  }
+}
+
+/** The loaded session home a `~` operand or rule expands under. */
+function sessionHome({
+  pathState,
+  value,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly value: string;
+}): RuntimeInputs["home"] {
+  if (pathState.home === undefined)
+    throw new PathPolicyNotLoadedError({ subject: value });
+  return pathState.home;
+}
+
+/** `value` with a leading `~` expanded under the session home. */
+export function expandSessionHome({
+  pathState,
+  value,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly value: string;
+}): string {
+  if (!isHomeRelative({ value })) return value;
+  return expandHome({ value, home: sessionHome({ pathState, value }) });
+}
 
 function resolveForLoad({
   filePath,
@@ -860,22 +991,21 @@ function resolveForLoad({
  * A rule's pattern as written, with a leading `~` expanded as the shell
  * expands an operand's (`expandHome`), so a `~/…` rule names the same
  * paths a `~/…` request does. Every rule match, resolution and ranking
- * starts here; a link target never does. `home` defaults to the home the
- * policy was loaded under.
+ * starts here; a link target never does. `~` is the home `pathState`
+ * was loaded under.
  */
 function expandedPattern({
+  pathState,
   rule,
-  home = loadedHome,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: { readonly pattern: string };
-  readonly home?: string;
 }): string {
   if (!rule.pattern.startsWith("~")) return rule.pattern;
-  if (home === undefined)
-    throw new Error(
-      `Path rule ${rule.pattern} was not loaded; call loadPathPolicies when the policy takes effect`,
-    );
-  return expandHome({ value: rule.pattern, home });
+  return expandHome({
+    value: rule.pattern,
+    home: sessionHome({ pathState, value: rule.pattern }),
+  });
 }
 
 /**
@@ -884,37 +1014,40 @@ function expandedPattern({
  * score rules through this.
  */
 export function rankedPathRuleSpecificity({
+  pathState,
   rule,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: Parameters<typeof pathRuleSpecificity>[0]["rule"];
 }): ReturnType<typeof pathRuleSpecificity> {
   return pathRuleSpecificity({
-    rule: { ...rule, pattern: expandedPattern({ rule }) },
+    rule: { ...rule, pattern: expandedPattern({ pathState, rule }) },
   });
 }
 
 /** The pattern a rule is matched with: its resolved form, if it has one. */
 function rulePattern({
+  pathState,
   rule,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: { readonly pattern: string; readonly matchPattern?: string };
 }): string {
-  return rule.matchPattern ?? expandedPattern({ rule });
+  return rule.matchPattern ?? expandedPattern({ pathState, rule });
 }
 
 /** The literal prefix an absolute rule resolves (all of an exact path). */
 function literalPrefix({
+  pathState,
   rule,
-  home,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: PathRuleShape;
-  /** The home `~` expands to; defaults to the loaded one. */
-  readonly home?: string;
 }): {
   readonly prefix: string;
   readonly rest: readonly string[];
 } {
-  const segments = expandedPattern({ rule, home }).split("/");
+  const segments = expandedPattern({ pathState, rule }).split("/");
   const wildcardAt =
     rule.pathMatch === undefined
       ? segments.findIndex((segment) => globWildcard.test(segment))
@@ -928,14 +1061,21 @@ function literalPrefix({
 
 /**
  * Resolve every absolute rule prefix of `policies`, and `startupCwd`,
- * through links, replacing their earlier load-time resolutions. Call it
- * whenever a policy takes effect, before any request it governs.
+ * through links, into a new state seeded with `previous`'s resolutions,
+ * which it never replaces (see `PathPolicyState`). Call it whenever a
+ * policy takes effect, before any request it governs, and decide that
+ * policy's requests with the state it returns.
  */
 export function loadPathPolicies({
+  previous,
   policies,
   scopeRules,
   startupCwd,
+  home,
+  guardPaths,
 }: {
+  /** The session's state before this load, whose resolutions are kept. */
+  readonly previous: PathPolicyState;
   readonly policies: ReadonlyArray<
     Pick<
       ProfilePolicy,
@@ -945,13 +1085,22 @@ export function loadPathPolicies({
   /** Rules evaluated beside the policies (the subagent scope). */
   readonly scopeRules: readonly PathRuleShape[];
   readonly startupCwd: string;
-}): void {
+  /** The session's home, which `~` expands to. */
+  readonly home: RuntimeInputs["home"];
+  /** Guard's own paths (`RuntimeInputs.guardPaths`), which every request is clamped away from. */
+  readonly guardPaths: RuntimeInputs["guardPaths"];
+}): PathPolicyState {
   // Only a whole load sets the home its rules' `~` expands to, and it
   // loads every rule list that expands `~` under that home; a session's
-  // directory loads alone and keeps it. Every rule expands before any
-  // state changes, so a home `~` cannot expand under
-  // (`HomeDirectoryError`) leaves the previous load in place.
-  const home = homedir();
+  // directory loads alone and keeps it. The new state is returned only
+  // once every rule has expanded, so a home `~` cannot expand under
+  // (`HomeDirectoryError`) leaves the session's previous state in place.
+  const roots = guardRoots({ guardPaths });
+  const state: PathPolicyState = {
+    home,
+    guardRoots: roots,
+    resolutions: new Map(previous.resolutions),
+  };
   const rules = [
     ...policies.flatMap((policy) => [
       ...policy.readPaths,
@@ -965,42 +1114,50 @@ export function loadPathPolicies({
     ...scopeRules,
   ];
   const prefixes = rules
-    .filter((rule) => expandedPattern({ rule, home }).startsWith("/"))
-    .map((rule) => literalPrefix({ rule, home }).prefix);
-  loadedHome = home;
-  loadNewResolutions({ filePaths: [path.resolve(startupCwd), ...prefixes] });
+    .filter((rule) =>
+      expandedPattern({ pathState: state, rule }).startsWith("/"),
+    )
+    .map((rule) => literalPrefix({ pathState: state, rule }).prefix);
+  const filePaths = [path.resolve(startupCwd), ...prefixes];
+  loadNewResolutions({ pathState: state, filePaths });
+  return state;
 }
 
 /** Resolve a session's working directory before any request it roots. */
 export function loadStartupDirectory({
+  pathState,
   startupCwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly startupCwd: string;
 }): void {
-  loadNewResolutions({ filePaths: [path.resolve(startupCwd)] });
+  loadNewResolutions({ pathState, filePaths: [path.resolve(startupCwd)] });
 }
 
+/** Resolve each of `filePaths` not yet in `pathState`; never replaces one. */
 function loadNewResolutions({
+  pathState,
   filePaths,
 }: {
+  readonly pathState: PathPolicyState;
   readonly filePaths: readonly string[];
 }): void {
   for (const filePath of filePaths.filter(
-    (candidate) => !loadedResolutions.has(candidate),
+    (candidate) => !pathState.resolutions.has(candidate),
   ))
-    loadedResolutions.set(filePath, resolveForLoad({ filePath }));
+    pathState.resolutions.set(filePath, resolveForLoad({ filePath }));
 }
 
 function loadedResolution({
+  pathState,
   filePath,
 }: {
+  readonly pathState: PathPolicyState;
   readonly filePath: string;
 }): LoadedResolution {
-  const loaded = loadedResolutions.get(filePath);
+  const loaded = pathState.resolutions.get(filePath);
   if (loaded === undefined)
-    throw new Error(
-      `Path policy for ${filePath} was not loaded; call loadPathPolicies when the policy takes effect`,
-    );
+    throw new PathPolicyNotLoadedError({ subject: filePath });
   return loaded;
 }
 
@@ -1013,12 +1170,14 @@ function loadedResolution({
  * resolves to itself.
  */
 function startupAnchor({
+  pathState,
   startupCwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly startupCwd: string;
 }): LoadedResolution {
-  loadStartupDirectory({ startupCwd });
-  return loadedResolution({ filePath: path.resolve(startupCwd) });
+  loadStartupDirectory({ pathState, startupCwd });
+  return loadedResolution({ pathState, filePath: path.resolve(startupCwd) });
 }
 
 /** An allow whose load-time prefix could not be resolved. */
@@ -1033,7 +1192,7 @@ type UnresolvableAllow<RuleType> = {
  * rule written under a linked directory (`/tmp` is `/private/tmp` on
  * macOS) still matches what requests reach. An allow has one variant, its
  * load-time resolution; a deny or ask has that and its current one (see
- * `loadedResolutions`). Ranking uses the written pattern with `~` expanded,
+ * `PathPolicyState`). Ranking uses the written pattern with `~` expanded,
  * never a link target (`rankedPathRuleSpecificity`). Relative
  * patterns are matched as written against the reached path's place under
  * the startup directory.
@@ -1049,9 +1208,11 @@ type UnresolvableAllow<RuleType> = {
  * from the written one there.
  */
 function canonicalRule<RuleType extends PathRuleShape>({
+  pathState,
   rule,
   resolveAllows,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rule: RuleType;
   readonly resolveAllows: boolean;
 }):
@@ -1062,16 +1223,16 @@ function canonicalRule<RuleType extends PathRuleShape>({
     }
   | { readonly unresolvable: UnresolvableAllow<RuleType> } {
   if (
-    !expandedPattern({ rule }).startsWith("/") ||
+    !expandedPattern({ pathState, rule }).startsWith("/") ||
     (rule.decision === "allow" && !resolveAllows)
   )
     return { variants: [rule] };
-  const { prefix, rest } = literalPrefix({ rule });
+  const { prefix, rest } = literalPrefix({ pathState, rule });
   const variant = (resolved: string) => ({
     ...rule,
     matchPattern: path.posix.join(resolved, ...rest),
   });
-  const loaded = loadedResolution({ filePath: prefix });
+  const loaded = loadedResolution({ pathState, filePath: prefix });
   if (rule.decision === "allow")
     return "error" in loaded
       ? { unresolvable: { rule, error: loaded.error } }
@@ -1096,9 +1257,11 @@ function canonicalRule<RuleType extends PathRuleShape>({
  * profile's problem.
  */
 function canonicalRules<RuleType extends PathRuleShape>({
+  pathState,
   rules,
   resolveAllows,
 }: {
+  readonly pathState: PathPolicyState;
   readonly rules: readonly RuleType[];
   readonly resolveAllows: boolean;
 }) {
@@ -1106,7 +1269,7 @@ function canonicalRules<RuleType extends PathRuleShape>({
   const matching: RuleType[] = [];
   const unresolvableAllows: Array<UnresolvableAllow<RuleType>> = [];
   for (const rule of rules) {
-    const canonical = canonicalRule({ rule, resolveAllows });
+    const canonical = canonicalRule({ pathState, rule, resolveAllows });
     if ("unresolvable" in canonical)
       unresolvableAllows.push(canonical.unresolvable);
     else
@@ -1126,12 +1289,14 @@ function canonicalRules<RuleType extends PathRuleShape>({
 
 /** The decision of `rules` for `reachedPath`, reporting rules as written. */
 function reachedDecision<RuleType extends PathRuleShape>({
+  pathState,
   reachedPath,
   startupCwd,
   rules,
   defaultDecision,
   context,
 }: {
+  readonly pathState: PathPolicyState;
   readonly reachedPath: string;
   readonly startupCwd: string;
   readonly rules: ReturnType<typeof canonicalRules<RuleType>>;
@@ -1139,6 +1304,7 @@ function reachedDecision<RuleType extends PathRuleShape>({
   readonly context?: PathContext;
 }) {
   const decision = resolvePathRules(
+    pathState,
     reachedPath,
     startupCwd,
     rules.matching,
@@ -1166,10 +1332,12 @@ function reachedDecision<RuleType extends PathRuleShape>({
  * qualify. Resolution errors propagate as a PathResolutionError.
  */
 function readsPnpmEntry({
+  pathState,
   absolutePath,
   reachedStartupCwd,
   protectedRules,
 }: {
+  readonly pathState: PathPolicyState;
   readonly absolutePath: string;
   readonly reachedStartupCwd: string;
   readonly protectedRules: ReturnType<typeof canonicalRules<ProtectedPathRule>>;
@@ -1186,6 +1354,7 @@ function readsPnpmEntry({
     if (entryIndex >= segments.length) return false;
     const directoryProtected =
       reachedDecision({
+        pathState,
         reachedPath: canonicalPath({ filePath: prefix({ through: index }) }),
         startupCwd: reachedStartupCwd,
         rules: protectedRules,
@@ -1194,6 +1363,7 @@ function readsPnpmEntry({
     if (directoryProtected) return false;
     return (
       resolvePathRules(
+        pathState,
         canonicalPath({ filePath: prefix({ through: entryIndex }) }),
         reachedStartupCwd,
         pnpmStoreRules,
@@ -1217,12 +1387,14 @@ function readsPnpmEntry({
  * pnpm projects. See plans/bash-read-operand-roles.md.
  */
 function linkFollowingProtectedRules({
+  pathState,
   absolutePath,
   requestedPath,
   reachedStartupCwd,
   context,
   protectedRules,
 }: {
+  readonly pathState: PathPolicyState;
   readonly absolutePath: string;
   /** As the opener receives it; a `..` in it declines the exemption. */
   readonly requestedPath: string;
@@ -1235,7 +1407,12 @@ function linkFollowingProtectedRules({
   if (
     requestedPath.split(path.sep).includes("..") ||
     !hasReadPathContext({ context }) ||
-    !readsPnpmEntry({ absolutePath, reachedStartupCwd, protectedRules })
+    !readsPnpmEntry({
+      pathState,
+      absolutePath,
+      reachedStartupCwd,
+      protectedRules,
+    })
   )
     return protectedRules;
   return {
@@ -1292,18 +1469,28 @@ function unresolvableDecision({
  * PI_SUBAGENT_PERMISSIBLE_GLOBS; and with no UI, an ask for a reached
  * path (such as a pnpm store read) is a deny.
  */
-export function evaluatePathByPattern(
-  requestedPath: string,
-  startupCwd: string,
-  rules: PathRule[],
-  defaultDecision: Decision,
-  context: PathContext,
-  protectedPathRules: readonly ProtectedPathRule[] = [],
-): PathPolicyDecision {
+export function evaluatePathByPattern({
+  pathState,
+  requestedPath,
+  startupCwd,
+  rules,
+  defaultDecision,
+  context,
+  protectedPathRules = [],
+}: {
+  readonly pathState: PathPolicyState;
+  readonly requestedPath: string;
+  readonly startupCwd: string;
+  readonly rules: readonly PathRule[];
+  readonly defaultDecision: Decision;
+  readonly context: PathContext;
+  readonly protectedPathRules?: readonly ProtectedPathRule[];
+}): PathPolicyDecision {
   if (!path.isAbsolute(requestedPath))
     throw new Error(`Path request must be absolute: ${requestedPath}`);
   const absolutePath = path.resolve(requestedPath);
   const spelledOrdinary = resolvePathRules(
+    pathState,
     absolutePath,
     startupCwd,
     rules,
@@ -1311,7 +1498,15 @@ export function evaluatePathByPattern(
     undefined,
     context,
   );
+  const spelledFloor = floorDenial({
+    pathState,
+    absolutePath,
+    pathMatches: spelledOrdinary.ranked,
+    rule: guardFloorRule({ pathState, absolutePath }),
+  });
+  if (spelledFloor) return spelledFloor;
   const spelledProtected = resolvePathRules(
+    pathState,
     absolutePath,
     startupCwd,
     protectedPathRules,
@@ -1323,14 +1518,26 @@ export function evaluatePathByPattern(
       decidedPath: absolutePath,
       pathMatches: spelledOrdinary.ranked,
     });
+  const spelledCredential = floorDenial({
+    pathState,
+    absolutePath,
+    pathMatches: spelledOrdinary.ranked,
+    rule: credentialFloorRule({ absolutePath, protectedPathRules }),
+  });
+  if (spelledCredential) return spelledCredential;
 
   let reachedPath: string;
   let reachedProtected: ReturnType<typeof reachedDecision<ProtectedPathRule>>;
   let reachedOrdinary: ReturnType<typeof reachedDecision<PathRule>>;
   try {
     // Rules first, so a broken rule is reported as the profile's problem.
-    const matchingOrdinary = canonicalRules({ rules, resolveAllows: true });
+    const matchingOrdinary = canonicalRules({
+      pathState,
+      rules,
+      resolveAllows: true,
+    });
     const matchingProtected = canonicalRules({
+      pathState,
       rules: protectedPathRules,
       resolveAllows: false,
     });
@@ -1338,7 +1545,8 @@ export function evaluatePathByPattern(
     // nothing else: Guard cannot tell what else it would allow.
     const unresolvableAllow = matchingOrdinary.unresolvableAllows.find(
       ({ rule }) =>
-        rankPathRules(absolutePath, startupCwd, [rule], context).length > 0,
+        rankPathRules(pathState, absolutePath, startupCwd, [rule], context)
+          .length > 0,
     );
     if (unresolvableAllow)
       throw new RuleResolutionError({
@@ -1347,14 +1555,16 @@ export function evaluatePathByPattern(
       });
     // Relative patterns name places under the startup directory, so the
     // reached path is placed under where that directory led at load.
-    const startupDirectory = startupAnchor({ startupCwd });
+    const startupDirectory = startupAnchor({ pathState, startupCwd });
     if ("error" in startupDirectory) throw startupDirectory.error;
     const reachedStartupCwd = startupDirectory.resolved;
     reachedPath = canonicalPath({ filePath: requestedPath });
     reachedProtected = reachedDecision({
+      pathState,
       reachedPath,
       startupCwd: reachedStartupCwd,
       rules: linkFollowingProtectedRules({
+        pathState,
         absolutePath,
         requestedPath,
         reachedStartupCwd,
@@ -1364,6 +1574,7 @@ export function evaluatePathByPattern(
       defaultDecision: "allow",
     });
     reachedOrdinary = reachedDecision({
+      pathState,
       reachedPath,
       startupCwd: reachedStartupCwd,
       rules: matchingOrdinary,
@@ -1392,12 +1603,29 @@ export function evaluatePathByPattern(
       });
     throw error;
   }
+  const reachedFloor = floorDenial({
+    pathState,
+    absolutePath: reachedPath,
+    pathMatches: spelledOrdinary.ranked,
+    rule: guardFloorRule({ pathState, absolutePath: reachedPath }),
+  });
+  if (reachedFloor) return reachedFloor;
   if (reachedProtected.decision === "deny")
     return protectedDenial({
       decision: reachedProtected,
       decidedPath: reachedPath,
       pathMatches: spelledOrdinary.ranked,
     });
+  const reachedCredential = floorDenial({
+    pathState,
+    absolutePath: reachedPath,
+    pathMatches: spelledOrdinary.ranked,
+    rule: credentialFloorRule({
+      absolutePath: reachedPath,
+      protectedPathRules,
+    }),
+  });
+  if (reachedCredential) return reachedCredential;
 
   // The spelling wins a tie, so its rule is the one reported and drafted.
   const reachedIsStricter =
@@ -1415,6 +1643,90 @@ export function evaluatePathByPattern(
       pathMatches: ordinary.ranked,
     },
   };
+}
+
+/**
+ * The D23 floor's deny when `absolutePath` is a Guard path or lies under
+ * one (compared folded, so a case-altered spelling is caught on darwin), or
+ * undefined. It decides before any rule is ranked: a profile's rules, however
+ * specific or wildcarded, cannot out-rank it. The denial carries the floor's
+ * `<root>/**` rule at `trace.protectedMatches[0]`.
+ */
+function guardFloorRule({
+  pathState,
+  absolutePath,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly absolutePath: string;
+}): ProtectedPathRule | undefined {
+  const root = loadedGuardPathRoots({
+    pathState,
+    subject: absolutePath,
+  }).find((candidate) =>
+    isEqualOrUnder({ candidate: absolutePath, root: candidate }),
+  );
+  if (root === undefined) return undefined;
+  return {
+    pattern: path.join(root, "**"),
+    decision: "deny",
+    guidance: guardPathGuidance,
+  };
+}
+
+/**
+ * The credential floor's deny when `absolutePath` is one of the credential
+ * files `protectedPathRules` carry (`isCredentialFloorRule`), compared
+ * folded as the Guard-path floor compares, or undefined. The gate consults
+ * it only once the ranked protected rules have not denied, so a profile
+ * whose rules already deny the file decides exactly as before, and a
+ * profile's allow or ask that out-ranks the deny loses to it.
+ */
+function credentialFloorRule({
+  absolutePath,
+  protectedPathRules,
+}: {
+  readonly absolutePath: string;
+  readonly protectedPathRules: readonly ProtectedPathRule[];
+}): ProtectedPathRule | undefined {
+  return protectedPathRules.find(
+    (rule) =>
+      isCredentialFloorRule({ rule }) &&
+      isEqualOrUnder({ candidate: absolutePath, root: rule.pattern }),
+  );
+}
+
+/**
+ * A floor's `rule` (Guard path or credential) as the denial of
+ * `absolutePath`, with the rule at `trace.protectedMatches[0]`; undefined
+ * when no floor rule applies.
+ */
+function floorDenial({
+  pathState,
+  absolutePath,
+  pathMatches,
+  rule,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly absolutePath: string;
+  readonly pathMatches: Array<RankedItem<PathRule>>;
+  readonly rule: ProtectedPathRule | undefined;
+}): PathPolicyDecision | undefined {
+  if (rule === undefined) return undefined;
+  return protectedDenial({
+    decision: {
+      rule,
+      matchPath: normalizePolicyPath(absolutePath),
+      ranked: [
+        {
+          item: rule,
+          index: 0,
+          score: rankedPathRuleSpecificity({ pathState, rule }),
+        },
+      ],
+    },
+    decidedPath: absolutePath,
+    pathMatches,
+  });
 }
 
 /** A protected deny, with Guard's guidance around the rule's own. */
@@ -1492,18 +1804,51 @@ export function decideEveryPath({
   };
 }
 
-export function evaluateProtectedPath(
-  requestedPath: string,
-  policy: { protectedPathRules?: readonly ProtectedPathRule[] },
+export function evaluateProtectedPath({
+  pathState,
+  requestedPath,
+  policy,
   startupCwd = process.cwd(),
-): { decision: "allow" | "deny"; rule?: ProtectedPathRule; matchPath: string } {
-  const absolutePath = resolveRequestedPath(requestedPath, startupCwd);
+}: {
+  readonly pathState: PathPolicyState;
+  readonly requestedPath: string;
+  readonly policy: { protectedPathRules?: readonly ProtectedPathRule[] };
+  readonly startupCwd?: string;
+}): {
+  decision: DurableDecision;
+  rule?: ProtectedPathRule;
+  matchPath: string;
+} {
+  const absolutePath = resolveRequestedPath({
+    pathState,
+    requestedPath,
+    cwd: startupCwd,
+  });
+  const floorRule = guardFloorRule({ pathState, absolutePath });
+  if (floorRule)
+    return {
+      decision: floorRule.decision,
+      rule: floorRule,
+      matchPath: normalizePolicyPath(absolutePath),
+    };
+  const protectedPathRules = policy.protectedPathRules ?? [];
   const decision = resolvePathRules(
+    pathState,
     absolutePath,
     startupCwd,
-    policy.protectedPathRules ?? [],
+    protectedPathRules,
     "allow",
   );
+  const credentialRule =
+    decision.decision === "deny"
+      ? undefined
+      : credentialFloorRule({ absolutePath, protectedPathRules });
+  if (credentialRule)
+    return {
+      decision: credentialRule.decision,
+      rule: credentialRule,
+      matchPath: normalizePolicyPath(absolutePath),
+    };
   return {
     decision: decision.decision,
     rule: decision.rule,
@@ -1519,6 +1864,7 @@ export function matchesGlobPattern(pattern: string, value: string): boolean {
 }
 
 function analyzeScript(
+  pathState: PathPolicyState,
   script: Script,
   state: CwdState,
   startupCwd: string,
@@ -1536,6 +1882,7 @@ function analyzeScript(
   for (const statement of script.commands) {
     const previousState = currentState;
     const result = analyzeStatement(
+      pathState,
       statement,
       currentState,
       startupCwd,
@@ -1544,7 +1891,12 @@ function analyzeScript(
       stopOnAsk,
       traceSink,
     );
-    currentState = applySimpleCdState(statement, previousState, result.state);
+    currentState = applySimpleCdState(
+      pathState,
+      statement,
+      previousState,
+      result.state,
+    );
     trace ??= result.trace;
     if (result.decision && shouldStop(result.decision, stopOnAsk)) {
       return { ...result, state: currentState, trace: trace ?? result.trace };
@@ -1554,6 +1906,7 @@ function analyzeScript(
 }
 
 function analyzeStatement(
+  pathState: PathPolicyState,
   statement: Statement,
   state: CwdState,
   startupCwd: string,
@@ -1567,6 +1920,7 @@ function analyzeStatement(
   trace?: BashPathReferenceTrace;
 } {
   return analyzeNode(
+    pathState,
     statement.command,
     state,
     startupCwd,
@@ -1578,6 +1932,7 @@ function analyzeStatement(
 }
 
 function analyzeNode(
+  pathState: PathPolicyState,
   node: Node,
   state: CwdState,
   startupCwd: string,
@@ -1593,6 +1948,7 @@ function analyzeNode(
   switch (node.type) {
     case "Statement":
       return analyzeNode(
+        pathState,
         node.command,
         state,
         startupCwd,
@@ -1603,6 +1959,7 @@ function analyzeNode(
       );
     case "Command":
       return analyzeCommand(
+        pathState,
         node,
         state,
         startupCwd,
@@ -1613,6 +1970,7 @@ function analyzeNode(
       );
     case "CompoundList":
       return analyzeCompoundList(
+        pathState,
         node,
         state,
         startupCwd,
@@ -1623,6 +1981,7 @@ function analyzeNode(
       );
     case "BraceGroup":
       return analyzeCompoundList(
+        pathState,
         node.body,
         state,
         startupCwd,
@@ -1633,6 +1992,7 @@ function analyzeNode(
       );
     case "Subshell": {
       const nested = analyzeCompoundList(
+        pathState,
         node.body,
         { ...state },
         startupCwd,
@@ -1649,6 +2009,7 @@ function analyzeNode(
           return uncertainCwdDecision(state, "pipeline CWD", traceSink);
         const unknownState = { ...state, known: false };
         return analyzeNestedNodes(
+          pathState,
           node.commands,
           unknownState,
           startupCwd,
@@ -1661,6 +2022,7 @@ function analyzeNode(
       }
       if (node.commands.length === 1) {
         return analyzeNode(
+          pathState,
           node.commands[0],
           state,
           startupCwd,
@@ -1671,6 +2033,7 @@ function analyzeNode(
         );
       }
       return analyzeNestedNodes(
+        pathState,
         node.commands,
         state,
         startupCwd,
@@ -1696,6 +2059,7 @@ function analyzeNode(
           return uncertainCwdDecision(state, "conditional CWD", traceSink);
         const unknownState = { ...state, known: false };
         return analyzeNestedNodes(
+          pathState,
           node.commands,
           unknownState,
           startupCwd,
@@ -1708,6 +2072,7 @@ function analyzeNode(
       }
       if (node.commands.length === 1) {
         return analyzeNode(
+          pathState,
           node.commands[0],
           state,
           startupCwd,
@@ -1718,6 +2083,7 @@ function analyzeNode(
         );
       }
       const andOrResult = analyzeSequentialNodes(
+        pathState,
         node.commands,
         state,
         startupCwd,
@@ -1747,6 +2113,7 @@ function analyzeNode(
     case "Function":
     case "Coproc":
       return analyzeUnsupportedNode(
+        pathState,
         node,
         state,
         startupCwd,
@@ -1763,6 +2130,7 @@ function analyzeNode(
             traceSink,
           )
         : analyzeUnsupportedNode(
+            pathState,
             node,
             state,
             startupCwd,
@@ -1829,6 +2197,7 @@ function uncertainCwdDecision(
 }
 
 function analyzeCompoundList(
+  pathState: PathPolicyState,
   list: CompoundList,
   state: CwdState,
   startupCwd: string,
@@ -1846,6 +2215,7 @@ function analyzeCompoundList(
   for (const statement of list.commands) {
     const previousState = currentState;
     const result = analyzeStatement(
+      pathState,
       statement,
       currentState,
       startupCwd,
@@ -1854,7 +2224,12 @@ function analyzeCompoundList(
       stopOnAsk,
       traceSink,
     );
-    currentState = applySimpleCdState(statement, previousState, result.state);
+    currentState = applySimpleCdState(
+      pathState,
+      statement,
+      previousState,
+      result.state,
+    );
     trace ??= result.trace;
     if (result.decision && shouldStop(result.decision, stopOnAsk)) {
       return { ...result, state: currentState, trace: trace ?? result.trace };
@@ -1864,6 +2239,7 @@ function analyzeCompoundList(
 }
 
 function applySimpleCdState(
+  pathState: PathPolicyState,
   node: Node,
   previousState: CwdState,
   analyzedState: CwdState,
@@ -1871,6 +2247,7 @@ function applySimpleCdState(
   const cd = simpleStaticCdTarget(node);
   if (!cd || cd.target === "-") return analyzedState;
   return cdDestination({
+    pathState,
     target: cd.target,
     cwd: previousState.cwd,
     resolution: cd.resolution,
@@ -1927,15 +2304,17 @@ function cdResolution({
  * resolves it. A target that cannot be resolved also leaves it unknown.
  */
 function cdDestination({
+  pathState,
   target,
   cwd,
   resolution,
 }: {
+  readonly pathState: PathPolicyState;
   readonly target: string;
   readonly cwd: string;
   readonly resolution: ReturnType<typeof cdResolution>;
 }): CwdState {
-  const spelled = shellOperandPath({ value: target, cwd });
+  const spelled = shellOperandPath({ pathState, value: target, cwd });
   const logical = path.resolve(spelled);
   if (resolution === "unknown" || namesOtherHome({ value: target }))
     return { cwd: logical, known: false };
@@ -1983,6 +2362,7 @@ function simpleStaticCdTarget(node: Node):
 }
 
 function analyzeSequentialNodes(
+  pathState: PathPolicyState,
   nodes: readonly Node[],
   state: CwdState,
   startupCwd: string,
@@ -1999,6 +2379,7 @@ function analyzeSequentialNodes(
   let trace: BashPathReferenceTrace | undefined;
   for (const nested of nodes) {
     const result = analyzeNode(
+      pathState,
       nested,
       currentState,
       startupCwd,
@@ -2016,6 +2397,7 @@ function analyzeSequentialNodes(
 }
 
 function analyzeNestedNodes(
+  pathState: PathPolicyState,
   nodes: readonly Node[],
   state: CwdState,
   startupCwd: string,
@@ -2033,6 +2415,7 @@ function analyzeNestedNodes(
   let trace: BashPathReferenceTrace | undefined;
   for (const nested of nodes) {
     const result = analyzeNode(
+      pathState,
       nested,
       currentState,
       startupCwd,
@@ -2050,6 +2433,7 @@ function analyzeNestedNodes(
 }
 
 function analyzeUnsupportedNode(
+  pathState: PathPolicyState,
   node: Node,
   state: CwdState,
   startupCwd: string,
@@ -2069,6 +2453,7 @@ function analyzeUnsupportedNode(
   const nestedNodes = collectNestedNodes(node);
   const analysisState = hasCwdMutation ? { ...state, known: false } : state;
   return analyzeNestedNodes(
+    pathState,
     nestedNodes,
     analysisState,
     startupCwd,
@@ -2081,6 +2466,7 @@ function analyzeUnsupportedNode(
 }
 
 function analyzeCommand(
+  pathState: PathPolicyState,
   command: Command,
   state: CwdState,
   startupCwd: string,
@@ -2106,6 +2492,7 @@ function analyzeCommand(
 
   if (commandName === "cd" && cdTarget) {
     const cdDecision = evaluateCdTarget(
+      pathState,
       cdTarget,
       state,
       startupCwd,
@@ -2127,6 +2514,7 @@ function analyzeCommand(
       state =
         cdTarget.kind === "filesystem-reference"
           ? cdDestination({
+              pathState,
               target: cdTarget.value,
               cwd: state.cwd,
               resolution: cdResolved,
@@ -2134,6 +2522,7 @@ function analyzeCommand(
           : { ...state, known: false };
     } else {
       state = cdDestination({
+        pathState,
         target: cdTarget.value,
         cwd: state.cwd,
         resolution: cdResolved,
@@ -2168,6 +2557,7 @@ function analyzeCommand(
       continue;
     }
     const decision = evaluateToken(
+      pathState,
       token,
       state,
       startupCwd,
@@ -2193,6 +2583,7 @@ function analyzeCommand(
 
   for (const nested of collectNestedCommandScripts(command)) {
     const result = analyzeScript(
+      pathState,
       nested,
       { ...state },
       startupCwd,
@@ -2291,6 +2682,7 @@ function shouldStop(decision: DecisionWithPath, stopOnAsk: boolean): boolean {
 }
 
 function evaluateToken(
+  pathState: PathPolicyState,
   token: PathToken,
   state: CwdState,
   startupCwd: string,
@@ -2329,6 +2721,7 @@ function evaluateToken(
   }
 
   return evaluateTokenAsPath(
+    pathState,
     token,
     state,
     startupCwd,
@@ -2340,6 +2733,7 @@ function evaluateToken(
 }
 
 function evaluateTokenAsPath(
+  pathState: PathPolicyState,
   token: PathToken,
   state: CwdState,
   startupCwd: string,
@@ -2353,9 +2747,14 @@ function evaluateTokenAsPath(
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
 
-  const wildcard = operandWildcardError({ value: token.value, cwd: state.cwd });
+  const wildcard = operandWildcardError({
+    pathState,
+    value: token.value,
+    cwd: state.cwd,
+  });
   if (wildcard)
     return unresolvableOperand({
+      pathState,
       error: wildcard,
       cwd: state.cwd,
       value: token.value,
@@ -2364,8 +2763,9 @@ function evaluateTokenAsPath(
       traceSink,
     });
 
-  if (!state.known && !isAbsoluteLike(token.value)) {
+  if (!state.known && !isAbsoluteLike({ pathState, value: token.value })) {
     const protectedDecision = evaluateUncertainRelativeProtectedPath(
+      pathState,
       token.value,
       startupCwd,
       protectedPathRules,
@@ -2377,7 +2777,11 @@ function evaluateTokenAsPath(
           traceSink,
           pathTraceFromDecision(
             protectedDecision,
-            resolveRequestedPath(token.value, startupCwd),
+            resolveRequestedPath({
+              pathState,
+              requestedPath: token.value,
+              cwd: startupCwd,
+            }),
             protectedDecision.matchPath,
             context,
           ),
@@ -2389,18 +2793,30 @@ function evaluateTokenAsPath(
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
 
-  const absolutePath = resolveRequestedPath(token.value, state.cwd);
+  const absolutePath = resolveRequestedPath({
+    pathState,
+    requestedPath: token.value,
+    cwd: state.cwd,
+  });
   // As the kernel receives it. Drafts and traces keep the normalized path,
   // which is what rules match.
-  const operandPath = shellOperandPath({ value: token.value, cwd: state.cwd });
-  const decision = evaluatePathByPattern(
-    operandPath,
+  const operandPath = shellOperandPath({
+    pathState,
+    value: token.value,
+    cwd: state.cwd,
+  });
+  const decision = evaluatePathByPattern({
+    pathState,
+    requestedPath: operandPath,
     startupCwd,
-    token.access === "read" ? activePolicy.readPaths : activePolicy.writePaths,
-    "allow",
+    rules:
+      token.access === "read"
+        ? activePolicy.readPaths
+        : activePolicy.writePaths,
+    defaultDecision: "allow",
     context,
     protectedPathRules,
-  );
+  });
   if (traceSink) {
     recordBashPathTrace(
       traceSink,
@@ -2434,6 +2850,7 @@ function evaluateTokenAsPath(
  * remain off-limits.
  */
 function evaluateCdTarget(
+  pathState: PathPolicyState,
   token: PathToken,
   state: CwdState,
   startupCwd: string,
@@ -2447,9 +2864,14 @@ function evaluateCdTarget(
     return { decision: "ask", path: token.value, matchPath: token.value };
   }
 
-  const wildcard = operandWildcardError({ value: token.value, cwd: state.cwd });
+  const wildcard = operandWildcardError({
+    pathState,
+    value: token.value,
+    cwd: state.cwd,
+  });
   if (wildcard)
     return unresolvableOperand({
+      pathState,
       error: wildcard,
       cwd: state.cwd,
       value: token.value,
@@ -2458,8 +2880,9 @@ function evaluateCdTarget(
       traceSink,
     });
 
-  if (!state.known && !isAbsoluteLike(token.value)) {
+  if (!state.known && !isAbsoluteLike({ pathState, value: token.value })) {
     const protectedDecision = evaluateUncertainRelativeProtectedPath(
+      pathState,
       token.value,
       startupCwd,
       protectedPathRules,
@@ -2471,7 +2894,11 @@ function evaluateCdTarget(
           traceSink,
           pathTraceFromDecision(
             protectedDecision,
-            resolveRequestedPath(token.value, startupCwd),
+            resolveRequestedPath({
+              pathState,
+              requestedPath: token.value,
+              cwd: startupCwd,
+            }),
             protectedDecision.matchPath,
             "ls",
           ),
@@ -2490,6 +2917,7 @@ function evaluateCdTarget(
   // decision wins, since commands without a path operand (bare `ls`, `rg`)
   // read whichever bash entered.
   const destination = cdDestination({
+    pathState,
     target: token.value,
     cwd: state.cwd,
     resolution,
@@ -2498,19 +2926,20 @@ function evaluateCdTarget(
     ? [destination.cwd]
     : [
         destination.cwd,
-        shellOperandPath({ value: token.value, cwd: state.cwd }),
+        shellOperandPath({ pathState, value: token.value, cwd: state.cwd }),
       ];
   const { path: absolutePath, decision } = decideEveryPath({
     paths: entered,
     decide: ({ path }) =>
-      evaluatePathByPattern(
-        path,
+      evaluatePathByPattern({
+        pathState,
+        requestedPath: path,
         startupCwd,
-        activePolicy.readPaths,
-        "allow",
-        "ls",
+        rules: activePolicy.readPaths,
+        defaultDecision: "allow",
+        context: "ls",
         protectedPathRules,
-      ),
+      }),
   });
   if (traceSink) {
     recordBashPathTrace(
@@ -2533,6 +2962,7 @@ function evaluateCdTarget(
  * before it runs, traced like any other path decision.
  */
 function unresolvableOperand({
+  pathState,
   error,
   cwd,
   value,
@@ -2540,6 +2970,7 @@ function unresolvableOperand({
   kind,
   traceSink,
 }: {
+  readonly pathState: PathPolicyState;
   readonly error: PathResolutionError;
   readonly cwd: string;
   readonly value: string;
@@ -2547,7 +2978,11 @@ function unresolvableOperand({
   readonly kind: "read" | "write";
   readonly traceSink: BashPathTraceSink | undefined;
 }): DecisionWithPath {
-  const matchPath = resolveRequestedPath(value, cwd);
+  const matchPath = resolveRequestedPath({
+    pathState,
+    requestedPath: value,
+    cwd,
+  });
   const decision = unresolvableDecision({
     pattern: error.filePath,
     guidance: unresolvablePathGuidance({ error }),
@@ -2565,6 +3000,7 @@ function unresolvableOperand({
 }
 
 function evaluateUncertainRelativeProtectedPath(
+  pathState: PathPolicyState,
   value: string,
   startupCwd: string,
   protectedPathRules: readonly ProtectedPathRule[],
@@ -2575,15 +3011,20 @@ function evaluateUncertainRelativeProtectedPath(
   // protected file (notably `.env`) in that directory. Use the startup root
   // solely to apply relative glob rules; no ordinary path rule is evaluated
   // here, because its outcome remains genuinely uncertain.
-  const candidate = resolveRequestedPath(value, startupCwd);
-  const decision = evaluatePathByPattern(
-    shellOperandPath({ value, cwd: startupCwd }),
+  const candidate = resolveRequestedPath({
+    pathState,
+    requestedPath: value,
+    cwd: startupCwd,
+  });
+  const decision = evaluatePathByPattern({
+    pathState,
+    requestedPath: shellOperandPath({ pathState, value, cwd: startupCwd }),
     startupCwd,
-    [],
-    "allow",
+    rules: [],
+    defaultDecision: "allow",
     context,
     protectedPathRules,
-  );
+  });
   return decision.decision === "deny"
     ? { ...decision, path: candidate }
     : undefined;
@@ -2737,6 +3178,7 @@ function rankPathRules<
     matchPattern?: string;
   },
 >(
+  pathState: PathPolicyState,
   absolutePath: string,
   startupCwd: string,
   rules: readonly RuleType[],
@@ -2749,7 +3191,7 @@ function rankPathRules<
       if (context && rule.contexts && !rule.contexts.includes(context)) {
         return false;
       }
-      const pattern = rulePattern({ rule });
+      const pattern = rulePattern({ pathState, rule });
       if (rule.pathMatch !== undefined) {
         const target = path.resolve(startupCwd, pattern);
         const candidate = path.resolve(absolutePath);
@@ -2769,7 +3211,7 @@ function rankPathRules<
     },
     // Ranked as written, with `~` expanded: `~` is a spelling of the
     // home directory, not a link the agent could re-point.
-    (rule) => rankedPathRuleSpecificity({ rule }),
+    (rule) => rankedPathRuleSpecificity({ pathState, rule }),
   );
 }
 
@@ -2782,6 +3224,7 @@ function resolvePathRules<
     matchPattern?: string;
   },
 >(
+  pathState: PathPolicyState,
   absolutePath: string,
   startupCwd: string,
   rules: readonly RuleType[],
@@ -2796,10 +3239,16 @@ function resolvePathRules<
 } {
   const relativeMatchPath = policyMatchPath(absolutePath, startupCwd);
   const matchPathFor = (rule: RuleType) =>
-    rulePattern({ rule }).startsWith("/")
+    rulePattern({ pathState, rule }).startsWith("/")
       ? normalizePolicyPath(absolutePath)
       : relativeMatchPath;
-  const ranked = rankPathRules(absolutePath, startupCwd, rules, context);
+  const ranked = rankPathRules(
+    pathState,
+    absolutePath,
+    startupCwd,
+    rules,
+    context,
+  );
   const winner = ranked.find((rankedRule) => isEligible(rankedRule.item));
 
   if (!winner) {
@@ -2814,12 +3263,19 @@ function resolvePathRules<
   };
 }
 
-export function resolveRequestedPath(
-  requestedPath: string | undefined,
-  cwd: string,
-): string {
+export function resolveRequestedPath({
+  pathState,
+  requestedPath,
+  cwd,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly requestedPath: string | undefined;
+  readonly cwd: string;
+}): string {
   if (!requestedPath) return path.resolve(cwd);
-  return path.resolve(shellOperandPath({ value: requestedPath, cwd }));
+  return path.resolve(
+    shellOperandPath({ pathState, value: requestedPath, cwd }),
+  );
 }
 
 /**
@@ -2829,15 +3285,17 @@ export function resolveRequestedPath(
  * target, not of the link; `canonicalPath` resolves it the same way.
  */
 function shellOperandPath({
+  pathState,
   value,
   cwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly value: string;
   readonly cwd: string;
 }): string {
   return joinUnnormalized({
     base: path.resolve(cwd),
-    value: expandHome({ value }),
+    value: expandSessionHome({ pathState, value }),
   });
 }
 
@@ -2850,9 +3308,11 @@ function shellOperandPath({
  * wildcard character also counts.
  */
 export function operandWildcardError({
+  pathState,
   value,
   cwd,
 }: {
+  readonly pathState: PathPolicyState;
   readonly value: string;
   readonly cwd: string;
 }): PathResolutionError | undefined {
@@ -2864,7 +3324,7 @@ export function operandWildcardError({
   )
     return undefined;
   return new PathResolutionError({
-    filePath: shellOperandPath({ value, cwd }),
+    filePath: shellOperandPath({ pathState, value, cwd }),
     cause: new Error("A wildcard comes before '..'"),
     reason: "wildcard",
   });
@@ -2930,10 +3390,15 @@ function globToRegExpSource(pattern: string): string {
 }
 
 /** True when a literal or glob expression can name a protected path. */
-export function isProtectedPathExpression(
-  token: string,
-  rules: readonly ProtectedPathRule[] = [],
-): boolean {
+export function isProtectedPathExpression({
+  pathState,
+  token,
+  rules,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly token: string;
+  readonly rules: readonly ProtectedPathRule[];
+}): boolean {
   const normalized = token.replace(/\\/g, "/");
   const candidates = /[?*\[\]]/.test(normalized)
     ? representativeGlobPaths(normalized)
@@ -2941,8 +3406,11 @@ export function isProtectedPathExpression(
 
   return candidates.some(
     (candidate) =>
-      evaluateProtectedPath(candidate, { protectedPathRules: rules })
-        .decision === "deny",
+      evaluateProtectedPath({
+        pathState,
+        requestedPath: candidate,
+        policy: { protectedPathRules: rules },
+      }).decision === "deny",
   );
 }
 
@@ -2962,8 +3430,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[|\\{}()[\]^$+?.*]/g, "\\$&");
 }
 
-function isAbsoluteLike(value: string): boolean {
-  return path.isAbsolute(expandHome({ value }));
+function isAbsoluteLike({
+  pathState,
+  value,
+}: {
+  readonly pathState: PathPolicyState;
+  readonly value: string;
+}): boolean {
+  return path.isAbsolute(expandSessionHome({ pathState, value }));
 }
 
 function staticWordValue(word: Word | undefined): string | undefined {
@@ -3040,8 +3514,9 @@ function isLiteralTildeTarget({ word }: { readonly word: Word }): boolean {
 /**
  * Whether Bash may resolve `word` through `CDPATH`, which Guard does not
  * model: a relative target whose first component is not `.` or `..`, while
- * the inherited `CDPATH` is set. Read at call time, as `expandHome` reads
- * `$HOME`, since Bash inherits this process's environment.
+ * the inherited `CDPATH` is set. `CDPATH` is read from the process
+ * environment at call time, since Bash inherits it; unlike `~`, which
+ * expands under the session home fixed at load.
  */
 function isCdpathTarget({ word }: { readonly word: Word }): boolean {
   const [first] = word.value.split("/");

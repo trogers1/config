@@ -12,30 +12,23 @@ import {
 } from "../modules/sessionLineage";
 import {
   appendDecisionRecord,
-  customToolSuggestion,
   auditDecisions,
+  customToolSuggestion,
   decisionLogRetentionDays,
   dismissDecisionGroup,
-  postureAuditDefaultDays,
   findRepoRoot,
+  postureAuditDefaultDays,
   pruneDecisionLog,
   readDecisionLog,
   readDismissedGroups,
   type DecisionGroup,
   type DecisionSignal,
-  type DecisionOutcome,
-  type DecisionRecordInput,
-  type DecisionSuggestion,
-  type PermissionRequestKind,
 } from "../modules/decisionLog";
 import {
-  parsePosture,
   postureChoiceNames,
   postureChoices,
   postureEnvironmentVariable,
   postureOff,
-  type Posture,
-  type PostureReader,
 } from "../modules/posture";
 import {
   createBashToolDefinition,
@@ -71,10 +64,14 @@ import {
   extendProfile,
   composeSandboxDeclarations,
   collectPolicyRuleConflicts,
+  formatDroppedProtectedRules,
   withProtectedPathRules,
   type AskRuleCandidate,
   type CustomToolRule,
   type Decision,
+  type DecisionSuggestion,
+  type DurableDecision,
+  type PermissionRequestKind,
   type PathContext,
   type PathRule,
   type ProfileColor,
@@ -84,13 +81,11 @@ import {
   profileTransformNames,
   type ProfilePolicyOverride,
   type ProfileTransformName,
-  type ImplicitAskDecision,
   type SandboxConfigOverride,
   type ReadPathContext,
   type Rule,
   type ToolPolicy,
   type WritePathContext,
-  hasReadPathContext,
 } from "../modules/policyHelpers";
 import {
   validateCustomProfileName,
@@ -99,20 +94,7 @@ import {
   resolveProfileConfigPath,
   ProfileConfigLockTimeoutError,
   forceRemoveProfileConfigLock,
-  type RawProfileConfig,
-  type ProfileMutationTarget,
 } from "../modules/profileConfig";
-import { policyConfig as genericPolicyConfig } from "../modules/policy";
-import {
-  createProfileStore,
-  isUsableProfileStoreState,
-  profileStoreSnapshot,
-  profileStoreStatus,
-  refreshProfileStore,
-  type ProfileStore,
-  type ProfileStoreState,
-} from "../modules/profileStore";
-import { formatProfileColor } from "../modules/profileColors";
 import {
   editProfileRuleRows,
   editRules,
@@ -131,51 +113,18 @@ import {
 import type { EffectiveSandboxAuthoring } from "../modules/profileAuthoring";
 import { runProfileAuthoringWizard } from "../modules/profileAuthoringWizard";
 import type { OrderedSelectionOption } from "../modules/profileOrderedSelectionEditor";
-import {
-  matchDirectoryGlobs,
-  type DirectoryGlobDeclaration,
-} from "../modules/directoryGlobs";
 import { ruleSetNames, type RuleSetName } from "../modules/ruleSets.lib";
 import {
-  explainPiPermission,
-  explainPiSubagentScope,
+  piExplainedOperation,
   piToolOperation,
 } from "../modules/piToolOperations";
 import { parseSubagentPermissibleRules } from "../modules/subagentScopes";
-import { readRuntimePromptFile } from "../modules/profilePromptFile";
+import { startupProfileFlag } from "../modules/startupProfile";
+import { type WorkerProfileBinding } from "../modules/workerProfileAuthority";
+import { clearSandboxCaches, resolveSandbox } from "../modules/sandbox.lib";
 import {
-  resolveStartupProfile,
-  startupProfileFlag,
-} from "../modules/startupProfile";
-import {
-  readWorkerProfileAuthority,
-  writeWorkerProfileAuthority,
-  type WorkerProfileBinding,
-} from "../modules/workerProfileAuthority";
-import {
-  clearSandboxCaches,
-  resolveSandbox,
-  type SandboxResolution,
-} from "../modules/sandbox.lib";
-import {
-  ansi,
-  appendPolicySteering,
-  decideBashCommand,
-  decideCustomToolCall,
-  denialReasons,
-  formatBashAskMessage,
-  formatCustomToolAskMessage,
-  formatExplanation,
-  formatSearchExclusionDenial,
-  reachedPathHeading,
   readProperty,
   readStringProperty,
-  decideBash,
-  decideBashScope,
-  decideEveryPath,
-  decidePath,
-  decidePathScope,
-  operationPathContext,
   customToolInputCandidates,
   encodeCustomRuleGroups,
   unconstrainedPathWarning,
@@ -183,21 +132,50 @@ import {
   createProfileEditDraft,
   validateProfileAuthoringCommit,
   applyProfileAuthoringCommit,
-  applyProfileRuleChanges,
   appendCustomToolRules,
   extractShellCommands,
   splitShellCommands,
-  displayPath,
-  loadPathPolicies,
-  loadStartupDirectory,
   matchesGlobPattern,
-  resolveToolPaths,
-  type BashPathReferenceTrace,
-  injectGrepProtectedPathGlob,
   injectRipgrepProtectedPathGlobs,
   terminalSafeText,
+  formatDroppedCredentialRules,
 } from "../modules/core.lib";
+import {
+  explicitBashPermissionTitle,
+  guardPromptLines,
+  invalidPermissionsReason,
+  parseErrorBashPermissionTitle,
+  PERMISSION_BLOCK_PREFIX,
+  sandboxUnavailableReason,
+  type Approval,
+  type Approver,
+  askCandidateIdentity,
+  deriveAskCandidates,
+  decideUserBash,
+  userBashConfigurationBlock,
+  createSessionEngine,
+  profileConflictReminderEntryType,
+  type GateDecision,
+  type GuardOperationObserver,
+  type PendingRuleChangeDraft,
+  type ProfileName,
+  type RecordGateDecision,
+  type RefreshAfterUiAwait,
+  type SandboxApproval,
+  type SandboxOverride,
+  type SaveOffer,
+  type SessionHistoryEntry,
+  type SessionHost,
+  type SessionNotifyLevel,
+  type SessionSurface,
+} from "../modules/engine.lib";
 
+export {
+  explicitBashPermissionTitle,
+  guardPromptLines,
+  parseErrorBashPermissionTitle,
+  PERMISSION_BLOCK_PREFIX,
+};
 export {
   parsePolicyConfig,
   parseProfilePolicy,
@@ -222,24 +200,7 @@ export type {
 
 // ─── Types ────────────────────────────────────────────────────────────
 
-/** Test-only observation seam for ordering assertions at the guarded boundary. */
-export type GuardOperationObserver = {
-  readonly onRefreshRequested?: ({
-    toolName,
-  }: {
-    readonly toolName: string;
-  }) => void;
-  readonly onRefreshStarted?: ({
-    toolName,
-  }: {
-    readonly toolName: string;
-  }) => void;
-  readonly onEvaluationStarted?: ({
-    toolName,
-  }: {
-    readonly toolName: string;
-  }) => void;
-};
+export type { GuardOperationObserver };
 
 let guardOperationObserver: GuardOperationObserver | undefined;
 
@@ -251,155 +212,18 @@ export function setGuardOperationObserverForTesting({
   guardOperationObserver = observer;
 }
 
-type ApprovalBase = {
-  approved: boolean;
-  guidance?: string;
-  /** The session's deny posture refused this ASK without a prompt. */
-  postureDenied?: boolean;
-  /** Return from the change editor to the permission choice without discarding. */
-  back?: boolean;
-  /** A profile-update deny already supplied its own inline steering. */
-  handledRejection?: boolean;
-  /** A policy refresh after a UI await invalidated this prompt's answer. */
-  stale?: boolean;
-  refreshFailed?: boolean;
-};
-
-type Approval =
-  | (ApprovalBase & { profileUpdated?: false })
-  | (ApprovalBase & {
-      /** Profile rules were persisted; the caller must re-evaluate the request. */
-      profileUpdated: true;
-      /** Deny when any saved rule denies, otherwise allow. */
-      savedDecision: "allow" | "deny";
-    });
-
-type RememberDecision = ({
-  patterns,
-  pathTraces,
-}: {
-  readonly patterns?: readonly string[];
-  readonly pathTraces?: readonly BashPathReferenceTrace[];
+type RememberDecision = (request: {
   readonly ctx?: ExtensionContext;
 }) => Promise<Approval>;
-/** A rule-editor callback that can also report the rows it would open with. */
-type RuleRemember = RememberDecision & {
-  readonly candidates: (request: {
-    readonly patterns?: readonly string[];
-    readonly pathTraces?: readonly BashPathReferenceTrace[];
-  }) => AskRuleCandidate[];
-};
-type RefreshAfterUiAwait = () => Promise<"unchanged" | "changed" | "failed">;
 
-/** Records one gate decision; the extension binds it to the tool call. */
-type RecordGateDecision = (
-  decision: Pick<
-    DecisionRecordInput,
-    | "kind"
-    | "request"
-    | "suggestion"
-    | "askRuleGuidance"
-    | "posture"
-    | "source"
-    | "outcome"
-  >,
-) => void;
-
-/** What the gate records about the ASK it resolves. */
-type GateAudit = {
-  readonly request: string;
-  readonly suggestion: DecisionSuggestion;
-  readonly askRuleGuidance: readonly string[];
-  readonly record: RecordGateDecision;
-};
-
-/** Guidance of the ASK rules involved, once each, for the decision log. */
-function askRuleGuidance({
-  rules,
-}: {
-  readonly rules: ReadonlyArray<Pick<Rule, "guidance"> | undefined>;
-}): string[] {
-  return [...new Set(rules.flatMap((rule) => rule?.guidance ?? []))];
-}
+/** What an ASK offers to save as Bash or path rules. */
+type RuleSaveOffer = Exclude<SaveOffer, { kind: "custom" }>;
 
 export { extractShellCommands, matchesGlobPattern, splitShellCommands };
 
 const moduleDir = typeof __dirname === "string" ? __dirname : process.cwd();
-const profileEntryType = "pi-guard-profile";
-const sandboxEntryType = "pi-guard-sandbox";
-const profileConflictReminderEntryType = "pi-guard-profile-conflict-reminder";
 /** Exposes the active parent policy to subagent launchers in this Pi process. */
 const activeProfileEnvKey = "PI_GUARD_ACTIVE_PROFILE";
-
-function typedKeys(value: object): string[] {
-  return Object.keys(value);
-}
-
-type SandboxOverride = "inherit" | "enabled" | "disabled";
-
-function isSandboxOverride(value: string): value is SandboxOverride {
-  return value === "inherit" || value === "enabled" || value === "disabled";
-}
-
-/** Marks every block reason pi-guard returns. */
-export const PERMISSION_BLOCK_PREFIX = "[⛔️ by pi-guard] " as const;
-
-/** The lines of Guard's system-prompt section. */
-export const guardPromptLines = {
-  activeProfile: ({ profile }: { readonly profile: string }) =>
-    `# Active profile: ${profile}`,
-  sandboxDisabled: "Bash sandboxing is disabled for this session.",
-  sandboxActive: ({
-    backend,
-    network,
-  }: {
-    readonly backend: string;
-    readonly network: string;
-  }) =>
-    `Bash commands run in a kernel sandbox (${backend}). Network is ${network}.`,
-  sandboxUnavailableFallback:
-    "Bash sandboxing is unavailable; this profile explicitly permits a visible unsandboxed fallback.",
-  sandboxUnavailableBlocked:
-    "Bash sandboxing is unavailable, so Bash commands are blocked.",
-} as const;
-/** Titles shown for Bash approval prompts. */
-export const explicitBashPermissionTitle = "Bash permission request" as const;
-export const parseErrorBashPermissionTitle =
-  "Allow Bash command with parse errors?" as const;
-/** A changing policy must not create an unbounded chain of stale prompts. */
-const maxOperationEvaluationAttempts = 4;
-type RestartOperation = {
-  readonly restart: true;
-  readonly block?: false;
-  readonly reason?: undefined;
-};
-function restartOperation(): RestartOperation {
-  return { restart: true };
-}
-function isRestartOperation(value: unknown): value is RestartOperation {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Reflect.get(value, "restart") === true
-  );
-}
-
-/** Mark every tool-call denial with a machine-readable, stable prefix. */
-function markPermissionBlock<
-  T extends { block?: boolean; reason?: string } | undefined,
->(result: T): T {
-  if (
-    result?.block &&
-    result.reason &&
-    !result.reason.startsWith(PERMISSION_BLOCK_PREFIX)
-  ) {
-    return {
-      ...result,
-      reason: `${PERMISSION_BLOCK_PREFIX}${result.reason}`,
-    };
-  }
-  return result;
-}
 
 type GuardExtensionAPI = Omit<
   Pick<
@@ -449,135 +273,128 @@ type GuardExtensionAPI = Omit<
   getAllTools(): Array<{ name: string; description?: string }>;
 };
 
+// Compile-time proof that Pi's types fit the engine's harness-neutral surface.
+type PiHistoryEntry = ReturnType<
+  ExtensionContext["sessionManager"]["getEntries"]
+>[number];
+type PiNotifyLevel = Parameters<ExtensionContext["ui"]["notify"]>[1];
+type PiAppendEntryType = Parameters<GuardExtensionAPI["appendEntry"]>[0];
+const piFitsSessionSurface = {
+  historyEntry: (entry: PiHistoryEntry) => entry satisfies SessionHistoryEntry,
+  notifyLevel: (level: SessionNotifyLevel) => level satisfies PiNotifyLevel,
+  appendType: (type: SessionHistoryEntry["type"]) =>
+    type satisfies PiAppendEntryType,
+};
+void piFitsSessionSurface;
+
 export default function (pi: GuardExtensionAPI) {
   pi.registerFlag(startupProfileFlag.name, startupProfileFlag.options);
+  // Read once, when Pi loads Guard at startup: the session's runtime inputs,
+  // including its root (D18), and the shipped catalog built for them.
+  const runtime = piRuntimeInputs({});
   const profileConfigPath =
     process.env.PI_GUARD_PROFILE_CONFIG?.trim() || undefined;
 
-  let rawProfileConfig: RawProfileConfig | undefined;
-  let profileConfigRevision: string | undefined;
-  /** Only a profile in the user's file can take saved rules. */
-  const isUserOwnedProfile = ({
-    profile,
+  function surfaceOf({
+    ctx,
   }: {
-    readonly profile: string;
-  }): boolean => Object.hasOwn(rawProfileConfig?.profiles ?? {}, profile);
-  let directoryGlobDeclarations: readonly DirectoryGlobDeclaration[] = [];
-  /**
-   * Every policy takes effect through this, so its rule paths are resolved
-   * through links before any request it governs (see loadPathPolicies).
-   * Re-adopting the configuration already in effect (an unchanged file on
-   * refresh) keeps its load-time resolutions; only a new configuration,
-   * such as an edited file or a saved rule, resolves them again.
-   */
-  let adoptedPolicyConfig: PolicyConfig | undefined;
+    readonly ctx: ExtensionContext;
+  }): SessionSurface {
+    return {
+      get cwd() {
+        return ctx.cwd;
+      },
+      get interactive() {
+        return ctx.hasUI;
+      },
+      get signal() {
+        return ctx.signal;
+      },
+      notify: ({ level, message }) => ctx.ui.notify(message, level),
+      setStatus: ({ slot, text }) => ctx.ui.setStatus(slot, text),
+      history: {
+        entries: () => ctx.sessionManager.getEntries(),
+        append: ({ type, data }) => pi.appendEntry(type, data),
+      },
+    };
+  }
+
+  const host: SessionHost = {
+    publishActiveProfile: ({ profile }) => {
+      if (profile === undefined) delete process.env[activeProfileEnvKey];
+      else process.env[activeProfileEnvKey] = profile;
+    },
+    publishPosture: ({ posture }) => {
+      if (posture === undefined) delete process.env[postureEnvironmentVariable];
+      else process.env[postureEnvironmentVariable] = posture;
+    },
+    isShellExecutorOwned: () => isBashToolOwned(),
+  };
   const subagentPermissibleRules = parseSubagentPermissibleRules({
     value: process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS,
   });
-  function adoptPolicyConfig({
-    config,
-  }: {
-    readonly config: PolicyConfig;
-  }): PolicyConfig {
-    if (config === adoptedPolicyConfig) return config;
-    loadPathPolicies({
-      policies: Object.values(config.profiles).map(({ policy }) => policy),
-      scopeRules: subagentPermissibleRules ?? [],
-      startupCwd: path.resolve(process.cwd()),
-    });
-    // Adopted only once loaded, so a load that throws is retried (and
-    // throws again) on every later refresh instead of being skipped.
-    adoptedPolicyConfig = config;
-    return config;
-  }
-
-  let policyConfig: PolicyConfig = adoptPolicyConfig({
-    config: genericPolicyConfig,
+  const startupCwd = runtime.sessionRoot;
+  const subagentProfile = process.env.PI_SUBAGENT_PROFILE?.trim() || undefined;
+  const workerId = process.env[subagentSessionEnvironmentVariable] || undefined;
+  const workerBinding: WorkerProfileBinding | undefined =
+    subagentProfile && workerId
+      ? {
+          workerId,
+          launchProfile: subagentProfile,
+          scope: process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS ?? null,
+          startupCwd,
+        }
+      : undefined;
+  // The engine parses the launch posture and keeps any error, so an invalid
+  // posture does not stop pi-guard from loading. It also runs the load-time
+  // profile sequence (store refresh, adopt, launch-profile check, startup
+  // profile, active profile).
+  const {
+    view,
+    posture: sessionPosture,
+    configurationErrorReason,
+    evaluateCall,
+    loadStartupDirectory,
+    start,
+    shutdown,
+    effectiveSandboxProfile,
+    resolveActiveSandbox,
+    formatSandboxReport,
+    setSandboxOverride,
+    profileNames,
+    isProfileName,
+    activePolicy,
+    formatProfileStatus,
+    activateProfile,
+    isUserOwnedProfile,
+    refreshOrPreserveConfiguration,
+    refreshAfterPolicyUi,
+    ruleSaving,
+    explain: explainRequest,
+    currentSuggestion,
+    promptSection,
+  } = createSessionEngine({
+    runtime,
+    profileConfigPath,
+    subagentProfile,
+    onSourceChange: "keep-active",
+    workerBinding,
+    subagentPermissibleRules,
+    initialPosture: process.env[postureEnvironmentVariable],
+    readStartupProfileRequest: () => pi.getFlag(startupProfileFlag.name),
+    packageRoot: path.resolve(moduleDir, ".."),
+    host,
+    sandbox: { resolve: resolveSandbox, clearCaches: clearSandboxCaches },
+    // Dynamic: the test seam swaps the module-level observer at any time.
+    observer: {
+      onRefreshRequested: (options) =>
+        guardOperationObserver?.onRefreshRequested?.(options),
+      onRefreshStarted: (options) =>
+        guardOperationObserver?.onRefreshStarted?.(options),
+      onEvaluationStarted: (options) =>
+        guardOperationObserver?.onEvaluationStarted?.(options),
+    },
   });
-  let profileConfigErrorReason: string | undefined;
-  const profileStore: ProfileStore = createProfileStore({
-    fallback: genericPolicyConfig,
-    configPath: profileConfigPath,
-  });
-
-  function adoptProfileSnapshot({
-    state,
-  }: {
-    readonly state: ProfileStoreState;
-  }): void {
-    const snapshot = profileStoreSnapshot({ state });
-    if (!snapshot) return;
-    // Policy, raw declarations, revision, and directory metadata are adopted
-    // together from the store's single complete file snapshot.
-    policyConfig = adoptPolicyConfig({ config: snapshot.config });
-    rawProfileConfig = snapshot.raw;
-    profileConfigRevision = snapshot.sourceRevision;
-    directoryGlobDeclarations = snapshot.directoryGlobDeclarations;
-    profileConfigErrorReason = undefined;
-  }
-
-  function profileStoreFailureReason({
-    state,
-  }: {
-    readonly state: ProfileStoreState;
-  }): string {
-    if (state.status === profileStoreStatus.missing)
-      return "pi-guard profile configuration is missing; permissions fail closed until it is restored.";
-    if (state.status === profileStoreStatus.invalid)
-      return `pi-guard profile configuration is invalid; permissions fail closed until it is fixed. ${state.error?.message ?? ""}`.trim();
-    return "pi-guard profile configuration is unavailable; permissions fail closed.";
-  }
-
-  const initialProfileStoreState = refreshProfileStore({ store: profileStore });
-  adoptProfileSnapshot({ state: initialProfileStoreState });
-  if (!isUsableProfileStoreState({ state: initialProfileStoreState })) {
-    profileConfigErrorReason = profileStoreFailureReason({
-      state: initialProfileStoreState,
-    });
-  }
-
-  type ProfileName = string;
-
-  const profileNames = () => typedKeys(policyConfig.profiles);
-
-  function profileForDirectory(cwd: string): ProfileName | undefined {
-    return matchDirectoryGlobs(cwd, directoryGlobDeclarations)?.profile;
-  }
-
-  function isProfileName(value: string): boolean {
-    return Object.hasOwn(policyConfig.profiles, value);
-  }
-
-  function activePolicy(profile: ProfileName): ProfilePolicy {
-    return policyConfig.profiles[profile].policy;
-  }
-
-  // An invalid launch posture must not stop pi-guard from loading (that would
-  // leave tools unguarded); currentPosture() rethrows it on every tool call.
-  let postureState:
-    { readonly posture: Posture | undefined } | { readonly error: Error } =
-    (() => {
-      try {
-        return {
-          posture: parsePosture({
-            value: process.env[postureEnvironmentVariable],
-          }),
-        };
-      } catch (error) {
-        return {
-          error: error instanceof Error ? error : new Error(String(error)),
-        };
-      }
-    })();
-
-  /** Bumped by every /posture change; prompts compare it to detect stale answers. */
-  let postureRevision = 0;
-
-  /** The one place an evaluation learns the session posture. */
-  function currentPosture(): Posture | undefined {
-    if ("error" in postureState) throw postureState.error;
-    return postureState.posture;
-  }
 
   async function showProfilePicker({
     ctx,
@@ -588,25 +405,28 @@ export default function (pi: GuardExtensionAPI) {
       ctx,
       title: "Select permissions profile",
       items: profileNames().map((name) => {
-        const profile = activePolicy(name);
+        const profile = activePolicy({ profile: name });
         return {
           name,
           emoji: profile.emoji,
           color: profile.color,
-          description: `${name === activeProfile ? "Active. " : ""}${profile.description}`,
+          description: `${name === view.activeProfile ? "Active. " : ""}${profile.description}`,
         };
       }),
     });
 
     if (selected) {
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-      if (!isProfileName(selected)) {
+      if (
+        !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+      )
+        return;
+      if (!isProfileName({ value: selected })) {
         ctx.ui.notify(`Profile '${selected}' no longer exists.`, "error");
         return;
       }
       await activateProfile({
         profile: selected,
-        ctx,
+        surface: surfaceOf({ ctx }),
         message: `Switched to profile: ${selected}`,
         humanSelection: true,
       });
@@ -650,61 +470,6 @@ export default function (pi: GuardExtensionAPI) {
     );
   }
 
-  function formatProfileStatus(profileName: ProfileName): string {
-    const profile = activePolicy(profileName);
-    const color = profile.color ?? "blue";
-    const emoji = profile.emoji ? `${profile.emoji} ` : "";
-    return `profile: ${emoji}${formatProfileColor(color, ansi.bold(profileName))}${formatPostureStatus()}`;
-  }
-
-  function formatPostureStatus(): string {
-    if ("error" in postureState) return ` · ${ansi.red("posture: invalid")}`;
-    if (postureState.posture === "deny")
-      return ` · ${ansi.green("posture: deny")}`;
-    if (postureState.posture === "allow")
-      return ` · ${ansi.red("posture: allow")}`;
-    return "";
-  }
-
-  function appendProfileConflictReminder({
-    ctx,
-    profile,
-    reason,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly profile: ProfileName;
-    readonly reason:
-      "activated" | "saved" | "configuration-changed" | "session-start";
-  }): void {
-    if (!ctx.hasUI) return;
-    const conflicts = collectPolicyRuleConflicts({ policyConfig }).filter(
-      (conflict) => conflict.profileName === profile,
-    );
-    if (conflicts.length === 0) return;
-
-    const revision = profileConfigRevision ?? "builtin";
-    const alreadyReminded = ctx.sessionManager.getEntries().some((entry) => {
-      if (
-        entry.type !== "custom" ||
-        entry.customType !== profileConflictReminderEntryType
-      )
-        return false;
-      return (
-        readStringProperty(entry.data, "profile") === profile &&
-        readStringProperty(entry.data, "revision") === revision
-      );
-    });
-    if (alreadyReminded) return;
-
-    pi.appendEntry(profileConflictReminderEntryType, {
-      profile,
-      revision,
-      reason,
-      conflictCount: conflicts.length,
-      timestamp: Date.now(),
-    });
-  }
-
   pi.registerEntryRenderer(
     profileConflictReminderEntryType,
     (entry, _options, theme) => {
@@ -715,191 +480,25 @@ export default function (pi: GuardExtensionAPI) {
     },
   );
 
-  function formatSandboxStatus(policy: ProfilePolicy): string | undefined {
-    const sandbox = policy.sandbox;
-    if (typeof sandbox !== "object") return undefined;
-    return `sandbox: ${sandbox.onUnavailable === "warn" ? "unavailable" : "blocked"} 🔐`;
-  }
-
-  function formatSandboxReport(
-    resolution: Extract<SandboxResolution, { kind: "active" }>,
-  ): string {
-    const filesystem = resolution.spec.filesystem;
-    const report = resolution.report;
-    const scopes = filesystem.scopeRoots.length
-      ? filesystem.scopeRoots.join(", ")
-      : "none";
-    const coverage = [
-      `uncovered=${report.uncoveredRestrictions.length}`,
-      `waived=${report.waivedRestrictions.length}`,
-      `untranslated-allows=${report.untranslatedAllows.length}`,
-      `no-kernel-meaning=${report.noKernelMeaning.length}`,
-    ].join(", ");
-    const provenance = isBashToolOwned()
-      ? "pi-guard bash override"
-      : "bash tool ownership is not current";
-    return [
-      `Sandbox active for ${activeProfile}: ${resolution.prepared.backend} 🔒`,
-      `network=${resolution.spec.network}`,
-      `writable-roots=${filesystem.writeAllowRoots.join(", ") || "none"}`,
-      `subagent-scope=${scopes}`,
-      `tool=${provenance}`,
-      `coverage: ${coverage}`,
-    ].join("; ");
-  }
-
-  const startupCwd = path.resolve(process.cwd());
   // Capture Pi's standard local Bash implementation once; the registered
   // override delegates to it whenever sandboxing is disabled or explicitly
   // configured to fall back with a warning.
   const packageBashTool = createBashToolDefinition(startupCwd);
   const sandboxApprovals = new Map<
     ToolCallEvent["toolCallId"],
-    {
-      command: string;
-      cwd: string;
-      revision: typeof profileConfigRevision;
-    } & (
-      | {
-          sandbox: "on";
-          spec: Extract<SandboxResolution, { kind: "active" }>["spec"];
-        }
-      // A sandbox "off" rule decided the command (see gateBash).
-      | { sandbox: "off" }
-    )
+    SandboxApproval
   >();
   // Tool source metadata may change when Pi rebuilds its tool registry. This
   // marker survives those rebuilds and identifies this registered wrapper.
   const packageBashOwnershipMarker = "\n[pi-guard sandbox wrapper]";
-  const subagentProfile = process.env.PI_SUBAGENT_PROFILE?.trim() || undefined;
-  const workerId = process.env[subagentSessionEnvironmentVariable] || undefined;
-  const workerBinding: WorkerProfileBinding | undefined =
-    subagentProfile && workerId
-      ? {
-          workerId,
-          launchProfile: subagentProfile,
-          scope: process.env.PI_SUBAGENT_PERMISSIBLE_GLOBS ?? null,
-          startupCwd,
-        }
-      : undefined;
-  let humanWorkerProfile: ProfileName | undefined;
-
-  // Establish the immutable subagent launch profile before lifecycle callbacks run.
-  // This keeps startup fail-closed even if Pi can begin processing an initial
-  // prompt before the asynchronous session_start listener has completed.
-  let subagentProfileErrorReason =
-    subagentProfile && !isProfileName(subagentProfile)
-      ? formatInvalidSubagentProfileReason(subagentProfile)
-      : undefined;
-  // Never throw from the factory: Pi drops failed extensions, which would
-  // remove the permission gate. Keep an immutable launch error in that gate.
-  let startupProfile: ProfileName | undefined;
-  let startupProfileErrorReason: string | undefined;
-  function initializeStartupProfile({}: Record<never, never>): void {
-    try {
-      startupProfile = resolveStartupProfile({
-        profile: pi.getFlag(startupProfileFlag.name),
-        config: policyConfig,
-        subagentProfile,
-      });
-      if (startupProfile && profileConfigErrorReason)
-        throw new Error(profileConfigErrorReason);
-    } catch (error) {
-      startupProfileErrorReason =
-        error instanceof Error ? error.message : String(error);
-    }
-  }
-  initializeStartupProfile({});
-  let activeProfile: ProfileName =
-    subagentProfile && isProfileName(subagentProfile)
-      ? subagentProfile
-      : (startupProfile ?? policyConfig.defaultProfile);
-  let sandboxOverride: SandboxOverride = "inherit";
-  // A refresh publishes a coherent policy/profile pair before it awaits
-  // sandbox lifecycle work. Serialize refreshes so another guarded operation
-  // cannot evaluate while that lifecycle transition is in progress.
-  let profileActivationQueue: Promise<void> = Promise.resolve();
-  let profileRefreshQueue: Promise<void> = Promise.resolve();
-  let profileRefreshesInFlight = 0;
-  // A failed lifecycle disposal can leave the process-level sandbox manager
-  // indeterminate. Keep this explicit rather than treating an unchanged
-  // source revision as safe to reuse.
-  let pendingSandboxTransition:
-    { readonly revision: string; readonly profile: ProfileName } | undefined;
-  const configurationErrorReason = () =>
-    startupProfileErrorReason ??
-    profileConfigErrorReason ??
-    subagentProfileErrorReason;
-
-  function effectiveSandboxProfile({
-    profile,
-  }: {
-    readonly profile: ProfileName;
-  }): ResolvedProfile {
-    const resolvedProfile = policyConfig.profiles[profile];
-    if (
-      sandboxOverride !== "enabled" ||
-      typeof resolvedProfile.policy.sandbox === "object"
-    ) {
-      return resolvedProfile;
-    }
-    // Forced sandboxing retains the resolved runtime metadata and supplies the
-    // narrowest network posture when the ordinary policy opted out entirely.
-    return {
-      ...resolvedProfile,
-      policy: {
-        ...resolvedProfile.policy,
-        sandbox: { network: "deny" },
-      },
-    };
-  }
-
-  async function resolveActiveSandbox(cwd: string): Promise<SandboxResolution> {
-    if (sandboxOverride === "disabled") return { kind: "none" };
-    return await resolveSandbox({
-      profile: activeProfile,
-      resolvedProfile: effectiveSandboxProfile({ profile: activeProfile }),
-      startupCwd: cwd,
-      subagentScopes: subagentPermissibleRules,
-      configurationError: configurationErrorReason(),
-    });
-  }
-
-  async function refreshSandboxStatus(ctx: ExtensionContext): Promise<void> {
-    const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
-
-    if (resolution.kind === "none") {
-      ctx.ui.setStatus("sandbox", "sandbox: ❌ off");
-      return;
-    }
-
-    if (resolution.kind === "unavailable") {
-      ctx.ui.setStatus(
-        "sandbox",
-        formatSandboxStatus(
-          effectiveSandboxProfile({ profile: activeProfile }).policy,
-        ),
-      );
-      if (ctx.hasUI) {
-        ctx.ui.notify(
-          resolution.reason,
-          resolution.onUnavailable === "warn" ? "warning" : "error",
-        );
-      }
-      return;
-    }
-
-    ctx.ui.setStatus("sandbox", `sandbox: ${resolution.prepared.backend} 🔐`);
-  }
 
   function sandboxUnavailableResult(reason: string) {
+    const message = sandboxUnavailableReason({ reason });
     const result = {
-      content: [
-        { type: "text" as const, text: `Bash sandbox unavailable: ${reason}` },
-      ],
+      content: [{ type: "text" as const, text: message }],
       isError: true,
       structuredContent: {
-        output: `Bash sandbox unavailable: ${reason}`,
+        output: message,
         truncated: false,
         exit_code: 126,
         wall_time_seconds: 0,
@@ -908,7 +507,7 @@ export default function (pi: GuardExtensionAPI) {
         truncation: undefined,
         exitCode: 126,
         durationMs: 0,
-        output: `Bash sandbox unavailable: ${reason}`,
+        output: message,
       },
     };
     if (!isBashToolResult(result))
@@ -1011,7 +610,7 @@ export default function (pi: GuardExtensionAPI) {
     const hints = collectSandboxDenialHints({
       output,
       denialSignatures,
-      hints: sandboxDenialHintsFor({ ruleSets, runtime: piRuntimeInputs }),
+      hints: sandboxDenialHintsFor({ ruleSets, runtime }),
     });
     if (!hints.length) return result;
     return appendBashOutput({ result, text: hints.join("\n") });
@@ -1059,508 +658,24 @@ export default function (pi: GuardExtensionAPI) {
     }
   }
 
-  function activateProfile({
-    profile,
-    ctx,
-    message,
-    humanSelection = false,
-  }: {
-    readonly profile: ProfileName;
-    readonly ctx: ExtensionContext;
-    readonly message?: string;
-    readonly humanSelection?: boolean;
-  }): Promise<void> {
-    if (subagentProfile && profile !== subagentProfile && !humanSelection)
-      return Promise.reject(
-        new Error(
-          `Cannot switch to '${profile}': PI_SUBAGENT_PROFILE '${subagentProfile}' is authoritative.`,
-        ),
-      );
-    const activation = profileActivationQueue.then(async () => {
-      if (subagentProfile && humanSelection) {
-        const errorReason = configurationErrorReason();
-        if (errorReason) throw new Error(errorReason);
-        if (!ctx.hasUI)
-          throw new Error(
-            "Worker profile selection requires a human UI command or picker.",
-          );
-        if (!workerBinding)
-          throw new Error(
-            `Worker profile selection requires ${subagentSessionEnvironmentVariable}.`,
-          );
-        writeWorkerProfileAuthority({ binding: workerBinding, profile });
-        humanWorkerProfile = profile;
-      }
-      activeProfile = profile;
-      // Subagent launchers inherit this process environment; update it with
-      // the committed profile before rebuilding its sandbox state.
-      process.env[activeProfileEnvKey] = activeProfile;
-      await clearSandboxCaches();
-      pi.appendEntry(profileEntryType, { profile, timestamp: Date.now() });
-      await refreshSandboxStatus(ctx);
-      ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
-      appendProfileConflictReminder({
-        ctx,
-        profile: activeProfile,
-        reason: "activated",
-      });
-      if (message) ctx.ui.notify(message, "info");
-    });
-    profileActivationQueue = activation.catch(() => undefined);
-    return activation;
-  }
-
-  function formatInvalidSubagentProfileReason(profile: string): string {
-    return `Invalid PI_SUBAGENT_PROFILE '${profile}'. Available: ${profileNames().join(", ")}
-
-The permissions gate remains loaded and will fail closed until the profile is corrected.`;
-  }
-
-  function persistedSessionProfile({
-    ctx,
-  }: {
-    readonly ctx: ExtensionContext;
-  }): ProfileName | undefined {
-    let persisted: ProfileName | undefined;
-    for (const entry of ctx.sessionManager.getEntries()) {
-      if (entry.type !== "custom" || entry.customType !== profileEntryType)
-        continue;
-      const profile = readStringProperty(entry.data, "profile");
-      if (profile) persisted = profile;
-    }
-    return persisted;
-  }
-
-  function restoreActiveProfile(ctx: ExtensionContext): void {
-    activeProfile = policyConfig.defaultProfile;
-    sandboxOverride = "inherit";
-    subagentProfileErrorReason = undefined;
-
-    for (const entry of ctx.sessionManager.getEntries()) {
-      if (entry.type !== "custom") continue;
-
-      if (entry.customType === profileEntryType) {
-        const profile = readStringProperty(entry.data, "profile");
-        if (profile && isProfileName(profile)) {
-          activeProfile = profile;
-        }
-      }
-
-      if (entry.customType === sandboxEntryType) {
-        const override = readStringProperty(entry.data, "override");
-        if (override && isSandboxOverride(override)) {
-          sandboxOverride = override;
-        }
-      }
-    }
-
-    // Directory selections are intentionally stronger than the persisted
-    // session choice: opening or resuming a session in a configured directory
-    // must get that directory's policy.
-    const directoryProfile = profileForDirectory(startupCwd);
-    if (directoryProfile) activeProfile = directoryProfile;
-
-    // Ordinary session history cannot override a worker launch. A separately
-    // validated human worker choice is restored by the configuration refresh.
-    if (subagentProfile) {
-      if (!isProfileName(subagentProfile)) {
-        subagentProfileErrorReason =
-          formatInvalidSubagentProfileReason(subagentProfile);
-        return;
-      }
-      activeProfile = humanWorkerProfile ?? subagentProfile;
-    }
-  }
-
-  function enterFailedConfiguration({
-    ctx,
-    reason,
-    pendingTransition,
-    notify = true,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly reason: string;
-    readonly pendingTransition?: {
-      readonly revision: string;
-      readonly profile: ProfileName;
-    };
-    readonly notify?: boolean;
-  }): void {
-    // Publish fail-closed state before adopting the generic policy or any
-    // best-effort cleanup can await or reject: adopting loads its path rules,
-    // which throws for a home `~` cannot expand under. No guarded caller may
-    // observe a newly adopted policy paired with a lifecycle whose
-    // disposal/initialization did not complete.
-    profileConfigErrorReason = reason;
-    pendingSandboxTransition = pendingTransition;
-    ctx.ui.setStatus("sandbox", "sandbox: blocked (invalid permissions)");
-    ctx.ui.setStatus("permissions", "invalid-permissions");
-    policyConfig = adoptPolicyConfig({ config: genericPolicyConfig });
-    rawProfileConfig = undefined;
-    profileConfigRevision = undefined;
-    directoryGlobDeclarations = [];
-    activeProfile = genericPolicyConfig.defaultProfile;
-    delete process.env[activeProfileEnvKey];
-    if (notify && ctx.hasUI) ctx.ui.notify(reason, "error");
-  }
-
-  async function adoptFailedConfiguration({
-    ctx,
-    state,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly state: ProfileStoreState;
-  }): Promise<void> {
-    enterFailedConfiguration({
-      ctx,
-      reason: profileStoreFailureReason({ state }),
-    });
-    // Validation failures must not turn the typed fail-closed result into a
-    // rejected handler merely because stale sandbox cleanup also failed.
-    try {
-      await clearSandboxCaches();
-    } catch {
-      // The configuration state above is already fail closed.
-    }
-  }
-
-  type RefreshSelectionIntent =
-    | { readonly kind: "preserve-current" }
-    | { readonly kind: "startup"; readonly intended: ProfileName }
-    | {
-        readonly kind: "post-save";
-        readonly intended: ProfileName;
-        readonly message: (profile: ProfileName) => string;
-      };
-  type RefreshProfileResult =
-    | {
-        readonly kind: "adopted";
-        readonly profile: ProfileName;
-        readonly changed: boolean;
-      }
-    | { readonly kind: "failed" };
-
-  /**
-   * Queue a refresh so adoption and its sandbox-cache transition are one
-   * coherent operation from the perspective of guarded callers.
-   */
-  function refreshProfileIfChanged({
-    ctx,
-    selectionIntent,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly selectionIntent: RefreshSelectionIntent;
-  }): Promise<RefreshProfileResult> {
-    // Calls that were already waiting behind a failed transition fail with it;
-    // only an operation that begins after that queue drains may attempt the
-    // explicit recovery transition.
-    const allowPendingRecovery = profileRefreshesInFlight === 0;
-    profileRefreshesInFlight++;
-    const refresh = profileRefreshQueue.then(
-      () =>
-        refreshProfileIfChangedLocked({
-          ctx,
-          selectionIntent,
-          allowPendingRecovery,
-        }),
-      () =>
-        refreshProfileIfChangedLocked({
-          ctx,
-          selectionIntent,
-          allowPendingRecovery,
-        }),
-    );
-    profileRefreshQueue = refresh.then(
-      () => undefined,
-      () => undefined,
-    );
-    void refresh.then(
-      () => {
-        profileRefreshesInFlight--;
-      },
-      () => {
-        profileRefreshesInFlight--;
-      },
-    );
-    return refresh;
-  }
-
-  /** Refresh and atomically adopt one complete persisted policy snapshot. */
-  async function refreshProfileIfChangedLocked({
-    ctx,
-    selectionIntent,
-    allowPendingRecovery,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly selectionIntent: RefreshSelectionIntent;
-    readonly allowPendingRecovery: boolean;
-  }): Promise<RefreshProfileResult> {
-    guardOperationObserver?.onRefreshStarted?.({ toolName: "profile-refresh" });
-    if (pendingSandboxTransition && !allowPendingRecovery)
-      return { kind: "failed" };
-    const previousRevision = profileConfigRevision;
-    const previousProfile = activeProfile;
-    const state = refreshProfileStore({ store: profileStore });
-    const snapshot = profileStoreSnapshot({ state });
-    if (!snapshot) {
-      await adoptFailedConfiguration({ ctx, state });
-      return { kind: "failed" };
-    }
-
-    // Resolve and validate authority using exactly this snapshot. No second
-    // load occurs between selection and adoption, so revision N's selection
-    // can never be combined with revision N+1's policy or declarations.
-    if (
-      subagentProfile &&
-      !Object.hasOwn(snapshot.config.profiles, subagentProfile)
-    ) {
-      subagentProfileErrorReason =
-        formatInvalidSubagentProfileReason(subagentProfile);
-      await adoptFailedConfiguration({
-        ctx,
-        state: {
-          status: profileStoreStatus.invalid,
-          error: new Error(subagentProfileErrorReason),
-        },
-      });
-      return { kind: "failed" };
-    }
-    try {
-      humanWorkerProfile = workerBinding
-        ? readWorkerProfileAuthority({ binding: workerBinding })
-        : undefined;
-    } catch (error) {
-      await adoptFailedConfiguration({
-        ctx,
-        state: {
-          status: profileStoreStatus.invalid,
-          error: error instanceof Error ? error : new Error(String(error)),
-        },
-      });
-      return { kind: "failed" };
-    }
-    // Only a validated human choice for this exact worker can supersede its
-    // launch selection. Ordinary session entries never carry that authority.
-    const selected =
-      humanWorkerProfile ??
-      (selectionIntent.kind === "post-save" ||
-      selectionIntent.kind === "startup"
-        ? (subagentProfile ?? selectionIntent.intended)
-        : pendingSandboxTransition?.revision === snapshot.sourceRevision &&
-            Object.hasOwn(
-              snapshot.config.profiles,
-              pendingSandboxTransition.profile,
-            )
-          ? pendingSandboxTransition.profile
-          : state.status === profileStoreStatus.unchanged
-            ? activeProfile
-            : (subagentProfile ??
-              // An edited source (including a rebase or another instance's
-              // save) must not silently revert an adopted selection to the
-              // directory profile; re-resolve only when it was removed.
-              (previousRevision !== undefined &&
-              Object.hasOwn(snapshot.config.profiles, activeProfile)
-                ? activeProfile
-                : undefined) ??
-              matchDirectoryGlobs(
-                startupCwd,
-                snapshot.directoryGlobDeclarations,
-              )?.profile ??
-              persistedSessionProfile({ ctx }) ??
-              snapshot.config.defaultProfile));
-    if (!Object.hasOwn(snapshot.config.profiles, selected)) {
-      await adoptFailedConfiguration({
-        ctx,
-        state: {
-          status: profileStoreStatus.invalid,
-          error: new Error(
-            `Selected pi-guard profile '${selected}' no longer exists.`,
-          ),
-        },
-      });
-      return { kind: "failed" };
-    }
-
-    // Commit all configuration-derived state from the same snapshot before
-    // publishing the selected profile to child-process environment.
-    policyConfig = adoptPolicyConfig({ config: snapshot.config });
-    rawProfileConfig = snapshot.raw;
-    profileConfigRevision = snapshot.sourceRevision;
-    directoryGlobDeclarations = snapshot.directoryGlobDeclarations;
-    activeProfile = selected;
-    process.env[activeProfileEnvKey] = activeProfile;
-    profileConfigErrorReason = undefined;
-    subagentProfileErrorReason = undefined;
-
-    const changed =
-      previousProfile !== activeProfile ||
-      previousRevision !== profileConfigRevision;
-    const needsLifecycleTransition =
-      changed || pendingSandboxTransition !== undefined;
-    try {
-      if (needsLifecycleTransition) {
-        await clearSandboxCaches();
-        await refreshSandboxStatus(ctx);
-        ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      enterFailedConfiguration({
-        ctx,
-        reason: message,
-        pendingTransition: {
-          revision: snapshot.sourceRevision,
-          profile: selected,
-        },
-        notify: false,
-      });
-      return { kind: "failed" };
-    }
-    pendingSandboxTransition = undefined;
-    if (selectionIntent.kind === "post-save") {
-      pi.appendEntry(profileEntryType, {
-        profile: activeProfile,
-        timestamp: Date.now(),
-      });
-      appendProfileConflictReminder({
-        ctx,
-        profile: activeProfile,
-        reason: "saved",
-      });
-      ctx.ui.notify(selectionIntent.message(activeProfile), "info");
-    }
-    return { kind: "adopted", profile: activeProfile, changed };
-  }
-
-  async function refreshOrPreserveConfiguration({
-    ctx,
-    selectionIntent,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly selectionIntent?: RefreshSelectionIntent;
-  }): Promise<boolean> {
-    const intent: RefreshSelectionIntent = selectionIntent ?? {
-      kind: "preserve-current",
-    };
-    const previousRevision = profileConfigRevision;
-    const result = await refreshProfileIfChanged({
-      ctx,
-      selectionIntent: intent,
-    });
-    if (
-      result.kind === "adopted" &&
-      intent.kind === "preserve-current" &&
-      previousRevision !== undefined &&
-      result.changed
-    ) {
-      appendProfileConflictReminder({
-        ctx,
-        profile: result.profile,
-        reason: "configuration-changed",
-      });
-    }
-    return result.kind === "adopted";
-  }
-
-  async function refreshAfterPolicyUi({
-    ctx,
-    revision,
-    profile,
-    evaluatedPostureRevision,
-  }: {
-    readonly ctx: ExtensionContext;
-    readonly revision: string | undefined;
-    readonly profile: ProfileName;
-    /** postureRevision when the evaluation or editor began. */
-    readonly evaluatedPostureRevision: number;
-  }): Promise<"unchanged" | "changed" | "failed"> {
-    if (
-      (
-        await refreshProfileIfChanged({
-          ctx,
-          selectionIntent: { kind: "preserve-current" },
-        })
-      ).kind === "failed"
-    )
-      return "failed";
-    return revision === profileConfigRevision &&
-      profile === activeProfile &&
-      evaluatedPostureRevision === postureRevision
-      ? "unchanged"
-      : "changed";
-  }
-
   pi.on("session_start", async (event, ctx) => {
+    const surface = surfaceOf({ ctx });
     // The session's working directory roots the Bash gate's relative rules;
     // resolve it before any request, as the policy's own paths were.
-    loadStartupDirectory({ startupCwd: ctx.cwd ?? startupCwd });
+    loadStartupDirectory({ startupCwd: surface.cwd ?? startupCwd });
     reportedDecisionLogFailures.clear();
     withDecisionLog({
       ctx,
       action: "prune",
       run: () => pruneDecisionLog({ now: new Date() }),
     });
-    // The CLI may publish parsed flag values only after extension factories
-    // finish. Read again at its awaited, pre-prompt lifecycle boundary.
-    if (event.reason === "startup") initializeStartupProfile({});
-    restoreActiveProfile(ctx);
-    // A CLI override belongs only to this process's initial startup, including
-    // an explicitly resumed session. Reload/new/resume/fork lifecycle events
-    // retain normal directory/session selection and must not re-pin the flag.
-    const initialSelection =
-      event.reason === "startup" && !configurationErrorReason()
-        ? startupProfile
-        : undefined;
-    if (initialSelection) activeProfile = initialSelection;
-    if (startupProfileErrorReason) {
-      ctx.ui.setStatus("permissions", "invalid-permissions");
-      throw new Error(startupProfileErrorReason);
-    }
-    if (
-      !(await refreshOrPreserveConfiguration({
-        ctx,
-        selectionIntent: initialSelection
-          ? { kind: "startup", intended: initialSelection }
-          : undefined,
-      }))
-    )
-      return;
-    if (initialSelection) {
-      pi.appendEntry(profileEntryType, {
-        profile: activeProfile,
-        timestamp: Date.now(),
-      });
-    }
-
-    const errorReason = configurationErrorReason();
-    if (errorReason) {
-      ctx.ui.setStatus("permissions", "invalid-permissions");
-      if (ctx.hasUI) {
-        ctx.ui.notify(errorReason, "error");
-      }
-      return;
-    }
-
-    await refreshSandboxStatus(ctx);
-    ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
-    if (
-      event.reason === "new" ||
-      (event.reason === "startup" &&
-        ctx.sessionManager.getEntries().length === 0)
-    ) {
-      appendProfileConflictReminder({
-        ctx,
-        profile: activeProfile,
-        reason: "session-start",
-      });
-    }
+    // Pi's start reasons are the engine's; a new Pi reason fails to compile.
+    await start({ surface, reason: event.reason });
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    ctx.ui.setStatus("sandbox", undefined);
-    ctx.ui.setStatus("permissions", undefined);
-    await clearSandboxCaches();
-  });
+  pi.on("session_shutdown", (_event, ctx) =>
+    shutdown({ surface: surfaceOf({ ctx }) }),
+  );
 
   const shippedRuleSetDescriptions: Readonly<Record<RuleSetName, string>> = {
     "ruleset:shell": "Standard shell command policy.",
@@ -1613,7 +728,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
     const profiles = profileNames()
       .filter((name) => name !== editingProfile)
       .map((name) => {
-        const profile = activePolicy(name);
+        const profile = activePolicy({ profile: name });
         return {
           value: name,
           description: profile.description ?? "Permissions profile.",
@@ -1625,7 +740,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
       description: shippedRuleSetDescriptions[name],
       emoji: "🧩",
     }));
-    const custom = Object.keys(rawProfileConfig?.rulesets ?? {}).map(
+    const custom = Object.keys(view.rawProfileConfig?.rulesets ?? {}).map(
       (name) => ({
         value: `customruleset:${name}`,
         description: `Custom rule set: ${name}`,
@@ -1650,8 +765,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }): EffectiveSandboxAuthoring | SandboxConfigOverride {
     let sandbox: SandboxConfigOverride | false | undefined;
     for (const name of composition) {
-      const candidate = isProfileName(name)
-        ? activePolicy(name).sandbox
+      const candidate = isProfileName({ value: name })
+        ? activePolicy({ profile: name }).sandbox
         : undefined;
       sandbox = composeSandboxDeclarations(sandbox, candidate);
     }
@@ -1665,7 +780,10 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly mode: "create" | "edit";
     readonly ctx: ExtensionContext;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
     if (!ctx.hasUI) {
       ctx.ui.notify(
         `/profile-${mode === "create" ? "add" : "edit"} requires an interactive UI`,
@@ -1673,11 +791,15 @@ The permissions gate remains loaded and will fail closed until the profile is co
       );
       return;
     }
+    // Only an own key of the user's config is an editable definition, never
+    // an inherited one such as `constructor` (D-b).
     const editableDefinition =
-      mode === "edit" ? rawProfileConfig?.profiles[activeProfile] : undefined;
+      mode === "edit" && isUserOwnedProfile({ profile: view.activeProfile })
+        ? view.rawProfileConfig?.profiles[view.activeProfile]
+        : undefined;
     if (mode === "edit" && editableDefinition === undefined) {
       ctx.ui.notify(
-        `/profile-edit can only edit the active user-owned profile ('${activeProfile}' is not editable).`,
+        `/profile-edit can only edit the active user-owned profile ('${view.activeProfile}' is not editable).`,
         "error",
       );
       return;
@@ -1685,14 +807,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
     const initial =
       mode === "edit" && editableDefinition !== undefined
         ? createProfileEditDraft({
-            name: activeProfile,
+            name: view.activeProfile,
             definition: editableDefinition,
           })
         : createProfileAuthoringDraft({
-            activeProfile,
+            activeProfile: view.activeProfile,
             startupCwd,
             existingNames: new Set(
-              Object.keys(rawProfileConfig?.profiles ?? {}),
+              Object.keys(view.rawProfileConfig?.profiles ?? {}),
             ),
           });
     const existingDirectories = editableDefinition?.directoryGlobs ?? [];
@@ -1700,7 +822,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
     // therefore validates and commits the retained draft against the snapshot
     // the user is reviewing, rather than being permanently doomed by the
     // revision that opened the wizard.
-    let authoringRevision = profileConfigRevision;
+    let authoringRevision = view.profileConfigRevision;
     const flow = createProfileAuthoringFlow({ ctx });
     try {
       await runProfileAuthoringWizard({
@@ -1708,8 +830,9 @@ The permissions gate remains loaded and will fail closed until the profile is co
         flow,
         initial,
         startupCwd,
+        home: runtime.home,
         compositionOptions: compositionOptions({
-          editingProfile: mode === "edit" ? activeProfile : undefined,
+          editingProfile: mode === "edit" ? view.activeProfile : undefined,
         }),
         transformOptions: transformOptions(),
         resolvedParentSandbox: compositionSandboxBaseline,
@@ -1718,9 +841,9 @@ The permissions gate remains loaded and will fail closed until the profile is co
             validateCustomProfileName({
               name,
               existingNames: new Set(
-                Object.keys(rawProfileConfig?.profiles ?? {}),
+                Object.keys(view.rawProfileConfig?.profiles ?? {}),
               ),
-              currentName: mode === "edit" ? activeProfile : undefined,
+              currentName: mode === "edit" ? view.activeProfile : undefined,
             });
           } catch (error) {
             return error instanceof Error ? error.message : String(error);
@@ -1731,7 +854,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           if (
             draft.mode === "edit" &&
             (subagentProfile === draft.originalName ||
-              humanWorkerProfile === draft.originalName) &&
+              view.humanWorkerProfile === draft.originalName) &&
             draft.name !== draft.originalName
           )
             return {
@@ -1741,7 +864,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
                   section: "general",
                   code: "invalid-name",
                   message:
-                    humanWorkerProfile === draft.originalName
+                    view.humanWorkerProfile === draft.originalName
                       ? `Cannot rename '${draft.originalName}': saved human worker profile selection still selects it. Select another worker profile before renaming.`
                       : `Cannot rename '${draft.originalName}': authoritative PI_SUBAGENT_PROFILE still selects it. Update the parent or launcher and restart first.`,
                 },
@@ -1749,7 +872,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             };
           try {
             const prepared = validateProfileAuthoringCommit({
-              fallback: genericPolicyConfig,
+              runtimeInputs: runtime,
               configPath: profileConfigPath,
               expectedRevision: authoringRevision,
               draft,
@@ -1761,7 +884,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
                 `Profile '${prepared.profile}' was prepared but could not be resolved.`,
               );
             const security = summarizeSandboxSecurityExpansion({
-              current: activePolicy(activeProfile).sandbox,
+              current: activePolicy({ profile: view.activeProfile }).sandbox,
               candidate: candidate.policy.sandbox,
             });
             if (security.unsafe) {
@@ -1798,7 +921,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
             if (flow.signal.aborted) return { status: "retry" };
             try {
               applyProfileAuthoringCommit({
-                fallback: genericPolicyConfig,
+                runtimeInputs: runtime,
                 configPath: profileConfigPath,
                 expectedRevision: authoringRevision,
                 draft,
@@ -1828,7 +951,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
               // Reacquire normally and prepare from a fresh source. In particular,
               // retain the reviewed revision rather than bypassing conflict checks.
               applyProfileAuthoringCommit({
-                fallback: genericPolicyConfig,
+                runtimeInputs: runtime,
                 configPath: profileConfigPath,
                 expectedRevision: authoringRevision,
                 draft,
@@ -1837,11 +960,11 @@ The permissions gate remains loaded and will fail closed until the profile is co
             try {
               if (
                 !(await refreshOrPreserveConfiguration({
-                  ctx,
+                  surface: surfaceOf({ ctx }),
                   selectionIntent: {
                     kind: "post-save",
                     intended: draft.name,
-                    message: (profile) =>
+                    message: ({ profile }) =>
                       `${draft.mode === "create" ? "Created and activated" : "Updated"} profile: ${profile}`,
                   },
                 }))
@@ -1859,10 +982,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
             return { status: "saved" };
           } catch (error) {
             if (error instanceof ProfileConfigConflictError) {
-              if (await refreshOrPreserveConfiguration({ ctx })) {
+              if (
+                await refreshOrPreserveConfiguration({
+                  surface: surfaceOf({ ctx }),
+                })
+              ) {
                 // Keep the user's draft, but make the next overview/submit a
                 // review of the newly adopted source generation.
-                authoringRevision = profileConfigRevision;
+                authoringRevision = view.profileConfigRevision;
               }
               return { status: "retry" };
             }
@@ -1874,123 +1001,6 @@ The permissions gate remains loaded and will fail closed until the profile is co
       });
     } finally {
       flow.dispose();
-    }
-  }
-
-  type PendingRuleChangeDraft =
-    | {
-        kind: "bash";
-        pattern: string;
-        replacePattern?: string;
-        requestedValue?: string;
-        matchedRule?: string;
-        matchedPattern?: string;
-      }
-    | {
-        kind: "read" | "write";
-        pathMatch?: Extract<
-          AskRuleCandidate,
-          { kind: "read" | "write" }
-        >["pathMatch"];
-        pattern: string;
-        contexts?: readonly PathContext[];
-        replacePattern?: string;
-        requestedValue?: string;
-        source?: string;
-        matchedRule?: string;
-        matchedPattern?: string;
-      };
-
-  async function rememberDecisions({
-    drafts,
-    ctx,
-  }: {
-    readonly drafts: ReadonlyArray<{
-      readonly draft: PendingRuleChangeDraft;
-      readonly decision: "allow" | "deny";
-      readonly guidance?: string;
-    }>;
-    readonly ctx: ExtensionContext;
-  }): Promise<boolean> {
-    const profile = activeProfile;
-    try {
-      // Persistent decisions may change only the active user-owned source
-      // profile. Authoritative built-ins and composed profiles cannot create
-      // ineffective children which would immediately lose profile selection.
-      const userOwned = isUserOwnedProfile({ profile });
-      if (!userOwned) {
-        ctx.ui.notify(
-          `Cannot save a permission decision: active profile '${profile}' is not user-owned. Switch to or edit a user-owned profile first.`,
-          "error",
-        );
-        return false;
-      }
-      const target: ProfileMutationTarget = { mode: "update", profile };
-
-      // The active user-owned profile and its rules are one mutation, so a
-      // failed write cannot leave a partial durable permission update behind.
-      applyProfileRuleChanges({
-        fallback: genericPolicyConfig,
-        configPath: profileConfigPath,
-        expectedRevision: profileConfigRevision,
-        target,
-        changes: drafts.map(({ draft, decision, guidance }) => {
-          const common = {
-            pattern: draft.pattern,
-            replacePattern: draft.replacePattern,
-            decision,
-            guidance,
-          };
-          if (draft.kind === "bash") return { ...common, kind: draft.kind };
-          if (draft.kind === "read")
-            return {
-              ...common,
-              kind: draft.kind,
-              contexts: draft.contexts,
-              pathMatch: draft.pathMatch,
-            };
-          if (draft.pathMatch !== undefined)
-            throw new Error(
-              "Write permission changes cannot specify a read-path match mode.",
-            );
-          return { ...common, kind: draft.kind, contexts: draft.contexts };
-        }),
-      });
-      const effectCounts = new Map<string, number>();
-      for (const { draft, decision } of drafts) {
-        const layer =
-          draft.kind === "bash"
-            ? "Bash"
-            : draft.kind === "read"
-              ? "read-path"
-              : "write-path";
-        const effect = `${layer} ${decision}`;
-        effectCounts.set(effect, (effectCounts.get(effect) ?? 0) + 1);
-      }
-      const effects = [...effectCounts]
-        .map(([effect, count]) => `${count} ${effect}`)
-        .join(", ");
-      if (
-        !(await refreshOrPreserveConfiguration({
-          ctx,
-          selectionIntent: {
-            kind: "post-save",
-            intended: profile,
-            message: (selectedProfile) =>
-              `Saved ${effects} to ${selectedProfile}.`,
-          },
-        }))
-      )
-        return false;
-      return true;
-    } catch (error) {
-      if (error instanceof ProfileConfigConflictError)
-        await refreshOrPreserveConfiguration({ ctx });
-      ctx.ui.notify(
-        error instanceof Error ? error.message : String(error),
-        "error",
-      );
-      return false;
     }
   }
 
@@ -2046,6 +1056,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
           appendDecisionRecord({
             record: {
               ...decision,
+              suggestion: decisionSuggestion(decision),
+              askRuleGuidance: [...decision.askRuleGuidance],
               sessionId: ctx.sessionManager.getSessionId(),
               sessionFile: ctx.sessionManager.getSessionFile() ?? null,
               entryId: ctx.sessionManager.getLeafId(),
@@ -2055,7 +1067,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
               cwd,
               startupCwd,
               repoRoot: findRepoRoot({ cwd }),
-              profile: activeProfile,
+              profile: view.activeProfile,
               toolName,
             },
           });
@@ -2065,115 +1077,50 @@ The permissions gate remains loaded and will fail closed until the profile is co
 
   /** The rule rows an ASK prompt opens with, before the user edits them. */
   function askRuleCandidates({
-    draft,
-    patterns,
-    pathTraces: traces,
+    save,
   }: {
-    readonly draft: PendingRuleChangeDraft;
-    readonly patterns: readonly string[] | undefined;
-    readonly pathTraces: readonly BashPathReferenceTrace[];
+    readonly save: RuleSaveOffer;
   }): AskRuleCandidate[] {
-    const candidates: AskRuleCandidate[] = [];
-    const seen = new Set<string>();
-    // Enforcement evaluates ordinary path policy before command policy, so
-    // retain that same stable ordering in the combined change set.
-    for (const trace of traces) {
-      if (trace.decision !== "ask") continue;
-      const identity = `${trace.kind}\0${trace.context}\0${trace.path}`;
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      candidates.push({
-        kind: trace.kind,
-        context: trace.context,
-        requestedValue: trace.path,
-        initialPattern: displayPath(trace.path, startupCwd),
-        currentDecision: "ask",
-        ...matchedPathRuleFields({ rule: trace.pathMatches[0]?.item }),
-        source: { tool: "bash", role: `${trace.context} path reference` },
-      });
-    }
-    for (const pattern of patterns ??
-      (draft.kind === "bash" ? [draft.pattern] : [])) {
-      const identity = `bash\0${pattern}`;
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      candidates.push({
-        kind: "bash",
-        requestedValue: pattern,
-        initialPattern: pattern,
-        currentDecision: "ask",
-      });
-    }
-    if (candidates.length === 0) {
-      const kind = draft.kind;
-      candidates.push(
-        kind === "bash"
-          ? {
-              kind,
-              requestedValue: draft.requestedValue ?? draft.pattern,
-              initialPattern: draft.pattern,
-              currentDecision: "ask",
-              matchedRule: draft.matchedRule,
-              matchedPattern: draft.matchedPattern,
-            }
-          : {
-              kind,
-              pathMatch: draft.pathMatch,
-              context:
-                draft.contexts?.[0] ?? (kind === "read" ? "read" : "write"),
-              requestedValue: draft.requestedValue ?? draft.pattern,
-              initialPattern: draft.pattern,
-              currentDecision: "ask",
-              matchedRule: draft.matchedRule,
-              matchedPattern: draft.matchedPattern,
-              source: { tool: draft.source ?? kind },
-            },
-      );
-    }
-    return candidates;
+    return deriveAskCandidates({
+      ...(save.kind === "bash"
+        ? {
+            draft: { kind: "bash", pattern: save.command },
+            commands: save.commands,
+            pathTraces: save.pathTraces,
+          }
+        : { draft: save.draft, commands: undefined, pathTraces: [] }),
+      displayRoot: startupCwd,
+    });
   }
 
-  function rememberRule({
-    draft,
-    ctx,
-    pathTraces = [],
-  }: {
-    readonly draft: PendingRuleChangeDraft;
-    readonly ctx: ExtensionContext;
-    readonly pathTraces?: readonly BashPathReferenceTrace[];
-  }): RuleRemember {
-    const candidates: RuleRemember["candidates"] = ({
-      patterns,
-      pathTraces: suppliedPathTraces,
-    }) =>
-      askRuleCandidates({
-        draft,
-        patterns,
-        pathTraces: suppliedPathTraces ?? pathTraces,
-      });
-    return Object.assign(
-      rememberAskCandidates({ ctx, candidates, initialDecision: "allow" }),
-      { candidates },
-    );
+  /** What the decision log keeps of the save an ASK could offer. */
+  function decisionSuggestion({
+    suggestion,
+  }: Pick<GateDecision, "suggestion">): DecisionSuggestion {
+    if (suggestion.kind === "none") return suggestion;
+    if (suggestion.kind === "custom") return customToolSuggestion(suggestion);
+    return {
+      kind: "rules",
+      candidates: askRuleCandidates({ save: suggestion }),
+    };
   }
 
   /** Open the ASK rule editor for candidates and save what the user keeps. */
   function rememberAskCandidates({
     ctx: originalContext,
-    candidates: candidatesFor,
+    candidates: currentCandidates,
     initialDecision,
   }: {
     readonly ctx: ExtensionContext;
-    readonly candidates: RuleRemember["candidates"];
+    /** Read each time the editor opens. */
+    readonly candidates: () => readonly AskRuleCandidate[];
     /** The decision each request row opens with. */
-    readonly initialDecision: "allow" | "deny";
+    readonly initialDecision: DurableDecision;
   }): RememberDecision {
     let retainedRows: EditableRuleRow[] | undefined;
     let pruneRetainedOnNextInvocation = false;
-    return async ({ patterns, pathTraces, ctx = originalContext }) => {
-      const candidates = candidatesFor({ patterns, pathTraces });
-      const candidateIdentity = (candidate: AskRuleCandidate): string =>
-        `${candidate.kind}\0${candidate.kind === "bash" ? "" : candidate.context}\0${candidate.requestedValue}\0${candidate.kind === "bash" ? "" : (candidate.pathMatch ?? "glob")}`;
+    return async ({ ctx = originalContext }) => {
+      const candidates = currentCandidates();
       const rows: EditableRuleRow[] = candidates.map((candidate, index) => ({
         id: `ask-rule-${index}`,
         kind: candidate.kind,
@@ -2190,8 +1137,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
             (prior) =>
               prior.request &&
               row.request &&
-              candidateIdentity(prior.request) ===
-                candidateIdentity(row.request),
+              askCandidateIdentity({ candidate: prior.request }) ===
+                askCandidateIdentity({ candidate: row.request }),
           );
           return retained ? { ...retained, request: row.request } : row;
         });
@@ -2231,13 +1178,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
             .length > 0,
       );
       if (selected.length === 0) return { approved: false, back: true };
-      const saved = await rememberDecisions({
+      const saved = await ruleSaving.saveDecisions({
         drafts: selected.map((row) => ({
           draft: pendingDraftFromEditableRow({ row }),
           decision: row.decision === "deny" ? "deny" : "allow",
           guidance: row.guidance,
         })),
-        ctx,
+        surface: surfaceOf({ ctx }),
       });
       if (!saved)
         return {
@@ -2254,13 +1201,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
         (row) => row.request && row.decision === "skip",
       );
       pruneRetainedOnNextInvocation = true;
+      const savedDecision = savedDecisionOf({ rules: selected });
       return {
         approved: selected.every((row) => row.decision === "allow"),
         profileUpdated: true,
-        handledRejection: selected.some((row) => row.decision === "deny"),
-        savedDecision: selected.some((row) => row.decision === "deny")
-          ? "deny"
-          : "allow",
+        handledRejection: savedDecision === "deny",
+        savedDecision,
       };
     };
   }
@@ -2275,7 +1221,17 @@ The permissions gate remains loaded and will fail closed until the profile is co
         ? (row.request?.matchedPattern ?? row.request?.initialPattern)
         : undefined;
     if (row.kind === "bash")
-      return { kind: "bash", pattern: row.pattern, replacePattern };
+      return {
+        kind: "bash",
+        pattern: row.pattern,
+        // A request row saves into the scope of the rule that asked, and
+        // replaces that rule only when its pattern is the saved pattern.
+        scope:
+          row.origin === "request" && row.request?.kind === "bash"
+            ? row.request.scope
+            : undefined,
+        replacePattern,
+      };
     if (row.kind === "read" || row.kind === "write") {
       return {
         kind: row.kind,
@@ -2304,7 +1260,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly input: unknown;
     readonly ctx: ExtensionContext;
     /** The decision the prefilled request row opens with. */
-    readonly initialDecision: "allow" | "deny";
+    readonly initialDecision: DurableDecision;
   }): RememberDecision {
     // Request rows the author skipped survive one committed save, so the
     // re-evaluated prompt reopens with them instead of re-deriving them.
@@ -2375,7 +1331,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
           `This creates a catch-all rule for ${terminalSafeText({ text: toolName })} with no input clauses. It can apply to every ${terminalSafeText({ text: toolName })} request. Save it only if that broad effect is deliberate.`,
         );
         const afterConfirm = await refreshAfterPolicyUi({
-          ctx,
+          surface: surfaceOf({ ctx }),
           revision,
           profile,
           evaluatedPostureRevision: session.postureRevision,
@@ -2394,7 +1350,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
         }
       }
       const outcome = appendCustomToolRules({
-        fallback: genericPolicyConfig,
+        runtimeInputs: runtime,
         configPath: resolveProfileConfigPath({ configPath: profileConfigPath }),
         expectedRevision: revision,
         profile,
@@ -2403,7 +1359,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
       });
       if (outcome.status === "stale") {
         retainedRows = undefined;
-        await refreshOrPreserveConfiguration({ ctx });
+        await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) });
         ctx.ui.notify(
           "Profile changed before the custom-tool rules were saved; nothing was written.",
           "warning",
@@ -2424,11 +1380,11 @@ The permissions gate remains loaded and will fail closed until the profile is co
       );
       retainedRows = skipped.length > 0 ? skipped : undefined;
       const saved = await refreshOrPreserveConfiguration({
-        ctx,
+        surface: surfaceOf({ ctx }),
         selectionIntent: {
           kind: "post-save",
           intended: profile,
-          message: (selectedProfile) =>
+          message: ({ profile: selectedProfile }) =>
             `Saved ${rules.length} ${toolName} rule${rules.length === 1 ? "" : "s"} to ${selectedProfile}.`,
         },
       });
@@ -2436,10 +1392,93 @@ The permissions gate remains loaded and will fail closed until the profile is co
       return {
         approved: false,
         profileUpdated: true,
-        savedDecision: rules.some((rule) => rule.decision === "deny")
-          ? "deny"
-          : "allow",
+        savedDecision: savedDecisionOf({ rules }),
       };
+    };
+  }
+
+  /** Answers ASKs through Pi's TUI: the permission modal and the rule editors. */
+  function createPiApprover({
+    ctx,
+  }: {
+    readonly ctx: ExtensionContext;
+  }): Approver {
+    return {
+      openOperation: () => {
+        // A current local save may intentionally leave another request row as
+        // ASK. Preserve only that operation's local callback across its
+        // top-level retry; external changes return stale before a callback
+        // result is accepted.
+        let savableRequest: RuleSaveOffer | undefined;
+        let requestRule: RememberDecision | undefined;
+        let customRule: RememberDecision | undefined;
+        const rememberFor = ({
+          save,
+        }: {
+          readonly save: SaveOffer;
+        }): RememberDecision => {
+          if (save.kind === "custom")
+            return (customRule ??= rememberCustomToolRules({
+              toolName: save.toolName,
+              input: save.input,
+              ctx,
+              initialDecision: "allow",
+            }));
+          // Keep one editor callback for the complete pending request so Back,
+          // failed writes, and partial-save rechecks share the same draft
+          // state. A restarted Bash command's rows are derived again; a path's
+          // draft stays the one the callback was made with.
+          if (save.kind === "bash" || savableRequest === undefined)
+            savableRequest = save;
+          return (requestRule ??= rememberAskCandidates({
+            ctx,
+            candidates: () => {
+              if (savableRequest === undefined)
+                throw new Error("The rule editor opened without a request");
+              return askRuleCandidates({ save: savableRequest });
+            },
+            initialDecision: "allow",
+          }));
+        };
+        return {
+          get interactive() {
+            return ctx.hasUI;
+          },
+          ask: ({ kind, title, message, save, freshness }) => {
+            const answer = withPermissionInteraction({
+              ctx,
+              run: ({ ctx }) =>
+                showPermissionInteraction({
+                  ctx,
+                  kind,
+                  title,
+                  message,
+                  remember: save ? rememberFor({ save }) : undefined,
+                  refreshAfterUiAwait: freshness,
+                }),
+            });
+            // The path callback's drafts come from the policy decision, so any
+            // stale answer drops it; Bash and custom callbacks drop their
+            // retained rows themselves, only when the editor session is stale.
+            // A side branch, so the caller's await gains no tick.
+            if (save?.kind === "path")
+              answer.then(
+                (approval) => {
+                  if (!approval.stale) return;
+                  savableRequest = undefined;
+                  requestRule = undefined;
+                },
+                () => {},
+              );
+            return answer;
+          },
+          close: () => {
+            savableRequest = undefined;
+            requestRule = undefined;
+            customRule = undefined;
+          },
+        };
+      },
     };
   }
 
@@ -2471,12 +1510,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
       }
     | { readonly status: "stale"; readonly approval: Approval }
   > {
-    const revision = profileConfigRevision;
-    const profile = activeProfile;
-    const editorPostureRevision = postureRevision;
+    const revision = view.profileConfigRevision;
+    const profile = view.activeProfile;
+    const editorPostureRevision = sessionPosture.revision();
     const refresh = () =>
       refreshAfterPolicyUi({
-        ctx,
+        surface: surfaceOf({ ctx }),
         revision,
         profile,
         evaluatedPostureRevision: editorPostureRevision,
@@ -2532,16 +1571,25 @@ The permissions gate remains loaded and will fail closed until the profile is co
   pi.registerCommand("profile-warnings", {
     description: "Show detailed profile rule conflicts",
     handler: async (_args, ctx) => {
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-      const conflicts = collectPolicyRuleConflicts({ policyConfig });
-      if (conflicts.length === 0) {
+      if (
+        !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+      )
+        return;
+      const conflicts = collectPolicyRuleConflicts({
+        policyConfig: view.policyConfig,
+      });
+      const lines = [
+        ...conflicts.map((conflict) => conflict.message),
+        ...formatDroppedProtectedRules({ dropped: view.droppedProtectedRules }),
+        ...formatDroppedCredentialRules({
+          dropped: view.droppedCredentialRules,
+        }),
+      ];
+      if (lines.length === 0) {
         ctx.ui.notify("No profile rule conflicts found.", "info");
         return;
       }
-      ctx.ui.notify(
-        conflicts.map((conflict) => `• ${conflict.message}`).join("\n"),
-        "warning",
-      );
+      ctx.ui.notify(lines.map((line) => `• ${line}`).join("\n"), "warning");
     },
   });
 
@@ -2571,10 +1619,13 @@ The permissions gate remains loaded and will fail closed until the profile is co
         .map((profile) => ({
           value: profile,
           label: profile,
-          description: profile === activeProfile ? "active" : undefined,
+          description: profile === view.activeProfile ? "active" : undefined,
         })),
     handler: async (args, ctx) => {
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+      if (
+        !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+      )
+        return;
       const requested = args.trim();
 
       if (!requested) {
@@ -2582,7 +1633,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
         return;
       }
 
-      if (!isProfileName(requested)) {
+      if (!isProfileName({ value: requested })) {
         ctx.ui.notify(
           `Unknown profile '${requested}'. Available: ${profileNames().join(", ")}`,
           "error",
@@ -2592,7 +1643,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
 
       await activateProfile({
         profile: requested,
-        ctx,
+        surface: surfaceOf({ ctx }),
         message: `Switched to profile: ${requested}`,
         humanSelection: true,
       });
@@ -2604,7 +1655,10 @@ The permissions gate remains loaded and will fail closed until the profile is co
   // available where the terminal reports Option as Meta; Ctrl+Shift+I is the
   // macOS-safe fallback that leaves Pi's defaults intact.
   const showProfiles = async (ctx: ExtensionContext): Promise<void> => {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
     await showProfilePicker({ ctx });
   };
   for (const shortcut of [Key.alt("g"), "ctrl+shift+i"] as const) {
@@ -2625,14 +1679,17 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }: {
     readonly ctx: ExtensionContext;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-    if (!policyConfig.profiles[readOnlyProfileName]) {
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
+    if (!view.policyConfig.profiles[readOnlyProfileName]) {
       ctx.ui.notify("No 'builtin:read-only' profile is configured", "error");
       return;
     }
     await activateProfile({
       profile: readOnlyProfileName,
-      ctx,
+      surface: surfaceOf({ ctx }),
       message: "Read-only profile enabled",
     });
   }
@@ -2642,22 +1699,6 @@ The permissions gate remains loaded and will fail closed until the profile is co
     handler: async (_args, ctx) => await enableReadOnly({ ctx }),
   });
 
-  async function setSandboxOverride({
-    override,
-    ctx,
-    message,
-  }: {
-    readonly override: SandboxOverride;
-    readonly ctx: ExtensionContext;
-    readonly message: string;
-  }): Promise<void> {
-    sandboxOverride = override;
-    pi.appendEntry(sandboxEntryType, { override, timestamp: Date.now() });
-    await clearSandboxCaches();
-    await refreshSandboxStatus(ctx);
-    ctx.ui.notify(message, "info");
-  }
-
   async function changeSandboxOverride({
     ctx,
     override,
@@ -2665,36 +1706,47 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly ctx: ExtensionContext;
     readonly override: SandboxOverride;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
     await setSandboxOverride({
       override,
-      ctx,
+      surface: surfaceOf({ ctx }),
       message: sandboxOverrideOperations[override].message,
     });
   }
 
   async function showSandboxStatus({
-    ctx,
+    surface,
   }: {
-    readonly ctx: ExtensionContext;
+    readonly surface: SessionSurface;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-    const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
+    if (!(await refreshOrPreserveConfiguration({ surface }))) return;
+    const resolution = await resolveActiveSandbox({
+      cwd: surface.cwd ?? startupCwd,
+    });
 
     if (resolution.kind === "none") {
-      ctx.ui.notify(`Sandbox: off for ${activeProfile}.`, "info");
+      surface.notify({
+        level: "info",
+        message: `Sandbox: off for ${view.activeProfile}.`,
+      });
       return;
     }
 
     if (resolution.kind === "unavailable") {
-      ctx.ui.notify(
-        `Sandbox unavailable for ${activeProfile}: ${resolution.reason}`,
-        resolution.onUnavailable === "warn" ? "warning" : "error",
-      );
+      surface.notify({
+        level: resolution.onUnavailable === "warn" ? "warning" : "error",
+        message: `Sandbox unavailable for ${view.activeProfile}: ${resolution.reason}`,
+      });
       return;
     }
 
-    ctx.ui.notify(formatSandboxReport(resolution), "info");
+    surface.notify({
+      level: "info",
+      message: formatSandboxReport({ resolution }),
+    });
   }
 
   const sandboxOverrideOperations = {
@@ -2739,12 +1791,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
     readonly ctx: ExtensionContext;
   }): boolean {
     try {
-      const posture = parsePosture({ value });
-      postureState = { posture };
-      postureRevision += 1;
-      // Subagent launchers forward this variable to child sessions.
-      if (posture === undefined) delete process.env[postureEnvironmentVariable];
-      else process.env[postureEnvironmentVariable] = posture;
+      sessionPosture.set({ value });
     } catch (error) {
       ctx.ui.notify(
         error instanceof Error ? error.message : String(error),
@@ -2752,7 +1799,10 @@ The permissions gate remains loaded and will fail closed until the profile is co
       );
       return false;
     }
-    ctx.ui.setStatus("permissions", formatProfileStatus(activeProfile));
+    ctx.ui.setStatus(
+      "permissions",
+      formatProfileStatus({ profile: view.activeProfile }),
+    );
     return true;
   }
 
@@ -2761,14 +1811,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }: {
     readonly ctx: ExtensionContext;
   }): void {
-    ctx.ui.notify(
-      "error" in postureState
-        ? postureState.error.message
-        : postureState.posture === undefined
-          ? "No posture: permission requests left after profile composition prompt."
-          : `Posture: ${postureState.posture}. Permission requests left after profile composition resolve to ${postureState.posture} without prompting.`,
-      "info",
-    );
+    ctx.ui.notify(sessionPosture.describe(), "info");
   }
 
   /** The same fuzzy picker as /profile-select, listing every posture choice. */
@@ -2781,13 +1824,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
       notifyPostureStatus({ ctx });
       return;
     }
-    const active =
-      "error" in postureState
-        ? undefined
-        : (postureState.posture ?? postureOff);
+    const active = sessionPosture.error()
+      ? undefined
+      : (sessionPosture.current() ?? postureOff);
     const selected = await showPicker({
       ctx,
-      title: "Select session posture",
+      title: posturePicker.title,
       items: postureChoiceNames.map((name) => ({
         name,
         ...postureChoices[name],
@@ -2817,7 +1859,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
       if (setPosture({ value: requested, ctx })) notifyPostureStatus({ ctx });
     },
   });
-  pi.registerShortcut("ctrl+shift+o", {
+  pi.registerShortcut(posturePicker.shortcut, {
     description: "Search and switch the session posture",
     handler: async (ctx) => await showPosturePicker({ ctx }),
   });
@@ -2858,86 +1900,6 @@ The permissions gate remains loaded and will fail closed until the profile is co
     return terminalSafeText({
       text: `${group.signal} · ${group.records.length}× (${outcomes}) · ${group.sessions} session${group.sessions === 1 ? "" : "s"} · profile ${group.profile} · last ${group.records[0]?.time.slice(0, 10) ?? ""}`,
     });
-  }
-
-  /**
-   * A group's suggestion rebuilt against the policy of the profile it was
-   * recorded under, as this session would enforce it: rows that no longer
-   * ask are dropped, and matched rules come only from the current policy,
-   * never from the record. Undefined when nothing in the group still asks.
-   */
-  function currentSuggestion({
-    group,
-  }: {
-    readonly group: DecisionGroup;
-  }): DecisionGroup["suggestion"] | undefined {
-    const { suggestion } = group;
-    if (!isProfileName(group.profile)) {
-      // The profile is gone, so saving is blocked; show the recorded rows
-      // without their stale matched rules.
-      return suggestion.kind === "custom"
-        ? suggestion
-        : {
-            kind: "rules",
-            candidates: suggestion.candidates.map((candidate) =>
-              withoutMatchedRule({ candidate }),
-            ),
-          };
-    }
-    const policy = activePolicy(group.profile);
-    // Where the newest request ran; directory-scoped rules depend on it.
-    const { cwd } = group.records[0];
-    if (suggestion.kind === "custom") {
-      const decided = decideCustomToolCall({
-        toolName: suggestion.toolName,
-        input: suggestion.input,
-        policy,
-        // Only rules count: the runtime fallback is not something to save.
-        implicitAskDecision: "ask",
-        cwd,
-        startupCwd,
-      });
-      return decided.kind === "ask" && decided.askPaths.length === 0
-        ? suggestion
-        : undefined;
-    }
-    const candidates = suggestion.candidates.flatMap(
-      (candidate): AskRuleCandidate[] => {
-        if (candidate.kind === "bash")
-          return decideBashCommand({
-            command: candidate.requestedValue,
-            policy,
-            location: { cwd, startupCwd },
-          }) === "ask"
-            ? // A live Bash row's pattern is its request; never trust a
-              // recorded pattern that differs from what was re-checked.
-              [
-                {
-                  ...withoutMatchedRule({ candidate }),
-                  initialPattern: candidate.requestedValue,
-                },
-              ]
-            : [];
-        const decision = decidePath({
-          policy,
-          context: candidate.context,
-          path: candidate.requestedValue,
-          startupCwd,
-        });
-        if (decision.decision !== "ask") return [];
-        return [
-          {
-            ...candidate,
-            requestedValue: decision.decidedPath,
-            initialPattern: displayPath(decision.decidedPath, startupCwd),
-            ...matchedPathRuleFields({
-              rule: decision.trace?.pathMatches[0]?.item,
-            }),
-          },
-        ];
-      },
-    );
-    return candidates.length === 0 ? undefined : { kind: "rules", candidates };
   }
 
   /** Open the rule editor for a group; true when a rule was saved. */
@@ -2985,12 +1947,12 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }): Promise<void> {
     // The active profile can change while a picker is open.
     const saveBlocker = (): string | undefined =>
-      group.profile !== activeProfile
+      group.profile !== view.activeProfile
         ? postureAuditMessages.recordedUnderOtherProfile({
             profile: group.profile,
           })
-        : !isUserOwnedProfile({ profile: activeProfile })
-          ? postureAuditMessages.notUserOwned({ profile: activeProfile })
+        : !isUserOwnedProfile({ profile: view.activeProfile })
+          ? postureAuditMessages.notUserOwned({ profile: view.activeProfile })
           : undefined;
     for (;;) {
       const action = await showPicker({
@@ -2998,23 +1960,23 @@ The permissions gate remains loaded and will fail closed until the profile is co
         title: `${decisionSignalEmoji[group.signal]} ${decisionGroupSummary({ group })}`,
         items: [
           {
-            name: "save rule",
+            name: postureAuditActions.save,
             description:
               saveBlocker() ??
               "Open the rule editor with this suggestion. Choose allow or deny, add guidance, and save.",
           },
           {
-            name: "show requests",
+            name: postureAuditActions.showRequests,
             description: `List the ${Math.min(group.records.length, 5)} most recent requests.`,
           },
           {
-            name: "dismiss",
+            name: postureAuditActions.dismiss,
             description: "Hide this suggestion from future audits.",
           },
         ],
       });
       if (action === null) return;
-      if (action === "show requests") {
+      if (action === postureAuditActions.showRequests) {
         ctx.ui.notify(
           group.records
             .slice(0, 5)
@@ -3036,7 +1998,7 @@ The permissions gate remains loaded and will fail closed until the profile is co
         );
         continue;
       }
-      if (action === "dismiss") {
+      if (action === postureAuditActions.dismiss) {
         dismissDecisionGroup({ key: group.key });
         return;
       }
@@ -3079,7 +2041,11 @@ The permissions gate remains loaded and will fail closed until the profile is co
         dismissed: readDismissedGroups(),
       });
       const groups = audit.groups.flatMap((group) => {
-        const suggestion = currentSuggestion({ group });
+        const suggestion = currentSuggestion({
+          profile: group.profile,
+          cwd: group.records[0].cwd,
+          suggestion: group.suggestion,
+        });
         return suggestion === undefined ? [] : [{ ...group, suggestion }];
       });
       const footer = postureAuditMessages.footer({
@@ -3149,7 +2115,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
 
   pi.registerCommand("sandbox", {
     description: "Show the active sandbox posture",
-    handler: async (_args, ctx) => await showSandboxStatus({ ctx }),
+    handler: async (_args, ctx) =>
+      await showSandboxStatus({ surface: surfaceOf({ ctx }) }),
   });
 
   pi.registerTool({
@@ -3158,17 +2125,30 @@ The permissions gate remains loaded and will fail closed until the profile is co
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const approval = sandboxApprovals.get(toolCallId);
       sandboxApprovals.delete(toolCallId);
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) {
+      if (
+        !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+      ) {
         return sandboxUnavailableResult(
-          configurationErrorReason() ?? "Invalid permissions",
+          configurationErrorReason() ?? invalidPermissionsReason,
         );
       }
+      /**
+       * Whether `approval` still holds for this run: the same command, cwd,
+       * configuration revision and profile it was decided under. Reads the
+       * session as it is at the call, so each branch calls it where it
+       * already compared.
+       */
+      const stillHolds = ({
+        approval,
+      }: {
+        readonly approval: SandboxApproval;
+      }): boolean =>
+        approval.command === params.command &&
+        approval.cwd === (ctx.cwd ?? startupCwd) &&
+        approval.revision === view.profileConfigRevision &&
+        approval.profile === view.activeProfile;
       if (approval?.sandbox === "off") {
-        if (
-          approval.command !== params.command ||
-          approval.cwd !== (ctx.cwd ?? startupCwd) ||
-          approval.revision !== profileConfigRevision
-        )
+        if (!stillHolds({ approval }))
           return sandboxUnavailableResult(
             "Unsandboxed Bash approval changed before execution. Re-evaluate the request.",
           );
@@ -3187,16 +2167,16 @@ The permissions gate remains loaded and will fail closed until the profile is co
         });
       }
       const { ruleSets } = effectiveSandboxProfile({
-        profile: activeProfile,
+        profile: view.activeProfile,
       }).runtime;
-      const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
+      const resolution = await resolveActiveSandbox({
+        cwd: ctx.cwd ?? startupCwd,
+      });
 
       if (
         approval &&
         (resolution.kind !== "active" ||
-          approval.command !== params.command ||
-          approval.cwd !== (ctx.cwd ?? startupCwd) ||
-          approval.revision !== profileConfigRevision ||
+          !stillHolds({ approval }) ||
           JSON.stringify(approval.spec) !== JSON.stringify(resolution.spec))
       ) {
         return sandboxUnavailableResult(
@@ -3256,7 +2236,8 @@ The permissions gate remains loaded and will fail closed until the profile is co
   });
   pi.registerShortcut("ctrl+shift+b", {
     description: "Show the active sandbox posture",
-    handler: async (ctx) => await showSandboxStatus({ ctx }),
+    handler: async (ctx) =>
+      await showSandboxStatus({ surface: surfaceOf({ ctx }) }),
   });
   pi.registerShortcut("ctrl+shift+n", {
     description: sandboxOverrideOperations.inherit.description,
@@ -3301,82 +2282,41 @@ The permissions gate remains loaded and will fail closed until the profile is co
       return [];
     },
     handler: async (args, ctx) => {
-      if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+      const surface = surfaceOf({ ctx });
+      if (!(await refreshOrPreserveConfiguration({ surface }))) return;
 
       const trimmed = args.trim();
       if (!trimmed.startsWith("explain ")) {
-        ctx.ui.notify("Usage: /permissions explain <tool> <input>", "error");
+        surface.notify({
+          level: "error",
+          message: "Usage: /permissions explain <tool> <input>",
+        });
         return;
       }
 
       const afterExplain = trimmed.slice("explain ".length).trim();
       const firstSpace = afterExplain.search(/\s/);
       if (firstSpace === -1) {
-        ctx.ui.notify("Usage: /permissions explain <tool> <input>", "error");
+        surface.notify({
+          level: "error",
+          message: "Usage: /permissions explain <tool> <input>",
+        });
         return;
       }
 
       const tool = afterExplain.slice(0, firstSpace);
       const input = afterExplain.slice(firstSpace + 1).trim();
-      const policy = activePolicy(activeProfile);
-      const cwd = ctx.cwd ?? startupCwd;
+      const cwd = surface.cwd ?? startupCwd;
 
-      const scopeDecision = explainPiSubagentScope({
-        profile: activeProfile,
-        tool: tool,
-        input: input,
-        startupCwd: startupCwd,
-        cwd: cwd,
-        policy: policy,
-        subagentPermissibleRules: subagentPermissibleRules,
+      surface.notify({
+        level: "info",
+        message: explainRequest({
+          tool,
+          input,
+          cwd,
+          explainedOperation: piExplainedOperation,
+        }),
       });
-      if (scopeDecision) {
-        ctx.ui.notify(formatExplanation(scopeDecision), "info");
-        return;
-      }
-
-      const injected =
-        tool === "bash"
-          ? injectRipgrepProtectedPathGlobs({
-              command: input,
-              cwd,
-              // The Bash gate anchors relative rules at the session cwd.
-              startupCwd: cwd,
-              protectedPathRules: policy.protectedPathRules ?? [],
-            })
-          : { command: input };
-      if ("reason" in injected) {
-        ctx.ui.notify(
-          formatSearchExclusionDenial({
-            profile: activeProfile,
-            tool,
-            input,
-            reason: injected.reason,
-          }),
-          "info",
-        );
-        return;
-      }
-      const evaluatedInput = injected.command;
-      const explanation = explainPiPermission({
-        policy,
-        profileName: activeProfile,
-        tool,
-        input: evaluatedInput,
-        cwd,
-        startupCwd,
-        rawConfig: rawProfileConfig,
-        implicitAskDecision:
-          policyConfig.profiles[activeProfile].runtime.implicitAskDecision,
-        scopeRules: subagentPermissibleRules,
-        posture: "error" in postureState ? undefined : postureState.posture,
-      });
-      ctx.ui.notify(
-        "error" in postureState
-          ? `${formatExplanation(explanation)}\n\n${postureState.error.message} Every tool call is blocked until it is corrected.`
-          : formatExplanation(explanation),
-        "info",
-      );
     },
   });
 
@@ -3396,14 +2336,17 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }: {
     readonly ctx: ExtensionContext;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
-    if (!policyConfig.profiles.socrates) {
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
+    if (!view.policyConfig.profiles.socrates) {
       ctx.ui.notify("No 'socrates' profile is configured", "error");
       return;
     }
     await activateProfile({
       profile: "socrates",
-      ctx,
+      surface: surfaceOf({ ctx }),
       message: "Socrates profile enabled",
     });
   }
@@ -3413,11 +2356,14 @@ The permissions gate remains loaded and will fail closed until the profile is co
   }: {
     readonly ctx: ExtensionContext;
   }): Promise<void> {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return;
+    if (
+      !(await refreshOrPreserveConfiguration({ surface: surfaceOf({ ctx }) }))
+    )
+      return;
     await activateProfile({
-      profile: policyConfig.defaultProfile,
-      ctx,
-      message: `Socrates profile disabled; active profile: ${policyConfig.defaultProfile}`,
+      profile: view.policyConfig.defaultProfile,
+      surface: surfaceOf({ ctx }),
+      message: `Socrates profile disabled; active profile: ${view.policyConfig.defaultProfile}`,
     });
   }
 
@@ -3444,768 +2390,113 @@ The permissions gate remains loaded and will fail closed until the profile is co
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) return undefined;
-    const policy = activePolicy(activeProfile);
-    const promptSections = [
-      guardPromptLines.activeProfile({ profile: activeProfile }),
-    ];
-    const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
-
-    if (resolution.kind === "none") {
-      promptSections.push(guardPromptLines.sandboxDisabled);
-    } else if (resolution.kind === "active") {
-      promptSections.push(
-        guardPromptLines.sandboxActive({
-          backend: resolution.prepared.backend,
-          network: resolution.spec.network,
-        }),
-      );
-    } else if (resolution.kind === "unavailable") {
-      promptSections.push(
-        resolution.onUnavailable === "warn"
-          ? guardPromptLines.sandboxUnavailableFallback
-          : guardPromptLines.sandboxUnavailableBlocked,
-      );
-    }
-
-    if (policy.promptFile) {
-      promptSections.push(
-        readRuntimePromptFile({
-          profile: activeProfile,
-          declaredPath: policy.promptFile,
-          allowPackageRelative: true,
-          packageRoot: path.resolve(moduleDir, ".."),
-        }),
-      );
-    }
-
-    setPromptSection({
-      event,
-      name: "pi_guard",
-      content: promptSections.join("\n\n"),
-    });
+    const content = await promptSection({ surface: surfaceOf({ ctx }) });
+    if (content === undefined) return undefined;
+    setPromptSection({ event, name: "pi_guard", content });
     return undefined;
   });
 
+  function userBashBlock({ reason }: { readonly reason: string }) {
+    return {
+      result: {
+        output: reason,
+        exitCode: 126,
+        cancelled: false,
+        truncated: false,
+      },
+    };
+  }
+
   pi.on("user_bash", async (_event, ctx) => {
-    if (!(await refreshOrPreserveConfiguration({ ctx }))) {
-      const errorReason = configurationErrorReason() ?? "Invalid permissions";
-      return {
-        result: {
-          output: errorReason,
-          exitCode: 126,
-          cancelled: false,
-          truncated: false,
-        },
-      };
-    }
-    const errorReason = configurationErrorReason();
-    if (errorReason) {
-      return {
-        result: {
-          output: errorReason,
-          exitCode: 126,
-          cancelled: false,
-          truncated: false,
-        },
-      };
-    }
+    const refreshed = await refreshOrPreserveConfiguration({
+      surface: surfaceOf({ ctx }),
+    });
+    const configurationBlock = userBashConfigurationBlock({
+      refreshed,
+      configurationErrorReason: configurationErrorReason(),
+    });
+    if (configurationBlock !== undefined)
+      return userBashBlock({ reason: configurationBlock });
 
-    const resolution = await resolveActiveSandbox(ctx.cwd ?? startupCwd);
-
-    if (resolution.kind === "unavailable") {
-      if (resolution.onUnavailable === "warn") {
-        if (ctx.hasUI) {
-          ctx.ui.notify(resolution.reason, "warning");
-        }
-        return undefined;
-      }
-
-      return {
-        result: {
-          output: `Bash sandbox unavailable: ${resolution.reason}`,
-          exitCode: 126,
-          cancelled: false,
-          truncated: false,
-        },
-      };
-    }
-
-    if (resolution.kind === "active") {
-      return { operations: resolution.prepared.operations };
-    }
-
+    const decision = decideUserBash({
+      resolution: await resolveActiveSandbox({ cwd: ctx.cwd ?? startupCwd }),
+    });
+    if (decision.kind === "block")
+      return userBashBlock({ reason: decision.reason });
+    if (decision.kind === "sandboxed")
+      return { operations: decision.prepared.operations };
+    if (decision.warning !== undefined && ctx.hasUI)
+      ctx.ui.notify(decision.warning, "warning");
     return undefined;
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    // An own "__proto__" key survives Pi's argument validation. Copying it onto
-    // the executed args would change their prototype, so a tool could read a
-    // value the guard never evaluated. No legitimate tool input needs one.
-    if (hasOwnProtoKey({ value: event.input }))
-      return markPermissionBlock({
-        block: true,
-        reason:
-          'Tool input contains a "__proto__" key, which pi-guard cannot safely authorize.',
-      });
-    // Never re-evaluate a rewritten command. Each stale result restarts the
-    // complete boundary from the immutable tool input, including scope and
-    // protected-search rewriting.
-    const originalInput = structuredClone(event.input);
-    const recordDecision = gateDecisionRecorder({
-      ctx,
-      toolCallId: event.toolCallId,
+    const bashInput = () => {
+      if (!isToolCallEventType("bash", event))
+        throw new Error(
+          `Shell operation from non-Bash tool '${event.toolName}'`,
+        );
+      return event.input;
+    };
+    const verdict = await evaluateCall({
       toolName: event.toolName,
-    });
-    // A current local save may intentionally leave another request row as ASK.
-    // Preserve only that operation's local callback across its top-level retry;
-    // external changes return stale before a callback result is accepted.
-    let rememberedBashRule: RuleRemember | undefined;
-    let rememberedPathRule: RuleRemember | undefined;
-    let rememberedCustomRule: RememberDecision | undefined;
-    for (let attempt = 0; attempt < maxOperationEvaluationAttempts; attempt++) {
+      callId: event.toolCallId,
+      surface: surfaceOf({ ctx }),
+      approver: createPiApprover({ ctx }),
+      input: event.input,
+      recordDecision: gateDecisionRecorder({
+        ctx,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+      }),
       // Pi executes the same args object it passes as event.input, so a
       // replacement object would leave this attempt's rewrites (for example,
       // protected search globs) unexecuted. Restarted attempts reset that
       // object in place from the immutable snapshot instead.
-      if (attempt > 0)
-        restoreToolInput({ target: event.input, snapshot: originalInput });
-      const result = await (async () => {
-        guardOperationObserver?.onRefreshRequested?.({
-          toolName: event.toolName,
-        });
-        if (!(await refreshOrPreserveConfiguration({ ctx }))) {
-          return {
-            block: true,
-            reason: configurationErrorReason() ?? "Invalid permissions",
-          };
-        }
-        const errorReason = configurationErrorReason();
-        if (errorReason) {
-          return { block: true, reason: errorReason };
-        }
-
-        guardOperationObserver?.onEvaluationStarted?.({
-          toolName: event.toolName,
-        });
-        const policy = activePolicy(activeProfile);
-        const implicitAskDecision =
-          policyConfig.profiles[activeProfile].runtime.implicitAskDecision;
-        if ("error" in postureState)
-          return { block: true, reason: postureState.error.message };
-        const evaluatedPostureRevision = postureRevision;
-        // Until Phase 4 adopts P5, every tool is decided as Guard-owned.
-        const operation = piToolOperation({
-          toolName: event.toolName,
-          input: event.input,
-          owner: "guard",
-        });
-
-        if (operation.kind === "shell") {
-          if (!isToolCallEventType("bash", event))
-            throw new Error(
-              `Shell operation from non-Bash tool '${event.toolName}'`,
-            );
-          sandboxApprovals.delete(event.toolCallId);
-          const command = operation.command;
-          const effectiveCwd = ctx.cwd ?? startupCwd;
-          const scopeDecision = decideBashScope({
-            command: command,
-            startupCwd: startupCwd,
-            cwd: effectiveCwd,
-            policy: policy,
-            subagentPermissibleRules: subagentPermissibleRules,
-          });
-          if (scopeDecision) return scopeDecision;
-
-          const injected = injectRipgrepProtectedPathGlobs({
-            command,
-            cwd: effectiveCwd,
-            // The Bash gate anchors relative rules at the session cwd.
-            startupCwd: effectiveCwd,
-            protectedPathRules: policy.protectedPathRules ?? [],
-          });
-          if ("reason" in injected)
-            return { block: true, reason: injected.reason };
-          event.input.command = injected.command;
-          const sandboxResolution = await resolveActiveSandbox(effectiveCwd);
-
-          if (sandboxResolution.kind === "active" && !isBashToolOwned()) {
-            return {
-              block: true,
-              reason:
-                "pi-guard' bash override no longer owns the effective bash tool; sandboxed execution is blocked",
-            };
-          }
-
-          if (sandboxResolution.kind === "unavailable") {
-            if (sandboxResolution.onUnavailable === "warn") {
-              if (ctx.hasUI) {
-                ctx.ui.notify(sandboxResolution.reason, "warning");
-              }
-            } else {
-              return {
-                block: true,
-                reason: `Bash sandbox unavailable: ${sandboxResolution.reason}`,
-              };
-            }
-          }
-
-          const evaluatedRevision = profileConfigRevision;
-          const evaluatedProfile = activeProfile;
-          const gateResult = await gateBash({
-            command: event.input.command,
-            startupCwd: effectiveCwd,
-            ctx,
-            activePolicy: policy,
-            implicitAskDecision,
-            posture: currentPosture,
-            recordDecision,
-            allowUnsandboxed: subagentPermissibleRules === undefined,
-            remember: (rememberedBashRule ??= rememberRule({
-              draft: { kind: "bash", pattern: event.input.command },
-              ctx,
-            })),
-            refreshAfterUiAwait: () =>
-              refreshAfterPolicyUi({
-                ctx,
-                revision: evaluatedRevision,
-                profile: evaluatedProfile,
-                evaluatedPostureRevision,
-              }),
-          });
-          if (isRestartOperation(gateResult)) return gateResult;
-          if ("block" in gateResult) return gateResult;
-
-          // A subagent's write scope is kernel-enforced, so its commands
-          // always stay sandboxed.
-          if (
-            gateResult.unsandboxed &&
-            subagentPermissibleRules === undefined
-          ) {
-            sandboxApprovals.set(event.toolCallId, {
-              command: event.input.command,
-              cwd: effectiveCwd,
-              revision: evaluatedRevision,
-              sandbox: "off",
-            });
-          } else if (sandboxResolution.kind === "active") {
-            sandboxApprovals.set(event.toolCallId, {
-              command: event.input.command,
-              cwd: effectiveCwd,
-              revision: evaluatedRevision,
-              sandbox: "on",
-              spec: structuredClone(sandboxResolution.spec),
-            });
-          }
-          return undefined;
-        }
-
-        // Resolved once: the exclusions and the decision see the same paths.
-        const toolPaths =
-          operation.kind === "path" || operation.kind === "search"
-            ? resolveToolPaths({
-                requestedPath: operation.path,
-                cwd: ctx.cwd ?? startupCwd,
-                context: operationPathContext({ operation }),
-              })
-            : [];
-
-        if (operation.kind === "search") {
-          if (!isToolCallEventType("grep", event))
-            throw new Error(
-              `Search operation from non-grep tool '${event.toolName}'`,
-            );
-          const reason = injectGrepProtectedPathGlob({
-            input: event.input,
-            roots: toolPaths,
-            cwd: ctx.cwd ?? startupCwd,
-            // Pi spawns a file search's ripgrep in its own working directory.
-            searchCwd: process.cwd(),
-            startupCwd,
-            protectedPathRules: policy.protectedPathRules ?? [],
-          });
-          if (reason) return { block: true, reason };
-        }
-
-        if (operation.kind === "customTool") {
-          // A custom tool without rules is an implicit ASK, never a bypass:
-          // the profile's implicit-ASK resolution decides it like any other.
-          const evaluatedRevision = profileConfigRevision;
-          const evaluatedProfile = activeProfile;
-          const userOwned = isUserOwnedProfile({ profile: activeProfile });
-          return await gateCustomTool({
+      resetInput: ({ snapshot }) =>
+        restoreToolInput({ target: event.input, snapshot }),
+      adapter: {
+        operation: () => {
+          // Until Phase 4 adopts P5, every tool is decided as Guard-owned.
+          const operation = piToolOperation({
             toolName: event.toolName,
-            input: originalInput,
-            policy,
-            implicitAskDecision,
-            cwd: ctx.cwd ?? startupCwd,
-            startupCwd,
-            scopeRules: subagentPermissibleRules,
-            posture: currentPosture,
-            recordDecision,
-            ctx,
-            // Durable authoring is offered only for a writable local profile;
-            // Allow once and Reject never depend on it.
-            remember: userOwned
-              ? (rememberedCustomRule ??= rememberCustomToolRules({
-                  toolName: event.toolName,
-                  input: originalInput,
-                  ctx,
-                  initialDecision: "allow",
-                }))
-              : undefined,
-            refreshAfterUiAwait: () =>
-              refreshAfterPolicyUi({
-                ctx,
-                revision: evaluatedRevision,
-                profile: evaluatedProfile,
-                evaluatedPostureRevision,
-              }),
+            input: event.input,
+            owner: "guard",
           });
-        }
-
-        if (operation.kind !== "path" && operation.kind !== "search")
-          throw new Error(
-            `Pi mapped '${event.toolName}' to an operation it cannot decide: ${operation.kind}`,
-          );
-        const context = operationPathContext({ operation });
-        const readsPath = hasReadPathContext({ context });
-
-        if (!readsPath && subagentPermissibleRules) {
-          const scopeRules = subagentPermissibleRules;
-          const { path: scopedPath, decision: scopeDecision } = decideEveryPath(
-            {
-              paths: toolPaths,
-              decide: ({ path }) =>
-                decidePathScope({
-                  policy,
-                  context,
-                  path,
-                  startupCwd,
-                  scopeRules,
-                }),
-            },
-          );
-          if (scopeDecision.decision !== "allow") {
-            return {
-              block: true,
-              reason: appendPolicySteering({
-                reason: denialReasons.outsideSubagentScope({
-                  toolName: event.toolName,
-                  displayedPath: displayPath(scopedPath, startupCwd),
-                }),
-                rules: [scopeDecision.rule],
-              }),
-            };
+          if (operation.kind === "shell") {
+            bashInput();
+            // Kept at its pre-engine position (D-2). The map is only set once
+            // evaluateCall returns, so this clears nothing within one call.
+            sandboxApprovals.delete(event.toolCallId);
           }
-        }
-        const {
-          path: absolutePath,
-          decision: policyDecision,
-          asking,
-        } = decideEveryPath({
-          paths: toolPaths,
-          decide: ({ path }) =>
-            decidePath({ policy, context, path, startupCwd }),
-        });
-
-        if (policyDecision.decision === "deny") {
-          return {
-            block: true,
-            reason: appendPolicySteering({
-              reason: denialReasons.pathPolicy({
-                toolName: event.toolName,
-                displayedPath: displayPath(absolutePath, startupCwd),
-              }),
-              rules: [policyDecision.rule],
-            }),
-          };
-        }
-
-        if (policyDecision.decision === "ask") {
-          // Keep one editor callback for the complete pending request so Back,
-          // failed writes, and partial-save rechecks share the same draft state.
-          // One rule cannot answer for several paths, so none is offered then.
-          const pathRule =
-            asking.length > 1
-              ? undefined
-              : (rememberedPathRule ??= rememberRule({
-                  draft: {
-                    kind: readsPath ? "read" : "write",
-                    pattern: displayPath(
-                      policyDecision.decidedPath,
-                      startupCwd,
-                    ),
-                    contexts: [context],
-                    requestedValue: policyDecision.decidedPath,
-                    source: `${event.toolName} tool`,
-                    ...matchedPathRuleFields({
-                      rule: policyDecision.trace?.pathMatches[0]?.item,
-                    }),
-                  },
-                  ctx,
-                }));
-          const askingRules = asking.map(({ decision }) => decision.rule);
-          const evaluatedRevision = profileConfigRevision;
-          const evaluatedProfile = activeProfile;
-          const refreshPathPrompt = () =>
-            refreshAfterPolicyUi({
-              ctx,
-              revision: evaluatedRevision,
-              profile: evaluatedProfile,
-              evaluatedPostureRevision,
-            });
-          const approval = await confirmOrBlock({
-            ctx,
-            posture: currentPosture,
-            audit: {
-              request: asking.map(({ path }) => path).join(", "),
-              suggestion: pathRule
-                ? { kind: "rules", candidates: pathRule.candidates({}) }
-                : {
-                    kind: "none",
-                    reason: "One path rule cannot answer for several paths.",
-                  },
-              askRuleGuidance: askRuleGuidance({ rules: askingRules }),
-              record: recordDecision,
-            },
-            kind: readsPath ? "read" : "write",
-            title: `${readsPath ? "Read" : "Write"} path permission request`,
-            message: `${terminalSafeText({ text: event.toolName })} wants to access:\n${asking.map(({ path, decision }) => `${terminalSafeText({ text: path })}${decision.reachedPath === path ? "" : `\n\n${reachedPathHeading}\n${terminalSafeText({ text: decision.reachedPath })}`}\n\nMatched policy path:\n${terminalSafeText({ text: decision.matchPath })}`).join("\n\nPi may open this name instead:\n")}`,
-            remember: pathRule,
-            refreshAfterUiAwait: refreshPathPrompt,
+          return operation;
+        },
+        rewriteShell: ({ pathState, command, cwd, protectedPathRules }) => {
+          const input = bashInput();
+          const injected = injectRipgrepProtectedPathGlobs({
+            pathState,
+            command,
+            cwd,
+            // The Bash gate anchors relative rules at the session cwd.
+            startupCwd: cwd,
+            protectedPathRules,
           });
-          if (approval.refreshFailed)
-            return {
-              block: true,
-              reason: configurationErrorReason() ?? "Invalid permissions",
-            };
-          if (approval.stale) rememberedPathRule = undefined;
-          if (approval.profileUpdated || approval.stale)
-            return restartOperation();
-          if (!approval.approved)
-            return {
-              block: true,
-              reason: notApprovedReason({
-                reason: `${event.toolName} was not approved: ${absolutePath}`,
-                approval,
-                rules: askingRules,
-              }),
-            };
-        }
-
-        return undefined;
-      })();
-      if (isRestartOperation(result)) continue;
-      return markPermissionBlock(result);
-    }
-    return markPermissionBlock({
-      block: true,
-      reason:
-        "pi-guard policy changed repeatedly while evaluating this operation; permission was not approved.",
+          if ("reason" in injected) return injected.reason;
+          input.command = injected.command;
+          return undefined;
+        },
+        executedCommand: () => bashInput().command,
+      },
     });
+    if (verdict.block) return verdict;
+    if (verdict.sandboxApproval)
+      sandboxApprovals.set(event.toolCallId, verdict.sandboxApproval);
+    return undefined;
   });
 }
-
-/** A Bash command the gate let through, and how it runs. */
-type BashApproval = {
-  /** A sandbox "off" rule decided it (`BashGateEvaluation.unsandboxed`). */
-  readonly unsandboxed: boolean;
-};
 
 const unsandboxedBashNotice =
   '[pi-guard] Ran outside the kernel sandbox: a sandbox "off" rule decided this command.';
-
-export async function gateBash({
-  command,
-  startupCwd,
-  ctx,
-  activePolicy,
-  implicitAskDecision,
-  posture,
-  recordDecision,
-  remember,
-  refreshAfterUiAwait,
-  allowUnsandboxed = true,
-}: {
-  readonly command: string;
-  readonly startupCwd: string;
-  readonly allowUnsandboxed?: boolean;
-  readonly ctx: ExtensionContext;
-  readonly activePolicy: ProfilePolicy;
-  /** Runtime decision for ASK states not represented by an authorable rule. */
-  readonly implicitAskDecision: ImplicitAskDecision;
-  /** Reads the posture that resolves ASKs left after composition. */
-  readonly posture: PostureReader;
-  readonly recordDecision: RecordGateDecision;
-  readonly remember: RuleRemember;
-  readonly refreshAfterUiAwait?: RefreshAfterUiAwait;
-}) {
-  const resolved = decideBash({
-    command,
-    startupCwd,
-    cwd: ctx.cwd ?? startupCwd,
-    activePolicy,
-    implicitAskDecision,
-    allowUnsandboxed,
-  });
-  if (resolved.evaluation === undefined)
-    return { block: true, reason: resolved.resolution.reason };
-  const { resolution, evaluation } = resolved;
-  if (resolution.kind === "deny")
-    return { block: true, reason: resolution.reason };
-  const approved: BashApproval = {
-    unsandboxed: allowUnsandboxed && evaluation.unsandboxed,
-  };
-  if (resolution.kind === "allow") return approved;
-
-  const { parseErrors, pathDecision, commands } = evaluation;
-  const decisions = evaluation.commandDecisions;
-  if (resolution.decidedBy === "parse-error") {
-    const details = parseErrors
-      .map((error) => `- offset ${error.pos}: ${error.message}`)
-      .join("\n");
-    const approval = await confirmOrBlock({
-      ctx,
-      posture,
-      audit: {
-        request: command,
-        suggestion: {
-          kind: "none",
-          reason: "The command could not be parsed completely.",
-        },
-        askRuleGuidance: [],
-        record: recordDecision,
-      },
-      kind: "bash",
-      title: parseErrorBashPermissionTitle,
-      message: formatBashAskMessage({
-        command,
-        evaluation,
-        implicitAskDecision,
-      }),
-      refreshAfterUiAwait,
-    });
-    if (approval.refreshFailed)
-      return {
-        block: true,
-        reason:
-          "pi-guard profile configuration became invalid while awaiting approval.",
-      };
-    if (approval.stale) return restartOperation();
-    if (approval.approved) return approved;
-    return {
-      block: true,
-      reason: notApprovedReason({
-        reason: `Bash command was not approved because it could not be classified completely,\n\n${details}`,
-        approval,
-      }),
-    };
-  }
-
-  const { askPaths } = resolution;
-  const askRules = [
-    ...new Set([
-      pathDecision?.rule,
-      ...askPaths.map((trace) => trace.pathMatches[0]?.item),
-      ...decisions
-        .filter(({ decision }) => decision === "ask")
-        .map(({ rule }) => rule),
-    ]),
-  ];
-  // Any unresolved opaque/dynamic path is required for this request but
-  // cannot be represented truthfully as a durable rule.
-  const unsavableReason =
-    parseErrors.length > 0
-      ? "The command could not be parsed completely."
-      : evaluation.nonAuthorableAsks.length > 0
-        ? "The command reaches paths that cannot be resolved to a rule."
-        : !decisions.some(({ decision }) => decision === "ask") &&
-            askPaths.length === 0
-          ? "No rule in the profile asked for this command."
-          : undefined;
-  const rememberRequest = {
-    patterns: commands.filter(
-      (_item, index) => decisions[index]?.decision === "ask",
-    ),
-    pathTraces: askPaths,
-  };
-  const approval = await confirmOrBlock({
-    ctx,
-    posture,
-    audit: {
-      request: command,
-      suggestion:
-        unsavableReason === undefined
-          ? {
-              kind: "rules",
-              candidates: remember.candidates(rememberRequest),
-            }
-          : { kind: "none", reason: unsavableReason },
-      askRuleGuidance: askRuleGuidance({ rules: askRules }),
-      record: recordDecision,
-    },
-    kind: "bash",
-    title: explicitBashPermissionTitle,
-    message: formatBashAskMessage({
-      command,
-      evaluation,
-      implicitAskDecision,
-    }),
-    remember:
-      unsavableReason === undefined
-        ? ({ ctx }) => remember({ ctx, ...rememberRequest })
-        : undefined,
-    refreshAfterUiAwait,
-  });
-  if (approval.refreshFailed)
-    return {
-      block: true,
-      reason:
-        "pi-guard profile configuration became invalid while awaiting approval.",
-    };
-  if (approval.profileUpdated || approval.stale) return restartOperation();
-  if (approval.approved) return approved;
-  return {
-    block: true,
-    reason: notApprovedReason({
-      reason:
-        pathDecision?.decision === "ask"
-          ? `Bash path reference was not approved: ${pathDecision.path}`
-          : `Command was not approved: ${command}`,
-      approval,
-      rules: askRules,
-    }),
-  };
-}
-
-function pathRuleMatchMode({
-  rule,
-}: {
-  readonly rule: PathRule | undefined;
-}): Extract<AskRuleCandidate, { kind: "read" | "write" }>["pathMatch"] {
-  return rule && "pathMatch" in rule ? rule.pathMatch : undefined;
-}
-
-/**
- * A candidate without the rule it replaces: a save adds or updates its own
- * pattern and never removes a rule recorded earlier.
- */
-function withoutMatchedRule<Candidate extends AskRuleCandidate>({
-  candidate,
-}: {
-  readonly candidate: Candidate;
-}): Candidate {
-  return { ...candidate, matchedRule: undefined, matchedPattern: undefined };
-}
-
-/** What an ASK prompt shows and replaces for the path rule that asked. */
-function matchedPathRuleFields({
-  rule,
-}: {
-  readonly rule: PathRule | undefined;
-}): Pick<
-  Extract<AskRuleCandidate, { kind: "read" | "write" }>,
-  "pathMatch" | "matchedRule" | "matchedPattern"
-> {
-  return {
-    pathMatch: pathRuleMatchMode({ rule }),
-    matchedRule: rule ? `${rule.pattern} → ${rule.decision}` : undefined,
-    matchedPattern: rule?.pattern,
-  };
-}
-
-async function gateCustomTool({
-  toolName,
-  input,
-  policy,
-  implicitAskDecision,
-  cwd,
-  startupCwd,
-  scopeRules,
-  posture,
-  recordDecision,
-  ctx,
-  remember,
-  refreshAfterUiAwait,
-}: {
-  readonly recordDecision: RecordGateDecision;
-  readonly toolName: string;
-  readonly input: unknown;
-  readonly policy: ProfilePolicy;
-  readonly implicitAskDecision: ImplicitAskDecision;
-  readonly cwd: string;
-  readonly startupCwd: string;
-  /** The subagent write scope, when this session has one. */
-  readonly scopeRules: readonly Rule[] | undefined;
-  /** Reads the posture that resolves ASKs left after composition. */
-  readonly posture: PostureReader;
-  readonly ctx: ExtensionContext;
-  /** Offers "Save rule(s) to profile…"; absent when the profile is not writable. */
-  readonly remember?: RememberDecision;
-  readonly refreshAfterUiAwait?: RefreshAfterUiAwait;
-}) {
-  const decided = decideCustomToolCall({
-    toolName,
-    input,
-    policy,
-    implicitAskDecision,
-    cwd,
-    startupCwd,
-    scopeRules,
-  });
-  if (decided.kind === "deny") return { block: true, reason: decided.reason };
-  if (decided.kind === "ask") {
-    const matchedRule = decided.rule;
-    const approval = await confirmOrBlock({
-      ctx,
-      posture,
-      audit: {
-        request: JSON.stringify(input) ?? "",
-        suggestion:
-          decided.askPaths.length === 0
-            ? customToolSuggestion({ toolName, input })
-            : {
-                kind: "none",
-                reason: "A custom-tool rule cannot satisfy a path rule's ASK.",
-              },
-        askRuleGuidance: askRuleGuidance({ rules: [matchedRule] }),
-        record: recordDecision,
-      },
-      kind: "custom",
-      title: `Allow ${terminalSafeText({ text: toolName })}?`,
-      message: formatCustomToolAskMessage({
-        toolName,
-        input,
-        decision: decided,
-      }),
-      // A saved custom-tool rule cannot satisfy a path rule's ASK.
-      remember: decided.askPaths.length === 0 ? remember : undefined,
-      refreshAfterUiAwait,
-    });
-    if (approval.refreshFailed) {
-      return {
-        block: true,
-        reason:
-          "pi-guard profile configuration became invalid while awaiting approval.",
-      };
-    }
-    // A saved rule is not approval: re-evaluate the captured request.
-    if (approval.stale || approval.profileUpdated) return restartOperation();
-    if (!approval.approved) {
-      return {
-        block: true,
-        reason: notApprovedReason({
-          reason: `${toolName} was not approved.`,
-          approval,
-          rules: [matchedRule],
-        }),
-      };
-    }
-  }
-  return undefined;
-}
 
 export function stripJsonCommentsAndTrailingCommas(input: string): string {
   let output = "";
@@ -4285,87 +2576,13 @@ function restoreToolInput({
     });
 }
 
-/**
- * Whether any object in the input has an own "__proto__" property. Iterative,
- * so even pathologically deep input yields a marked block, not a RangeError.
- */
-function hasOwnProtoKey({ value }: { readonly value: unknown }): boolean {
-  const seen = new Set<object>();
-  const pending: unknown[] = [value];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (typeof current !== "object" || current === null || seen.has(current))
-      continue;
-    seen.add(current);
-    if (Object.hasOwn(current, "__proto__")) return true;
-    // Push one at a time: spreading a very wide array can overflow the stack.
-    const children: unknown[] = Object.values(current);
-    for (const child of children) pending.push(child);
-  }
-  return false;
-}
-
-/**
- * The permission gate: the only path to a permission prompt. Everything that
- * reaches it is an ASK left after profile composition, so a session posture
- * resolves it here, before any UI opens.
- */
-async function confirmOrBlock({
-  posture,
-  audit,
-  ...options
-}: Parameters<typeof showPermissionInteraction>[0] & {
-  /** Read at decision time; required so no caller can forget it. */
-  readonly posture: PostureReader;
-  /** Required so every decision reaches the decision log. */
-  readonly audit: GateAudit;
-}): Promise<Approval> {
-  const current = posture();
-  const record = ({
-    source,
-    outcome,
-  }: Pick<DecisionRecordInput, "source" | "outcome">): void =>
-    audit.record({
-      kind: options.kind,
-      request: audit.request,
-      suggestion: audit.suggestion,
-      askRuleGuidance: [...audit.askRuleGuidance],
-      posture: current ?? null,
-      source,
-      outcome,
-    });
-  if (current === "allow") {
-    record({ source: "posture", outcome: "allow" });
-    return { approved: true };
-  }
-  if (current === "deny") {
-    record({ source: "posture", outcome: "deny" });
-    return { approved: false, postureDenied: true };
-  }
-  if (!options.ctx.hasUI) {
-    record({ source: "no-ui", outcome: "deny" });
-    return { approved: false };
-  }
-  const approval = await withPermissionInteraction({
-    ctx: options.ctx,
-    run: ({ ctx }) => showPermissionInteraction({ ...options, ctx }),
-  });
-  const outcome = userOutcome({ approval });
-  if (outcome) record({ source: "user", outcome });
-  return approval;
-}
-
-/** What the user decided at a prompt; undefined when the answer did not count. */
-function userOutcome({
-  approval,
+/** The one decision a save of several rules is recorded as. */
+function savedDecisionOf({
+  rules,
 }: {
-  readonly approval: Approval;
-}): DecisionOutcome | undefined {
-  if (approval.stale || approval.refreshFailed || approval.back)
-    return undefined;
-  if (approval.profileUpdated === true)
-    return approval.savedDecision === "allow" ? "saved-allow" : "saved-deny";
-  return approval.approved ? "allow-once" : "deny";
+  readonly rules: ReadonlyArray<{ readonly decision: string }>;
+}): DurableDecision {
+  return rules.some(({ decision }) => decision === "deny") ? "deny" : "allow";
 }
 
 function plural({
@@ -4389,6 +2606,19 @@ export const decisionLogMessages = {
   }: {
     readonly action: keyof typeof decisionLogActions;
   }): string => `pi-guard decision log: ${decisionLogActions[action]} skipped.`,
+} as const;
+
+/** The `/posture` picker's title and shortcut. */
+export const posturePicker = {
+  title: "Select session posture",
+  shortcut: "ctrl+shift+o",
+} as const;
+
+/** What the user can do with one `/posture-audit` suggestion. */
+export const postureAuditActions = {
+  save: "save rule",
+  showRequests: "show requests",
+  dismiss: "dismiss",
 } as const;
 
 export const postureAuditMessages = {
@@ -4635,25 +2865,4 @@ async function collectGuidance({
   if (afterInput === "changed") return { approved: false, stale: true };
   const guidance = input?.trim();
   return guidance ? { approved: false, guidance } : { approved: false };
-}
-
-/** Explain a gate result that was not approved, for every gate caller. */
-function notApprovedReason({
-  reason,
-  approval,
-  rules = [],
-}: {
-  readonly reason: string;
-  readonly approval: Approval;
-  /** The ASK rules involved; their guidance applies to a posture denial. */
-  readonly rules?: ReadonlyArray<Pick<Rule, "guidance"> | undefined>;
-}): string {
-  if (approval.postureDenied)
-    return appendPolicySteering({
-      reason: `${reason}\n\nThis session's deny posture refuses permission requests without prompting. Use an explicitly allowed command, path, or tool.`,
-      rules,
-    });
-  return approval.guidance
-    ? `${reason}\n\nUser steering after denial:\n${approval.guidance}`
-    : reason;
 }

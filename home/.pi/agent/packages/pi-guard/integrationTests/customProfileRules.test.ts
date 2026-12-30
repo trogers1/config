@@ -3,10 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { explainPiPermission } from "../modules/piToolOperations";
-import { policyConfig } from "../modules/policy";
 import type { ProfileConfigFile, Rule } from "../modules/policyHelpers";
-import { loadProfileConfig } from "../modules/profileConfig";
-import { loadPathPolicies } from "../modules/shell/pathPolicy";
+import {
+  loadProfileConfig,
+  loadRawProfileConfig,
+} from "../modules/profileConfig";
+import {
+  emptyPathPolicyState,
+  loadPathPolicies,
+} from "../modules/shell/pathPolicy";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 // Synthetic user profiles: a custom rule set inherited through profile
 // `extends`, and exact-path allows for installed skill scripts next to an ask
@@ -80,12 +86,18 @@ const configPath = path.join(directory, "profiles.jsonc");
 fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 
 // Load once: recompiling the config for every decision is slow.
-const loaded = loadProfileConfig({ fallback: policyConfig, configPath });
+const loaded = loadProfileConfig({
+  runtimeInputs: piRuntimeInputs({}),
+  configPath,
+});
 // The policy takes effect here, as Guard adopts a loaded configuration.
-loadPathPolicies({
+const pathState = loadPathPolicies({
+  previous: emptyPathPolicyState(),
   scopeRules: [],
   policies: Object.values(loaded.profiles).map(({ policy }) => policy),
   startupCwd: process.cwd(),
+  home: os.homedir(),
+  guardPaths: piRuntimeInputs({}).guardPaths,
 });
 
 function explain({
@@ -98,10 +110,13 @@ function explain({
   const profile = loaded.profiles[profileName];
   if (!profile) throw new Error(`Missing synthetic profile: ${profileName}`);
   return explainPiPermission({
+    pathState,
     policy: profile.policy,
     profileName,
+    rawConfig: loadRawProfileConfig({ configPath }),
     tool: "bash",
     input: command,
+    cwd: process.cwd(),
   });
 }
 

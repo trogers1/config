@@ -67,9 +67,42 @@ function escapeRegExp({ value }: { readonly value: string }): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * The longest custom profile name, in code points: the unit a schema
+ * `pattern` counts, since TypeBox compiles it with the `u` flag. The wire
+ * protocol's identifier bound is this number (`maxSoftwareFieldLength`), and
+ * its `maxLength` counts graphemes, never more than code points, so every
+ * name the store accepts fits the protocol's `profile` field.
+ */
+export const maxCustomProfileNameLength = 256;
+
+/** A custom profile name is longer than `maxCustomProfileNameLength`. */
+export class ProfileNameTooLongError extends Error {
+  constructor({ length }: { readonly length: number }) {
+    super(
+      `profile name is ${length} characters long; the longest allowed is ${maxCustomProfileNameLength}`,
+    );
+    this.name = "ProfileNameTooLongError";
+  }
+}
+
+/**
+ * Throw `ProfileNameTooLongError` for a name past the bound, counted in
+ * code points as `customProfileNamePattern` counts them.
+ */
+export function assertProfileNameLength({
+  name,
+}: {
+  readonly name: string;
+}): void {
+  const length = [...name].length;
+  if (length > maxCustomProfileNameLength)
+    throw new ProfileNameTooLongError({ length });
+}
+
 export const customProfileNamePattern = `^(?!(?:${reservedProfilePrefixKinds
   .map((kind) => escapeRegExp({ value: policyReferencePrefix({ kind }) }))
-  .join("|")})).+$`;
+  .join("|")})).{1,${maxCustomProfileNameLength}}$`;
 
 export const builtinProfileNames = [
   "builtin:default",
@@ -161,9 +194,15 @@ export const profileColorNames = profileColorSchema.anyOf.map(
   (schema) => schema.const,
 ) satisfies readonly ProfileColor[];
 
+/** A sandbox's network: allowed or denied; profiles have no domain list. */
+export const sandboxNetworkModeSchema = Type.Union([
+  Type.Literal("allow"),
+  Type.Literal("deny"),
+]);
+
 const sandboxConfigSchema = Type.Object(
   {
-    network: Type.Union([Type.Literal("allow"), Type.Literal("deny")]),
+    network: sandboxNetworkModeSchema,
     extraWritePaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
     extraDenyReadPaths: Type.Optional(
       Type.Array(Type.String({ minLength: 1 })),
@@ -239,15 +278,15 @@ export const ruleSchema = Type.Object(
   { additionalProperties: false },
 );
 
-const protectedDecisionSchema = Type.Union([
-  Type.Literal("allow"),
-  Type.Literal("deny"),
-]);
+export const durableDecisionSchema = Type.Exclude(
+  decisionSchema,
+  Type.Literal("ask"),
+);
 
-const protectedPathRuleSchema = Type.Object(
+export const protectedPathRuleSchema = Type.Object(
   {
     pattern: pathPatternSchema,
-    decision: protectedDecisionSchema,
+    decision: durableDecisionSchema,
     guidance: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
@@ -379,7 +418,7 @@ const pathRuleSchema = <ContextSchema extends TSchema>(
     { additionalProperties: false },
   );
 
-const readPathRuleSchema = Type.Object(
+export const readPathRuleSchema = Type.Object(
   {
     ...pathRuleSchema(readPathContextSchema).properties,
     pathMatch: Type.Optional(
@@ -388,7 +427,7 @@ const readPathRuleSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-const writePathRuleSchema = pathRuleSchema(writePathContextSchema);
+export const writePathRuleSchema = pathRuleSchema(writePathContextSchema);
 
 /** The ordinary path-rule collections: readPaths and writePaths. */
 export const ordinaryPathRuleKindSchema = Type.Union([
@@ -396,44 +435,6 @@ export const ordinaryPathRuleKindSchema = Type.Union([
   Type.Literal("write"),
 ]);
 export type OrdinaryPathRuleKind = Static<typeof ordinaryPathRuleKindSchema>;
-
-/**
- * One rule an ASK prompt offers to save, before the user edits it. It is
- * plain data so a recorded decision can reopen the same editor later.
- */
-export const askRuleCandidateSchema = Type.Union([
-  Type.Object(
-    {
-      kind: Type.Literal("bash"),
-      requestedValue: Type.String(),
-      initialPattern: Type.String(),
-      currentDecision: Type.Literal("ask"),
-      matchedRule: Type.Optional(Type.String()),
-      /** Exact persisted pattern identity used by context-aware replacement. */
-      matchedPattern: Type.Optional(Type.String()),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      kind: ordinaryPathRuleKindSchema,
-      pathMatch: readPathRuleSchema.properties.pathMatch,
-      context: Type.Union([readPathContextSchema, writePathContextSchema]),
-      requestedValue: Type.String(),
-      initialPattern: Type.String(),
-      currentDecision: Type.Literal("ask"),
-      matchedRule: Type.Optional(Type.String()),
-      /** Exact persisted pattern identity used by context-aware replacement. */
-      matchedPattern: Type.Optional(Type.String()),
-      source: Type.Object(
-        { tool: Type.String(), role: Type.Optional(Type.String()) },
-        { additionalProperties: false },
-      ),
-    },
-    { additionalProperties: false },
-  ),
-]);
-export type AskRuleCandidate = Static<typeof askRuleCandidateSchema>;
 
 const sandboxPathArrayNameSchema = Type.Union([
   Type.Literal("extraWritePaths"),
@@ -521,6 +522,13 @@ const customRuleSetPolicySchema = Type.Object(
 );
 
 export type Decision = Static<typeof decisionSchema>;
+/**
+ * The decision a protected-path rule holds, and the only choices when a rule
+ * is saved from an ASK prompt: allow or deny.
+ */
+export type DurableDecision = Static<typeof durableDecisionSchema>;
+export const durableDecisions: readonly DurableDecision[] =
+  durableDecisionSchema.anyOf.map((schema) => schema.const);
 
 /** How restrictive each decision is; a larger value is stricter. */
 export const decisionStrictness = {
@@ -529,6 +537,170 @@ export const decisionStrictness = {
   deny: 2,
 } as const satisfies Record<Decision, number>;
 export type Rule = Static<typeof ruleSchema>;
+
+/**
+ * Where a Bash rule applies: every field of `ruleSchema` except its pattern,
+ * decision and guidance (Taylor, 2026-12-10). A rule's identity is its
+ * pattern with these fields, so rules that differ in any of them are
+ * different rules, and a scoping field added to `ruleSchema` joins the
+ * identity without a change here.
+ */
+export const bashRuleScopeSchema = Type.Omit(
+  ruleSchema,
+  Type.Union([
+    Type.Literal("pattern"),
+    Type.KeyOf(Type.Object(decisionRuleProperties)),
+  ]),
+);
+export type BashRuleScope = Static<typeof bashRuleScopeSchema>;
+
+/**
+ * One rule an ASK prompt offers to save, before the user edits it. It is
+ * plain data so a recorded decision can reopen the same editor later.
+ */
+export const askRuleCandidateSchema = Type.Union([
+  Type.Object(
+    {
+      kind: Type.Literal("bash"),
+      requestedValue: Type.String(),
+      initialPattern: Type.String(),
+      currentDecision: Type.Literal("ask"),
+      /** The matched rule's scope, which a save replaces and keeps. */
+      scope: Type.Optional(bashRuleScopeSchema),
+      matchedRule: Type.Optional(Type.String()),
+      /** Exact persisted pattern identity used by context-aware replacement. */
+      matchedPattern: Type.Optional(Type.String()),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      kind: ordinaryPathRuleKindSchema,
+      pathMatch: readPathRuleSchema.properties.pathMatch,
+      context: Type.Union([readPathContextSchema, writePathContextSchema]),
+      requestedValue: Type.String(),
+      initialPattern: Type.String(),
+      currentDecision: Type.Literal("ask"),
+      matchedRule: Type.Optional(Type.String()),
+      /** Exact persisted pattern identity used by context-aware replacement. */
+      matchedPattern: Type.Optional(Type.String()),
+      source: Type.Object(
+        { tool: Type.String(), role: Type.Optional(Type.String()) },
+        { additionalProperties: false },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type AskRuleCandidate = Static<typeof askRuleCandidateSchema>;
+
+/** Selects the prompt's heading and remember wording; never inferred from text. */
+export const permissionRequestKindSchema = Type.Union([
+  Type.Literal("bash"),
+  Type.Literal("read"),
+  Type.Literal("write"),
+  Type.Literal("custom"),
+]);
+export type PermissionRequestKind = Static<typeof permissionRequestKindSchema>;
+
+/** What the prompt would have offered to save, as replayable data. */
+export const decisionSuggestionSchema = Type.Union([
+  Type.Object(
+    {
+      kind: Type.Literal("rules"),
+      candidates: Type.Array(askRuleCandidateSchema, { minItems: 1 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      kind: Type.Literal("custom"),
+      toolName: Type.String({ minLength: 1 }),
+      input: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { kind: Type.Literal("none"), reason: Type.String({ minLength: 1 }) },
+    { additionalProperties: false },
+  ),
+]);
+export type DecisionSuggestion = Static<typeof decisionSuggestionSchema>;
+
+/** What answered an ASK. */
+export const decisionSourceSchema = Type.Union([
+  Type.Literal("posture"),
+  Type.Literal("user"),
+  Type.Literal("no-ui"),
+]);
+export type DecisionSource = Static<typeof decisionSourceSchema>;
+
+/** How an ASK ended. */
+export const decisionOutcomeSchema = Type.Union([
+  Type.Literal("deny"),
+  Type.Literal("allow"),
+  Type.Literal("allow-once"),
+  Type.Literal("saved-allow"),
+  Type.Literal("saved-deny"),
+]);
+export type DecisionOutcome = Static<typeof decisionOutcomeSchema>;
+
+/** The names of the fields in {@link bashRuleScopeSchema}. */
+export const bashRuleScopeFields = Type.KeyOf(bashRuleScopeSchema).anyOf.map(
+  (schema) => schema.const,
+) satisfies readonly (keyof BashRuleScope)[];
+
+/** The scope of `rule`, with only the fields it sets. */
+export function bashRuleScope({
+  rule,
+}: {
+  readonly rule: BashRuleScope;
+}): BashRuleScope {
+  return parseOrThrow({
+    unverifiedData: Object.fromEntries(
+      bashRuleScopeFields.flatMap((field) => {
+        const value = rule[field];
+        return value === undefined ? [] : [[field, value]];
+      }),
+    ),
+    schema: bashRuleScopeSchema,
+    message: "Invalid Bash rule scope",
+  });
+}
+
+/**
+ * A Bash rule's identity: its pattern and every scope field, with absent
+ * fields as null. Equal keys mean the same rule.
+ */
+export function bashRuleIdentityKey({
+  pattern,
+  scope,
+}: {
+  readonly pattern: string;
+  /** Values are unchecked, so raw config rows can be keyed before parsing. */
+  readonly scope:
+    { readonly [Field in keyof BashRuleScope]?: unknown } | undefined;
+}): string {
+  return JSON.stringify([
+    // Absent, undefined and null fields are all null.
+    pattern,
+    ...bashRuleScopeFields.map((field) => scope?.[field] ?? null),
+  ]);
+}
+
+/** `scope` as shown after a rule's pattern: ` field=value` for each field set. */
+export function formatBashRuleScope({
+  scope,
+}: {
+  readonly scope: BashRuleScope;
+}): string {
+  return bashRuleScopeFields
+    .flatMap((field) => {
+      const value = scope[field];
+      return value === undefined ? [] : [` ${field}=${value}`];
+    })
+    .join("");
+}
 export type CustomToolRule = Static<typeof customToolRuleSchema>;
 export type ToolPolicy = Static<typeof toolsSchema>;
 export type ReadPathContext = Static<typeof readPathContextSchema>;
@@ -1312,6 +1484,24 @@ export function collectPolicyRuleConflicts({
   return conflicts;
 }
 
+/**
+ * One line per protected-path rule the Guard-path floor dropped. Not every
+ * ineffective rule is listed: relative and wildcard rules stay in a profile
+ * but name no fixed place, so they are inert and never reported here.
+ */
+export function formatDroppedProtectedRules({
+  dropped,
+}: {
+  readonly dropped: Readonly<Record<string, readonly ProtectedPathRule[]>>;
+}): string[] {
+  return Object.entries(dropped).flatMap(([profileName, rules]) =>
+    rules.map(
+      (rule) =>
+        `Profile '${profileName}': ${rule.decision} rule '${rule.pattern}' names a Guard path and was dropped; Guard paths are always denied.`,
+    ),
+  );
+}
+
 export function warnOnPolicyRuleConflicts(
   policyConfig: Pick<PolicyConfig, "profiles">,
 ): void {
@@ -1387,7 +1577,10 @@ function collectRuleConflicts({
 }): void {
   forEachConflictingPair(
     rules,
-    // Rules for different working directories decide different requests.
+    // The key holds the fields that change a rule's specificity. Rules for
+    // different working directories decide different requests. `argumentPolicy`
+    // and `sandbox` narrow or relax matching without adding specificity, so
+    // same-pattern rules that differ only in them tie, and the later one wins.
     (rule) => JSON.stringify([rule.pattern, rule.cwd ?? null]),
     (first, second) => {
       conflicts.push({

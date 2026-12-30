@@ -7,7 +7,7 @@ import {
   type ShellWords,
   hasShellWildcard,
 } from "./parse";
-import { isProtectedPathExpression } from "./pathPolicy";
+import { isProtectedPathExpression, type PathPolicyState } from "./pathPolicy";
 import type { ProtectedPathRule } from "../policyHelpers";
 
 export type ParsedReadCommand =
@@ -223,10 +223,12 @@ function interpreterCommandOptionIndex({
 
 /** Validates shell-level composition around supported read commands. */
 export function validateReadCommands({
+  pathState,
   command,
   commandSegments,
   protectedPathRules = [],
 }: {
+  pathState: PathPolicyState;
   command: string;
   commandSegments: readonly string[];
   protectedPathRules?: readonly ProtectedPathRule[];
@@ -247,7 +249,11 @@ export function validateReadCommands({
 
   for (const segment of commandSegments) {
     if (!isReadCommand({ command: segment })) continue;
-    const parsed = parseReadCommand({ command: segment, protectedPathRules });
+    const parsed = parseReadCommand({
+      pathState,
+      command: segment,
+      protectedPathRules,
+    });
     if (parsed.status === "unknown") return parsed.reason;
   }
   return undefined;
@@ -259,9 +265,11 @@ export function validateReadCommands({
  * semantics cannot be established from literal arguments is rejected.
  */
 export function parseReadCommand({
+  pathState,
   command,
   protectedPathRules = [],
 }: {
+  pathState: PathPolicyState;
   command: string;
   protectedPathRules?: readonly ProtectedPathRule[];
 }): ParsedReadCommand {
@@ -274,40 +282,46 @@ export function parseReadCommand({
   return parseReader({
     reader,
     tokens: [...resolved.arguments_].filter(isDefined),
-    protectedPathRules,
+    protection: { pathState, rules: protectedPathRules },
   });
 }
+
+/** What a glob operand is checked against before a read may expand it. */
+type ReadProtection = Omit<
+  Parameters<typeof isProtectedPathExpression>[0],
+  "token"
+>;
 
 function parseReader({
   reader,
   tokens,
-  protectedPathRules,
+  protection,
 }: {
   reader: Reader;
   tokens: string[];
-  protectedPathRules: readonly ProtectedPathRule[];
+  protection: ReadProtection;
 }): ParsedReadCommand {
   switch (reader) {
     case "cat":
-      return parseOperands(tokens, new Set(), protectedPathRules);
+      return parseOperands(tokens, new Set(), protection);
     case "head":
     case "tail":
-      return parseCountReader({ tokens, protectedPathRules });
+      return parseCountReader({ tokens, protection });
     case "nl":
       return parseOptions(
         tokens,
         new Set(["b", "l", "n", "s", "w", "i"]),
         new Set(),
-        protectedPathRules,
+        protection,
       );
     case "sort":
-      return parseSort(tokens, protectedPathRules);
+      return parseSort(tokens, protection);
     case "wc":
-      return parseOptions(tokens, new Set(), new Set(), protectedPathRules);
+      return parseOptions(tokens, new Set(), new Set(), protection);
     case "file":
-      return parseFile(tokens, protectedPathRules);
+      return parseFile(tokens, protection);
     case "sed":
-      return parseSed(tokens, protectedPathRules);
+      return parseSed(tokens, protection);
     default:
       return assertNever({ value: reader });
   }
@@ -324,10 +338,10 @@ function assertNever({ value }: { value: never }): never {
 
 function parseCountReader({
   tokens,
-  protectedPathRules,
+  protection,
 }: {
   tokens: string[];
-  protectedPathRules: readonly ProtectedPathRule[];
+  protection: ReadProtection;
 }): ParsedReadCommand {
   const shortWithValue = new Set(["n", "c", "q"]);
   const longWithValue = new Set(["lines", "bytes"]);
@@ -354,17 +368,12 @@ function parseCountReader({
       if (index + 1 < tokens.length) normalized.push(tokens[++index]);
     }
   }
-  return parseOptions(
-    normalized,
-    shortWithValue,
-    longWithValue,
-    protectedPathRules,
-  );
+  return parseOptions(normalized, shortWithValue, longWithValue, protection);
 }
 
 function parseSort(
   tokens: string[],
-  protectedPathRules: readonly ProtectedPathRule[],
+  protection: ReadProtection,
 ): ParsedReadCommand {
   // --output changes the filesystem; --files0-from makes inputs dynamic.
   if (
@@ -381,25 +390,25 @@ function parseSort(
     tokens,
     new Set(["k", "S", "T", "t"]),
     new Set(["key", "buffer-size", "temporary-directory", "field-separator"]),
-    protectedPathRules,
+    protection,
   );
 }
 
 function parseFile(
   tokens: string[],
-  protectedPathRules: readonly ProtectedPathRule[],
+  protection: ReadProtection,
 ): ParsedReadCommand {
   if (
     tokens.some((token) => token === "-m" || token.startsWith("--magic-file"))
   ) {
     return unknown("file magic-file options are not permitted");
   }
-  return parseOptions(tokens, new Set(), new Set(), protectedPathRules);
+  return parseOptions(tokens, new Set(), new Set(), protection);
 }
 
 function parseSed(
   tokens: string[],
-  protectedPathRules: readonly ProtectedPathRule[],
+  protection: ReadProtection,
 ): ParsedReadCommand {
   const paths: string[] = [];
   let programSeen = false;
@@ -459,15 +468,15 @@ function parseSed(
     paths.push(token);
   }
   return programSeen
-    ? result(paths, protectedPathRules)
+    ? result(paths, protection)
     : unknown("sed program is missing");
 }
 
 function parseOptions(
   tokens: string[],
   shortWithValue: Set<string>,
-  longWithValue = new Set<string>(),
-  protectedPathRules: readonly ProtectedPathRule[] = [],
+  longWithValue: Set<string>,
+  protection: ReadProtection,
 ): ParsedReadCommand {
   const paths: string[] = [];
   let endOptions = false;
@@ -502,26 +511,26 @@ function parseOptions(
     }
     paths.push(token);
   }
-  return result(paths, protectedPathRules);
+  return result(paths, protection);
 }
 
 function parseOperands(
   tokens: string[],
   options: Set<string>,
-  protectedPathRules: readonly ProtectedPathRule[],
+  protection: ReadProtection,
 ): ParsedReadCommand {
-  return parseOptions(tokens, options, new Set<string>(), protectedPathRules);
+  return parseOptions(tokens, options, new Set<string>(), protection);
 }
 
 function result(
   paths: string[],
-  protectedPathRules: readonly ProtectedPathRule[],
+  protection: ReadProtection,
 ): ParsedReadCommand {
   if (
     paths.some(
       (value) =>
         hasShellWildcard({ value }) &&
-        !isProtectedPathExpression(value, protectedPathRules),
+        !isProtectedPathExpression({ ...protection, token: value }),
     )
   )
     return unknown(readCommandDenialReasons.glob);

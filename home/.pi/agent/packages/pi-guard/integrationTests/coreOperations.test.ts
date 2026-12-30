@@ -12,6 +12,7 @@ import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
   decideCustomToolCall,
+  emptyPathPolicyState,
   operationKinds,
   parseOperation,
   type Operation,
@@ -19,9 +20,12 @@ import {
 import { policyConfig } from "../modules/policy";
 import { builtInToolNames } from "../modules/policyHelpers";
 import {
+  MissingToolArgumentError,
   piNativeToolOperations,
   piToolOperation,
+  requiredNativeArguments,
 } from "../modules/piToolOperations";
+import { thrownBy } from "./support/thrownBy";
 
 // Phase 3 step 1: normalized operation contracts and Pi's mapping onto them.
 // Inputs are checked against the SDK's own tool schemas, so a fixture here
@@ -180,6 +184,30 @@ describe("Pi's mapping onto operations", () => {
     },
   );
 
+  // Pi validates native arguments first, so a call without the argument it
+  // is decided by is a broken caller; deciding it on the working directory
+  // or an empty command would decide something the tool never asked for.
+  const nonStringArguments = Object.fromEntries(
+    Object.values(requiredNativeArguments).map((argument) => [argument, 1]),
+  );
+  it.each(
+    Object.keys(requiredNativeArguments).flatMap((toolName) =>
+      [{}, nonStringArguments, null].map((input) => ({
+        toolName,
+        input,
+      })),
+    ),
+  )(
+    "refuses $toolName without its deciding argument: $input",
+    ({ toolName, input }) => {
+      const thrown = thrownBy({
+        run: () => piToolOperation({ toolName, input, owner: "guard" }),
+      });
+      expect(thrown).toBeInstanceOf(MissingToolArgumentError);
+      expect(thrown).toMatchObject({ toolName });
+    },
+  );
+
   it("maps Pi's unmapped native powershell tool to a custom tool (D15)", () => {
     const input = sdkInput({
       toolName: "powershell",
@@ -227,7 +255,9 @@ describe("Pi's mapping onto operations", () => {
         throw new Error(`${toolName} owned elsewhere is not a custom tool`);
       const profile = policyConfig.profiles["builtin:default"];
       if (profile === undefined) throw new Error("builtin:default is missing");
+      // Without path annotations, no path is decided: nothing needs loading.
       const decided = decideCustomToolCall({
+        pathState: emptyPathPolicyState(),
         toolName: operation.toolName,
         input: operation.input,
         policy: profile.policy,

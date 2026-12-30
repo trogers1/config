@@ -1,7 +1,7 @@
 import { expandHome } from "./canonicalPath";
 import fs from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
+import type { RuntimeInputs } from "./runtimeInputs";
 
 export const maximumPromptFileBytes = 256 * 1024;
 export const promptFileCreationMode = 0o666;
@@ -46,10 +46,11 @@ function errorCode({ error }: { readonly error: unknown }): unknown {
 
 export function resolveUserPromptFilePath({
   declaredPath,
-  home = homedir(),
+  home,
 }: {
   readonly declaredPath: string;
-  readonly home?: string;
+  /** The session's home a `~/` prompt file expands under. */
+  readonly home: RuntimeInputs["home"];
 }): string {
   if (declaredPath.startsWith("~/"))
     return expandHome({ value: declaredPath, home });
@@ -158,12 +159,15 @@ export function validatePromptFile({
   profile,
   declaredPath,
   allowMissing,
+  home,
 }: {
   readonly profile: string;
   readonly declaredPath: string;
   readonly allowMissing: boolean;
+  /** The session's home a `~/` prompt file expands under. */
+  readonly home: RuntimeInputs["home"];
 }): PromptFileValidation {
-  const resolvedPath = resolveUserPromptFilePath({ declaredPath });
+  const resolvedPath = resolveUserPromptFilePath({ declaredPath, home });
   try {
     return existingPromptFile({ profile, declaredPath, resolvedPath });
   } catch (error) {
@@ -254,17 +258,20 @@ export function readRuntimePromptFile({
   declaredPath,
   allowPackageRelative,
   packageRoot,
+  home,
 }: {
   readonly profile: string;
   readonly declaredPath: string;
   readonly allowPackageRelative: boolean;
   readonly packageRoot: string;
+  /** The session's home a `~/` prompt file expands under. */
+  readonly home: RuntimeInputs["home"];
 }): string {
   const resolvedPath =
     allowPackageRelative &&
     !declaredPath.startsWith("~/") &&
     !path.isAbsolute(declaredPath)
       ? path.resolve(packageRoot, declaredPath)
-      : resolveUserPromptFilePath({ declaredPath });
+      : resolveUserPromptFilePath({ declaredPath, home });
   return readVerifiedPromptFile({ profile, resolvedPath }).trim();
 }

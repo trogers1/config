@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "version",
+        "argv",
+        "cwd",
+        "sessionRoot",
+        "home",
+        "logTag",
+        "filesystem",
+        "allowAppleEvents",
+        "allowMachLookup",
+        "env",
+        "network"
+      ],
+      "properties": {
+        "version": { "type": "number", "const": 1 },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "type": "string",
+              "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "sessionRoot": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "home": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "logTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9+/=_-]+$"
+        },
+        "filesystem": {
+          "type": "object",
+          "required": [
+            "readAllowRoots",
+            "readDenyRoots",
+            "writeAllowRoots",
+            "writeDenyRoots"
+          ],
+          "properties": {
+            "readAllowRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "readDenyRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "writeAllowRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "writeDenyRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "allowAppleEvents": { "type": "boolean" },
+        "allowMachLookup": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF*]+$"
+          },
+          "uniqueItems": true
+        },
+        "env": {
+          "type": "object",
+          "required": ["TMPDIR", "SANDBOX_RUNTIME", "JAVA_TOOL_OPTIONS"],
+          "properties": {
+            "TMPDIR": {
+              "type": "string",
+              "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+            },
+            "SANDBOX_RUNTIME": { "type": "string", "const": "1" },
+            "JAVA_TOOL_OPTIONS": {
+              "type": "string",
+              "pattern": "^[^\\u0000\\uD800-\\uDFFF]*-Djava\\.net\\.preferIPv4Stack=true[^\\u0000\\uD800-\\uDFFF]*$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "network": {
+          "type": "object",
+          "required": ["mode", "allowLocalBinding"],
+          "properties": {
+            "mode": { "type": "string", "const": "deny" },
+            "allowLocalBinding": { "type": "boolean", "const": true }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "version",
+        "argv",
+        "cwd",
+        "sessionRoot",
+        "home",
+        "logTag",
+        "filesystem",
+        "allowAppleEvents",
+        "allowMachLookup",
+        "env",
+        "network"
+      ],
+      "properties": {
+        "version": { "type": "number", "const": 1 },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "type": "string",
+              "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "sessionRoot": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "home": {
+          "type": "string",
+          "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+        },
+        "logTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9+/=_-]+$"
+        },
+        "filesystem": {
+          "type": "object",
+          "required": [
+            "readAllowRoots",
+            "readDenyRoots",
+            "writeAllowRoots",
+            "writeDenyRoots"
+          ],
+          "properties": {
+            "readAllowRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "readDenyRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "writeAllowRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            },
+            "writeDenyRoots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "allowAppleEvents": { "type": "boolean" },
+        "allowMachLookup": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000\\uD800-\\uDFFF*]+$"
+          },
+          "uniqueItems": true
+        },
+        "env": {
+          "type": "object",
+          "required": ["TMPDIR", "SANDBOX_RUNTIME"],
+          "properties": {
+            "TMPDIR": {
+              "type": "string",
+              "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+            },
+            "SANDBOX_RUNTIME": { "type": "string", "const": "1" }
+          },
+          "additionalProperties": false
+        },
+        "network": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["mode", "allowLocalBinding"],
+              "properties": {
+                "mode": { "type": "string", "const": "allow" },
+                "allowLocalBinding": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["mode", "allowLocalBinding"],
+              "properties": {
+                "mode": { "type": "string", "const": "deny" },
+                "allowLocalBinding": { "type": "boolean", "const": false }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

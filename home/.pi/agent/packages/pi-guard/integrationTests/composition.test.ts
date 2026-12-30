@@ -2,13 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBashCommand } from "../modules/core.lib";
+import { decideBashCommand } from "./support/decideBashCommand";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
 import type {
   ProfilePolicy,
   ProtectedPathRule,
 } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 const temporaryDirectories: string[] = [];
 
@@ -35,7 +36,7 @@ const minimalPaths: Pick<ProfilePolicy, "readPaths" | "writePaths"> = {
 describe("profile composition", () => {
   it("multi-extends folds left-to-right so the rightmost parent wins on conflicts", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           left: {
@@ -70,7 +71,7 @@ describe("profile composition", () => {
 
   it("fold-is-concatenation: extending read-only then default re-opens bash to ask", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           reopened: {
@@ -92,7 +93,7 @@ describe("profile composition", () => {
 
   it("unions and deduplicates runtime requirements through three profile layers", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "test-workflow": {
@@ -129,7 +130,7 @@ describe("profile composition", () => {
 
   it("transform:deny-asks converts every ordinary ask to deny", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "worker-like": {
@@ -152,7 +153,7 @@ describe("profile composition", () => {
 
   it("transform:allow-asks converts every ordinary ask to allow", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "auto-approve": {
@@ -175,7 +176,7 @@ describe("profile composition", () => {
 
   it("transform:ask-all converts every ordinary allow to ask", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           paranoid: {
@@ -198,7 +199,7 @@ describe("profile composition", () => {
 
   it("transform:deny-all converts every ordinary decision to deny", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           paranoid: {
@@ -242,7 +243,7 @@ describe("profile composition", () => {
       { pattern: "**/.env*", decision: "deny" },
     ];
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           parent: {
@@ -269,7 +270,7 @@ describe("profile composition", () => {
 
   it("empty transforms arrays are accepted as a no-op", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           unchanged: {
@@ -292,7 +293,7 @@ describe("profile composition", () => {
 
   it("transform:deny-asks transforms inherited rules but preserves profile overrides to bash, path, and custom-tool rules", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "worker-like": {
@@ -339,7 +340,7 @@ describe("profile composition", () => {
 
   it("transform order is applied left-to-right", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           ordered: {
@@ -364,7 +365,7 @@ describe("profile composition", () => {
   it("unknown transform names fail loudly with a path to the bad entry", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             invalid: {
@@ -382,7 +383,7 @@ describe("profile composition", () => {
   it("empty extends arrays fail validation", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             invalid: {
@@ -405,7 +406,7 @@ describe("profile composition", () => {
       .mockImplementation(() => undefined);
 
     loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "override-status": {

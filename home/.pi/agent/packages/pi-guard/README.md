@@ -298,10 +298,11 @@ local fallback, including `onUnavailable: "warn"`. This does not remove explicit
 warn fallback for requests evaluated while the backend was already unavailable,
 and it does not relax dynamic-path or command-approval checks.
 
-The sandbox applies only to Bash execution. Pi's in-process `read`, `grep`,
-`find`, `ls`, `write`, and `edit` tools, custom tools, and other extensions
-remain outside this process boundary and continue through the ordinary
-permission gate.
+The sandbox applies only to Bash execution. Pi's in-process `read`, `find`,
+`ls`, `write`, and `edit` tools, custom tools, and other extensions remain
+outside this process boundary and continue through the ordinary permission
+gate. Pi's in-process `grep` tool is blocked in every profile; search with
+Bash `rg`, which receives the protected-path exclusions.
 
 See [the sandbox guide](docs/sandbox.md) for configuration, `network` posture,
 filesystem derivation, protected-path waivers, coverage reporting, lifecycle,
@@ -311,7 +312,8 @@ and operational limits.
 
 This package does not change Pi's active tool set. Pi's defaults remain in
 place, so `read`, `bash`, `edit`, and `write` are active while the optional
-`grep`, `find`, and `ls` tools remain inactive unless you enable them.
+`grep`, `find`, and `ls` tools remain inactive unless you enable them. Guard
+blocks `grep` even when it is enabled.
 Profile switches and configuration reloads preserve the current selection.
 
 If an active read tool should not be usable, deny its paths in your custom
@@ -327,8 +329,8 @@ without weakening the others:
         {
           "pattern": "**",
           "decision": "deny",
-          "contexts": ["grep"],
-          "guidance": "The grep tool is disabled here; search with Bash ripgrep instead.",
+          "contexts": ["find"],
+          "guidance": "The find tool is disabled here; list files with ls instead.",
         },
       ],
     },
@@ -576,8 +578,8 @@ it; inherited asks were already decided by the transform.
 
 ## Decision log and posture audit
 
-The gate records every decision it makes on a remaining ASK: posture
-decisions, your answers to prompts (allow once, deny, a saved allow rule, a
+In a Pi session, the gate records every decision it makes on a remaining ASK
+(the daemon keeps its own audit log instead): posture decisions, your answers to prompts (allow once, deny, a saved allow rule, a
 saved deny rule), and denials in sessions without a UI. An answer that a profile or posture change
 made stale is not recorded; the re-checked request is. Each record names the
 session, its session file and turn, the tool call, the launching session for a
@@ -1113,8 +1115,8 @@ load and execute the tests; the agent-facing permission gate remains in force.
 `builtin:tests-only` retains the
 default read policy and limits dedicated edits/writes and analyzable Bash
 filesystem references to those test paths and `/tmp` scratch output; its Bash
-denial guidance steers inspection to the dedicated `read`, `grep`, `find`, and
-`ls` tools.
+denial guidance steers inspection to the dedicated `read`, `find`, and `ls`
+tools, and content searches to Bash `rg`.
 
 Bash output redirection targets use the same `writePaths` rules and `bash`
 context as every other Bash path. Absolute and relative targets use the same
@@ -1123,26 +1125,23 @@ distinguish dedicated mutations from Bash access.
 
 The standard profiles configure `.env*` files and directories as protected and
 `.env.template` as an explicit exception. Search safeguards are derived from the
-active profile rather than hard-coded to `.env`: the built-in `grep` tool
-combines all configured protected patterns into one exclusion glob, while Bash
-`rg`/`ripgrep` receives one `--iglob` exclusion each, placed after the caller's
-own globs and before any `--` that ends rg's options (`--iglob` exclusions also
+active profile rather than hard-coded to `.env`: Bash `rg`/`ripgrep` receives
+one `--iglob` exclusion per protected pattern, placed after the caller's own globs and before any `--` that ends rg's options (`--iglob` exclusions also
 override a caller's `--iglob` and hide other letter cases). ripgrep matches a
 glob against each file's path as it reports it, so a `**/…` pattern is passed as
 written and an absolute, `~` or relative pattern is re-spelled under each search
 root, from the cwd the command's `cd`s lead to (for example, a `~/Code/secret/**`
 rule becomes `secret/**` for `cd ~/Code && rg key`). Guard reads rg's options as
 rg 15 does to tell search paths from patterns and option values, and escapes
-glob characters in path text. Relative rules are anchored where the gate
-anchors them: the session's cwd for Bash, the startup directory for the `grep`
-tool, whose path Guard resolves as Pi does (below). A search whose cwd Guard
-cannot determine asks (after `pushd`, `popd` or `builtin cd`, for example). A
-search is denied with guidance when one of its paths does not exist yet (it may be created earlier in the same command), when
+glob characters in path text. Relative rules are anchored at the session's cwd,
+where the gate anchors them for Bash. A search whose cwd Guard cannot determine
+asks (after `pushd`, `popd` or `builtin cd`, for example). A search is denied with guidance when one of its
+paths does not exist yet (it may be created earlier in the same command), when
 a preceding `cd` would fail, when a path is spelled with `.`, `..` or repeated
 `/` segments, or when an expansion before `--` hides where rg's options end.
-Pi's built-in `grep`
-accepts only one glob, so an include glob that could overlap a protected path
-is denied with guidance to use Bash `rg` instead. For example,
+Pi's built-in `grep` tool is blocked in every profile: it runs in-process,
+outside the sandbox, and accepts only one glob, which would replace these
+exclusions. Its denial points to Bash `rg` instead. For example,
 `rg --glob '**/*.ts' 'PATTERN' .` retains the caller's TypeScript filter and
 receives protected exclusions afterward, so those exclusions cannot be
 re-included. Exceptions are not injected as positive globs — ripgrep treats any
@@ -1185,7 +1184,8 @@ explicit filesystem operand, and redirection still receives its normal policy
 checks. Separately, unsupported reader compositions—such as unbounded globs,
 substitutions, loops, `xargs`, `eval`, and shell-interpreter `-c` forms—may be
 rejected directly when they cannot be analyzed safely. Use Pi's dedicated
-`read`, `grep`, or `find` tools when broader read behavior is needed.
+`read` or `find` tools, or Bash `rg` for content searches, when broader read
+behavior is needed.
 
 These checks are guardrails against accidental exposure, not a kernel-complete
 filesystem boundary for arbitrary process execution. Keep secrets unavailable to

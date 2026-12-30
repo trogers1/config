@@ -1,18 +1,84 @@
 import path from "node:path";
-import { expandHome, HomeDirectoryError } from "../canonicalPath";
+import {
+  canonicalPath,
+  expandHome,
+  floorComparablePath,
+  guardRoots,
+  HomeDirectoryError,
+  isAncestorOf,
+  isEqualOrUnder,
+  PathResolutionError,
+} from "../canonicalPath";
 import type {
+  DurableDecision,
+  PathContext,
   ProfilePolicy,
   Rule,
   SandboxConfig,
   WritePathRule,
 } from "../policyHelpers";
-import type { CoverageReport, SandboxPathRule, SandboxSpec } from "./types";
+import { credentialWaiverReason } from "../protectedPaths";
+import type { RuntimeInputs } from "../runtimeInputs";
+import { isCredentialFloorRule } from "../shell/pathPolicy";
+import type { ExecPolicy, ExecSpec } from "./execSpec";
+
+export type SandboxRuleSource =
+  "profile" | "protected" | "subagent" | "sandbox";
+
+export type SandboxPathRule = {
+  pattern: string;
+  decision: DurableDecision;
+  context: PathContext | "any";
+  source: SandboxRuleSource;
+  guidance?: string;
+};
+
+/**
+ * The roots an `ExecSpec` carries, derived from it so they cannot drift, plus
+ * what translation alone needs. Mutable, because the session adds to them
+ * after translating; `ExecPolicy`'s own roots are readonly.
+ */
+export type SandboxFilesystemSpec = {
+  startupCwd: string;
+  scopeRoots: string[];
+} & { [Roots in keyof ExecSpec["filesystem"]]: string[] };
+
+export type SandboxSpec = {
+  profile: string;
+  network: ExecPolicy["network"];
+  /** Permit local Unix-domain and loopback listeners without external network access. */
+  allowLocalBinding: boolean;
+  /** Permit macOS Apple Events and LaunchServices handoffs (for example `open`). */
+  allowAppleEvents: boolean;
+  /** Audited exact Mach services selected by runtime-bearing rule sets. */
+  allowMachLookup?: readonly string[];
+  filesystem: SandboxFilesystemSpec;
+  readRules: SandboxPathRule[];
+  writeRules: SandboxPathRule[];
+};
+
+export type CoverageItem = {
+  pattern: string;
+  source: string;
+  reason?: string;
+};
+
+export type CoverageReport = {
+  uncoveredRestrictions: CoverageItem[];
+  waivedRestrictions: CoverageItem[];
+  untranslatedAllows: CoverageItem[];
+  noKernelMeaning: CoverageItem[];
+};
 
 export type SandboxTranslationResult =
   | { kind: "active"; spec: SandboxSpec; report: CoverageReport }
   | { kind: "unavailable"; reason: string; report: CoverageReport };
 
-type CompiledPath = { roots: string[] };
+/** `pattern` with `~` expanded, alongside the roots SRT enforces. */
+type CompiledPath = { expanded: string; roots: string[] };
+
+/** Characters that make a path, or one of its segments, a glob. */
+const sandboxGlobCharacters = /[*?[\]]/;
 
 /**
  * `pattern` with `~` expanded, or why it cannot be: a home that is not
@@ -21,11 +87,13 @@ type CompiledPath = { roots: string[] };
  */
 function expandedSandboxPattern({
   pattern,
+  home,
 }: {
   readonly pattern: string;
+  readonly home: RuntimeInputs["home"];
 }): string | { reason: string } {
   try {
-    return expandHome({ value: pattern });
+    return expandHome({ value: pattern, home });
   } catch (error) {
     if (error instanceof HomeDirectoryError) return { reason: error.message };
     throw error;
@@ -38,12 +106,19 @@ function expandedSandboxPattern({
  * descendant match explicitly: SRT otherwise strips the suffix while
  * preparing the platform-specific policy.
  */
-function compilePath(
-  pattern: string,
-  startupCwd: string,
-): CompiledPath | { reason: string } {
+function compilePath({
+  pattern,
+  cwd,
+  home,
+}: {
+  readonly pattern: string;
+  /** The working directory relative patterns resolve against. */
+  readonly cwd: string;
+  /** The session's home `~` expands to. */
+  readonly home: RuntimeInputs["home"];
+}): CompiledPath | { reason: string } {
   if (!pattern.trim()) return { reason: "empty path pattern" };
-  const expanded = expandedSandboxPattern({ pattern });
+  const expanded = expandedSandboxPattern({ pattern, home });
   if (typeof expanded !== "string") return expanded;
 
   // SRT's Linux implementation silently drops globbed write restrictions.
@@ -51,32 +126,175 @@ function compilePath(
   // either expose existing matches or block unrelated future paths. Keep
   // macOS support, where SRT has native glob enforcement, but make Linux
   // profiles fail closed unless the profile explicitly waives that deny.
-  if (process.platform === "linux" && /[*?\[\]]/.test(expanded)) {
+  if (process.platform === "linux" && sandboxGlobCharacters.test(expanded)) {
     return {
       reason:
         "Linux sandbox backend cannot enforce glob path patterns exactly; use a literal path or an explicit protected-path waiver",
     };
   }
 
-  if (expanded === "*" || expanded === "**") return { roots: [startupCwd] };
+  if (expanded === "*" || expanded === "**") return { expanded, roots: [cwd] };
 
   const descendantSuffix = "/**";
   const withoutDescendants = expanded.endsWith(descendantSuffix)
     ? expanded.slice(0, -descendantSuffix.length)
     : expanded;
-  const hasGlobPrefix = /[*?\[\]]/.test(withoutDescendants);
+  const hasGlobPrefix = sandboxGlobCharacters.test(withoutDescendants);
   const runtimePattern = hasGlobPrefix
     ? expanded.endsWith(descendantSuffix)
       ? `${expanded}/*`
       : expanded
     : withoutDescendants;
-  return { roots: [path.resolve(startupCwd, runtimePattern)] };
+  return { expanded, roots: [path.resolve(cwd, runtimePattern)] };
 }
 
 function isCompiledPath(
   value: ReturnType<typeof compilePath>,
 ): value is CompiledPath {
   return "roots" in value;
+}
+
+const guardFloorReadAllowReason =
+  "the Guard-path floor denies reads of Guard's own paths in the kernel, and a read allow that can reach them would override that deny";
+
+/**
+ * Whether a protected read allow could re-open a Guard root. SRT lets a
+ * read allow beat a deny, so the floor's deny cannot hold against it.
+ * A glob is judged by its literal prefix (the segments before the first
+ * one containing a wildcard): the allow can reach a Guard root when that
+ * prefix is equal to, under, or above one. A literal path only reaches a
+ * root it is equal to or under; a literal ancestor is safe, because SRT
+ * re-emits the nested literal deny. A prefix that cannot be canonicalized
+ * (a looping link, say) counts as reaching one, so the allow fails closed.
+ */
+function readAllowReachesGuardRoot({
+  expanded,
+  cwd,
+  guardPaths,
+}: {
+  /** The allow's pattern with `~` already expanded by `compilePath`. */
+  readonly expanded: CompiledPath["expanded"];
+  readonly cwd: string;
+  readonly guardPaths: RuntimeInputs["guardPaths"];
+}): boolean {
+  const segments = path.resolve(cwd, expanded).split(path.sep);
+  const wildcardAt = segments.findIndex((segment) =>
+    sandboxGlobCharacters.test(segment),
+  );
+  const isGlob = wildcardAt !== -1;
+  const prefix =
+    (isGlob ? segments.slice(0, wildcardAt) : segments).join(path.sep) ||
+    path.sep;
+  let canonicalPrefix: string;
+  try {
+    canonicalPrefix = canonicalPath({ filePath: prefix });
+  } catch (error) {
+    if (error instanceof PathResolutionError) return true;
+    throw error;
+  }
+  const roots = guardRoots({ guardPaths });
+  return [prefix, canonicalPrefix].some((candidate) =>
+    roots.some(
+      (root) =>
+        isEqualOrUnder({ candidate, root }) ||
+        (isGlob && isAncestorOf({ ancestor: candidate, root })),
+    ),
+  );
+}
+
+const credentialFloorReadAllowReason =
+  "the credential floor denies reads of Pi's auth.json in the kernel, and a read allow that can match it would override that deny";
+
+/**
+ * SRT's glob-to-regex translation (`*` and `?` stay in a segment, `**`
+ * crosses them), matched case-insensitively so it errs toward a match on
+ * a case-insensitive filesystem.
+ */
+function sandboxGlobRegex({ glob }: { readonly glob: string }): RegExp {
+  const source = glob
+    .replace(/[.^$+{}()|\\]/g, "\\$&")
+    .replace(/\[([^\]]*?)$/g, "\\[$1")
+    .replace(/\*\*\//g, "\u0000")
+    .replace(/\*\*/g, "\u0001")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0000/g, "(.*/)?")
+    .replace(/\u0001/g, ".*");
+  return new RegExp(`^${source}$`, "i");
+}
+
+/**
+ * Whether `glob` matches `candidate` as spelled or, on darwin, with both
+ * folded as the floor folds paths. Both are tried because folding can turn
+ * one character into several, which `?` would then miss. Only the glob's
+ * non-ASCII runs are folded: lowercasing an ASCII range such as `[A-_]`
+ * would invert it. A class holding a non-ASCII character counts as `**`: it
+ * can fold to several characters, and a range can include `/`.
+ */
+function sandboxGlobMatches({
+  glob,
+  candidate,
+}: {
+  readonly glob: string;
+  readonly candidate: string;
+}): boolean {
+  if (sandboxGlobRegex({ glob }).test(candidate)) return true;
+  if (process.platform !== "darwin") return false;
+  const folded = glob
+    .normalize("NFC")
+    .replace(/\[[^\]]*[^ -~\]][^\]]*\]/g, "**")
+    .replace(/[^ -~]+/g, (run) => floorComparablePath({ filePath: run }));
+  return sandboxGlobRegex({ glob: folded }).test(
+    floorComparablePath({ filePath: candidate }),
+  );
+}
+
+/**
+ * Whether a protected read allow could match one of `credentialFiles` (the
+ * credential floor's denies, spelled and canonical). Unlike a Guard root,
+ * a credential is one file, so a glob is matched against it rather than
+ * judged by its prefix: `<dir>/auth.json*`, `<dir>/**` or `**\/auth.json`
+ * match, while the shipped `**\/.env.example` does not. The glob is
+ * tried as spelled and with its literal prefix canonicalized; a literal
+ * reaches a file it equals. A prefix that cannot be canonicalized counts as
+ * a match, so the allow fails closed.
+ */
+function readAllowMatchesCredential({
+  expanded,
+  cwd,
+  credentialFiles,
+}: {
+  readonly expanded: CompiledPath["expanded"];
+  readonly cwd: string;
+  readonly credentialFiles: readonly string[];
+}): boolean {
+  if (credentialFiles.length === 0) return false;
+  const resolved = path.resolve(cwd, expanded);
+  const segments = resolved.split(path.sep);
+  const wildcardAt = segments.findIndex((segment) =>
+    sandboxGlobCharacters.test(segment),
+  );
+  const prefixEnd = wildcardAt === -1 ? segments.length : wildcardAt;
+  const prefix = segments.slice(0, prefixEnd).join(path.sep) || path.sep;
+  const rest = segments.slice(prefixEnd).join(path.sep);
+  let canonicalPrefix: string;
+  try {
+    canonicalPrefix = canonicalPath({ filePath: prefix });
+  } catch (error) {
+    if (error instanceof PathResolutionError) return true;
+    throw error;
+  }
+  const globs = [
+    resolved,
+    rest ? path.join(canonicalPrefix, rest) : canonicalPrefix,
+  ];
+  return globs.some((glob) =>
+    credentialFiles.some((candidate) =>
+      wildcardAt === -1
+        ? isEqualOrUnder({ candidate: glob, root: candidate })
+        : sandboxGlobMatches({ glob, candidate }),
+    ),
+  );
 }
 
 function emptyReport(): CoverageReport {
@@ -110,7 +328,8 @@ function isBashWriteRule(rule: WritePathRule): boolean {
   return !rule.contexts?.length || rule.contexts.includes("bash");
 }
 
-function normalizeRoots(roots: string[]): string[] {
+/** `roots` resolved, without repeats, in sorted order. */
+export function normalizeRoots(roots: string[]): string[] {
   return [...new Set(roots.map((root) => path.resolve(root)))].sort();
 }
 
@@ -193,12 +412,24 @@ function sandboxConfig(
  * unrepresentable deny/ask is a fail-closed coverage gap; an unrepresentable
  * allow remains denied by the kernel and is reported as a compatibility cost.
  */
-export function translatePolicy(
-  policy: ProfilePolicy,
-  profileName: string,
-  startupCwd = process.cwd(),
-  subagentScopes: readonly Rule[] = [],
-): SandboxTranslationResult {
+export function translatePolicy({
+  policy,
+  profileName,
+  workingDirectory,
+  home,
+  guardPaths,
+  subagentScopes = [],
+}: {
+  readonly policy: ProfilePolicy;
+  readonly profileName: string;
+  /** The directory Bash runs in, which relative patterns resolve against. */
+  readonly workingDirectory: string;
+  /** The session's home `~` expands to. */
+  readonly home: RuntimeInputs["home"];
+  /** Guard's own paths: protected read allows that reach them are skipped. */
+  readonly guardPaths: RuntimeInputs["guardPaths"];
+  readonly subagentScopes?: readonly Rule[];
+}): SandboxTranslationResult {
   const sandbox = sandboxConfig(policy.sandbox);
   const report = emptyReport();
   if (!sandbox) {
@@ -209,7 +440,7 @@ export function translatePolicy(
     };
   }
 
-  const cwd = path.resolve(startupCwd);
+  const cwd = path.resolve(workingDirectory);
   const protectedRules = policy.protectedPathRules ?? [];
   if (hasUnrepresentableProtectedPrecedence(protectedRules)) {
     report.uncoveredRestrictions.push({
@@ -246,10 +477,25 @@ export function translatePolicy(
     });
   }
 
+  const credentialFiles = protectedRules
+    .filter((rule) => isCredentialFloorRule({ rule }))
+    .map(({ pattern }) => pattern);
+  // The credential floor is absolute (F11): no waiver lifts it. The loader
+  // rejects one that names a known credential; this also covers the agent
+  // directories a client reports.
+  const waivers = sandbox.kernelUnenforcedProtectedPaths ?? [];
+  for (const pattern of waivers)
+    if (credentialFiles.includes(pattern))
+      report.noKernelMeaning.push({
+        pattern,
+        source: "sandbox",
+        reason: `waiver ignored: ${credentialWaiverReason}`,
+      });
   for (const rule of protectedRules) {
     if (
       rule.decision === "deny" &&
-      isWaived(rule.pattern, sandbox.kernelUnenforcedProtectedPaths ?? [])
+      !credentialFiles.includes(rule.pattern) &&
+      isWaived(rule.pattern, waivers)
     ) {
       report.waivedRestrictions.push({
         pattern: rule.pattern,
@@ -258,7 +504,7 @@ export function translatePolicy(
       continue;
     }
 
-    const compiled = compilePath(rule.pattern, cwd);
+    const compiled = compilePath({ pattern: rule.pattern, cwd, home });
     if (!isCompiledPath(compiled)) {
       if (rule.decision === "allow") {
         addUntranslatedAllow(
@@ -292,6 +538,36 @@ export function translatePolicy(
         guidance: rule.guidance,
       });
     } else if (rule.decision === "allow") {
+      if (
+        readAllowReachesGuardRoot({
+          expanded: compiled.expanded,
+          cwd,
+          guardPaths,
+        })
+      ) {
+        addUntranslatedAllow(
+          report,
+          rule.pattern,
+          "protected",
+          guardFloorReadAllowReason,
+        );
+        continue;
+      }
+      if (
+        readAllowMatchesCredential({
+          expanded: compiled.expanded,
+          cwd,
+          credentialFiles,
+        })
+      ) {
+        addUntranslatedAllow(
+          report,
+          rule.pattern,
+          "protected",
+          credentialFloorReadAllowReason,
+        );
+        continue;
+      }
       // SRT's read allow exceptions take precedence over deny. A protected
       // allow never grants write access; ordinary Bash write rules must do so.
       readAllowRoots.push(...compiled.roots);
@@ -307,7 +583,7 @@ export function translatePolicy(
 
   for (const rule of policy.writePaths ?? []) {
     if (!isBashWriteRule(rule)) continue;
-    const compiled = compilePath(rule.pattern, cwd);
+    const compiled = compilePath({ pattern: rule.pattern, cwd, home });
     if (!isCompiledPath(compiled)) {
       if (rule.decision === "allow") {
         addUntranslatedAllow(report, rule.pattern, "profile", compiled.reason);
@@ -342,7 +618,7 @@ export function translatePolicy(
   }
 
   for (const pattern of sandbox.extraWritePaths ?? []) {
-    const compiled = compilePath(pattern, cwd);
+    const compiled = compilePath({ pattern, cwd, home });
     if (!isCompiledPath(compiled)) {
       addUntranslatedAllow(report, pattern, "sandbox", compiled.reason);
     } else {
@@ -357,7 +633,7 @@ export function translatePolicy(
     }
   }
   for (const pattern of sandbox.extraDenyReadPaths ?? []) {
-    const compiled = compilePath(pattern, cwd);
+    const compiled = compilePath({ pattern, cwd, home });
     if (!isCompiledPath(compiled)) {
       addUncovered(report, pattern, "sandbox", compiled.reason);
       missingRestriction = true;
@@ -372,7 +648,7 @@ export function translatePolicy(
     }
   }
   for (const pattern of sandbox.extraDenyWritePaths ?? []) {
-    const compiled = compilePath(pattern, cwd);
+    const compiled = compilePath({ pattern, cwd, home });
     if (!isCompiledPath(compiled)) {
       addUncovered(report, pattern, "sandbox", compiled.reason);
       missingRestriction = true;
@@ -393,9 +669,9 @@ export function translatePolicy(
     // root must not erase a parent ask and expose other policy-allowed paths.
     const preauthorized = roots.every(
       (ask) =>
-        !/[*?\[\]]/.test(ask) &&
+        !sandboxGlobCharacters.test(ask) &&
         extraWriteRoots.some(
-          (extra) => !/[*?\[\]]/.test(extra) && isWithin(ask, extra),
+          (extra) => !sandboxGlobCharacters.test(extra) && isWithin(ask, extra),
         ),
     );
     if (preauthorized) {
@@ -422,7 +698,7 @@ export function translatePolicy(
   if (scopeRoots) {
     for (const rule of subagentScopes) {
       if (rule.decision !== "allow") continue;
-      const compiled = compilePath(rule.pattern, cwd);
+      const compiled = compilePath({ pattern: rule.pattern, cwd, home });
       if (!isCompiledPath(compiled)) {
         addUncovered(report, rule.pattern, "subagent", compiled.reason);
         missingRestriction = true;
@@ -480,27 +756,23 @@ export function translatePolicy(
     return true;
   });
 
-  return {
-    kind: "active",
-    report,
-    spec: {
-      profile: profileName,
-      network: sandbox.network,
-      // Sandboxed macOS Go clients require trustd to validate TLS. Network
-      // access is therefore the single policy control for this relaxation.
-      enableWeakerNetworkIsolation: sandbox.network === "allow",
-      allowLocalBinding: sandbox.allowLocalBinding ?? false,
-      allowAppleEvents: sandbox.allowAppleEvents ?? false,
-      filesystem: {
-        startupCwd: cwd,
-        readAllowRoots: normalizeRoots(readAllowRoots),
-        readDenyRoots: normalizeRoots(readDenyRoots),
-        writeAllowRoots: writable,
-        writeDenyRoots: effectiveWriteDenies,
-        scopeRoots: scopeRoots ? normalizeRoots(scopeRoots) : [],
-      },
-      readRules,
-      writeRules,
+  const spec: SandboxSpec = {
+    profile: profileName,
+    network: sandbox.network,
+    allowLocalBinding: sandbox.allowLocalBinding ?? false,
+    allowAppleEvents: sandbox.allowAppleEvents ?? false,
+    filesystem: {
+      startupCwd: cwd,
+      readAllowRoots: normalizeRoots(readAllowRoots),
+      readDenyRoots: normalizeRoots(readDenyRoots),
+      writeAllowRoots: writable,
+      writeDenyRoots: effectiveWriteDenies,
+      scopeRoots: scopeRoots ? normalizeRoots(scopeRoots) : [],
     },
+    readRules,
+    writeRules,
   };
+  // The compile-time check that a translated spec is the policy half of an
+  // ExecSpec run: execSpecFor takes it as-is.
+  return { kind: "active", report, spec: spec satisfies ExecPolicy };
 }

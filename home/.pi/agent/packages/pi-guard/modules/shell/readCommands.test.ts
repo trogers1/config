@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { splitShellCommands } from "./parse";
+import { emptyPathPolicyState } from "./pathPolicy";
 import {
   parseReadCommand,
   readCommandDenialReasons,
   validateReadCommands,
 } from "./readCommands";
 
+// No rule here expands `~`, so nothing needs a loaded session home.
+const pathState = emptyPathPolicyState();
+
+function parse({ command }: { command: string }) {
+  return parseReadCommand({ pathState, command });
+}
+
 function validate({ command }: { command: string }): string | undefined {
   return validateReadCommands({
+    pathState,
     command,
     commandSegments: splitShellCommands(command),
   });
@@ -21,13 +30,11 @@ const quotedCommitCommand = [
 
 describe("shell read commands", () => {
   it("collects concrete file operands", () => {
-    expect(parseReadCommand({ command: "head -n 20 README.md" })).toEqual({
+    expect(parse({ command: "head -n 20 README.md" })).toEqual({
       status: "safe",
       paths: ["README.md"],
     });
-    expect(
-      parseReadCommand({ command: "sed -n '1,20p' src/example.ts" }),
-    ).toEqual({
+    expect(parse({ command: "sed -n '1,20p' src/example.ts" })).toEqual({
       status: "safe",
       paths: ["src/example.ts"],
     });
@@ -37,24 +44,20 @@ describe("shell read commands", () => {
     "parses %s decimal shorthand without losing operands",
     (reader) => {
       for (const count of ["-0", "-1", "-100", "-00100"]) {
-        expect(parseReadCommand({ command: `${reader} ${count}` })).toEqual({
+        expect(parse({ command: `${reader} ${count}` })).toEqual({
           status: "stdin-only",
         });
-        expect(
-          parseReadCommand({ command: `${reader} ${count} first second` }),
-        ).toEqual({
+        expect(parse({ command: `${reader} ${count} first second` })).toEqual({
           status: "safe",
           paths: ["first", "second"],
         });
       }
-      expect(parseReadCommand({ command: `${reader} -100 -- -200` })).toEqual({
+      expect(parse({ command: `${reader} -100 -- -200` })).toEqual({
         status: "safe",
         paths: ["-200"],
       });
       for (const count of ["-100x", "-1.5", "--100", "-100k"]) {
-        expect(
-          parseReadCommand({ command: `${reader} ${count}` }),
-        ).toMatchObject({
+        expect(parse({ command: `${reader} ${count}` })).toMatchObject({
           status: "unknown",
         });
       }
@@ -80,19 +83,17 @@ describe("shell read commands", () => {
           ["-", "-100", "--"],
         ]) {
           const command = `${reader} ${options} ${filenames.join(" ")}`;
-          expect(parseReadCommand({ command }), command).toEqual({
+          expect(parse({ command }), command).toEqual({
             status: "safe",
             paths: filenames,
           });
         }
       }
-      expect(
-        parseReadCommand({ command: `${reader} -n 2 -- -100 -- -n` }),
-      ).toEqual({
+      expect(parse({ command: `${reader} -n 2 -- -100 -- -n` })).toEqual({
         status: "safe",
         paths: ["-100", "--", "-n"],
       });
-      expect(parseReadCommand({ command: `${reader} -n 2 -100` })).toEqual({
+      expect(parse({ command: `${reader} -n 2 -100` })).toEqual({
         status: "stdin-only",
       });
     },
@@ -101,7 +102,7 @@ describe("shell read commands", () => {
   it.each(["cat", "nl", "sort", "wc", "file"])(
     "does not give %s numeric shorthand",
     (reader) => {
-      expect(parseReadCommand({ command: `${reader} -100` })).toMatchObject({
+      expect(parse({ command: `${reader} -100` })).toMatchObject({
         status: "unknown",
       });
     },
@@ -119,7 +120,7 @@ describe("shell read commands", () => {
       "exec -a reader /bin/wc README.md",
       "builtin cat README.md",
     ]) {
-      expect(parseReadCommand({ command }), command).toMatchObject({
+      expect(parse({ command }), command).toMatchObject({
         status: "safe",
         paths: ["README.md"],
       });

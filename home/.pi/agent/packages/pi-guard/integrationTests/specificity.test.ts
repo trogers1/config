@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBashCommand, decideCustomTool } from "../modules/core.lib";
+import { decideCustomTool } from "../modules/core.lib";
 import { decideBashPathReferences } from "../modules/shell/pathPolicy";
 import {
   definePolicyConfig,
@@ -17,8 +17,22 @@ import type {
   WritePathRule,
 } from "../modules/policyHelpers";
 import { evaluatePathByPattern } from "../modules/shell/pathPolicy";
+import { decideBashCommand } from "./support/decideBashCommand";
+import { loadGuardFloor } from "./support/loadGuardFloor";
+
+const pathState = loadGuardFloor();
 
 const startupCwd = "/workspace/project";
+
+/** The path stage, deciding from `startupCwd` under the loaded floor. */
+function evaluatePath(
+  request: Omit<
+    Parameters<typeof evaluatePathByPattern>[0],
+    "pathState" | "startupCwd"
+  >,
+) {
+  return evaluatePathByPattern({ pathState, startupCwd, ...request });
+}
 
 function bashProfile(rules: Rule[]): ProfilePolicy {
   return {
@@ -136,13 +150,12 @@ describe("specificity-first rule resolution", () => {
     );
     const absolute = path.resolve(startupCwd, "docs/readme.md");
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        policy.readPaths,
-        "allow",
-        "read",
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: policy.readPaths,
+        defaultDecision: "allow",
+        context: "read",
+      }),
     ).toMatchObject({ decision: "allow" });
   });
 
@@ -156,13 +169,12 @@ describe("specificity-first rule resolution", () => {
     );
     const absolute = path.resolve(startupCwd, "generated/out.ts");
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        policy.writePaths,
-        "allow",
-        "write",
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: policy.writePaths,
+        defaultDecision: "allow",
+        context: "write",
+      }),
     ).toMatchObject({ decision: "allow" });
   });
 
@@ -204,22 +216,20 @@ describe("specificity-first rule resolution", () => {
     const exact = path.resolve(startupCwd, "docs/a.md");
     const tooLong = path.resolve(startupCwd, "docs/ab.md");
     expect(
-      evaluatePathByPattern(
-        exact,
-        startupCwd,
-        policy.readPaths,
-        "deny",
-        "read",
-      ),
+      evaluatePath({
+        requestedPath: exact,
+        rules: policy.readPaths,
+        defaultDecision: "deny",
+        context: "read",
+      }),
     ).toMatchObject({ decision: "allow" });
     expect(
-      evaluatePathByPattern(
-        tooLong,
-        startupCwd,
-        policy.readPaths,
-        "deny",
-        "read",
-      ),
+      evaluatePath({
+        requestedPath: tooLong,
+        rules: policy.readPaths,
+        defaultDecision: "deny",
+        context: "read",
+      }),
     ).toMatchObject({ decision: "deny" });
   });
 
@@ -230,13 +240,12 @@ describe("specificity-first rule resolution", () => {
     );
     const absolute = path.resolve(startupCwd, "docs/[x]/guide.md");
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        policy.readPaths,
-        "deny",
-        "read",
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: policy.readPaths,
+        defaultDecision: "deny",
+        context: "read",
+      }),
     ).toMatchObject({ decision: "allow" });
   });
 
@@ -319,13 +328,12 @@ describe("specificity-first rule resolution", () => {
     const absolute = path.resolve(startupCwd, "docs/guide.md");
 
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        child.readPaths,
-        "ask",
-        "read",
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: child.readPaths,
+        defaultDecision: "ask",
+        context: "read",
+      }),
     ).toMatchObject({ decision: "deny" });
   });
 
@@ -459,33 +467,32 @@ describe("specificity-first rule resolution", () => {
     } satisfies ProfilePolicy;
     const absolute = path.resolve(startupCwd, ".env");
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        policy.readPaths,
-        "allow",
-        "read",
-        policy.protectedPathRules,
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: policy.readPaths,
+        defaultDecision: "allow",
+        context: "read",
+        protectedPathRules: policy.protectedPathRules,
+      }),
     ).toMatchObject({ decision: "deny" });
     expect(
-      evaluatePathByPattern(
-        absolute,
-        startupCwd,
-        policy.writePaths,
-        "allow",
-        "write",
-        policy.protectedPathRules,
-      ),
+      evaluatePath({
+        requestedPath: absolute,
+        rules: policy.writePaths,
+        defaultDecision: "allow",
+        context: "write",
+        protectedPathRules: policy.protectedPathRules,
+      }),
     ).toMatchObject({ decision: "deny" });
     expect(
-      decideBashPathReferences(
-        ["cat .env"],
+      decideBashPathReferences({
+        pathState,
+        commandSegments: ["cat .env"],
         startupCwd,
-        startupCwd,
-        policy,
-        policy.protectedPathRules,
-      ),
+        cwd: startupCwd,
+        activePolicy: policy,
+        protectedPathRules: policy.protectedPathRules,
+      }),
     ).toMatchObject({ decision: "deny" });
   });
 });

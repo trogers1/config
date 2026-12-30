@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBashCommand } from "../modules/core.lib";
+import { decideBashCommand } from "./support/decideBashCommand";
 import {
   builtinCompositionChains,
   policyConfig as genericPolicyConfig,
@@ -20,6 +20,9 @@ import {
 } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
 import { createExtensionHarness } from "./support/extensionHarness";
+
+/** This process's runtime inputs, read as Guard reads them at load. */
+const piSessionInputs = piRuntimeInputs({});
 
 const temporaryDirectories: string[] = [];
 
@@ -50,7 +53,7 @@ describe("rule-set namespace", () => {
 
   it("ruleset:shell-guards resolves to the shipped guards partial policy", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           guarded: {
@@ -72,7 +75,7 @@ describe("rule-set namespace", () => {
 
   it("ruleset:shell allows basic workspace file operations", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           filesystem: {
@@ -102,7 +105,7 @@ describe("rule-set namespace", () => {
 
   it("ruleset:read-only-shell and ruleset:read-only-path resolve through JSONC", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           comparison: {
@@ -114,10 +117,10 @@ describe("rule-set namespace", () => {
     });
 
     const resolved = config.profiles.comparison.policy;
-    const shell = ruleSetRegistry({ runtime: piRuntimeInputs })[
+    const shell = ruleSetRegistry({ runtime: piSessionInputs })[
       "ruleset:read-only-shell"
     ];
-    const pathPosture = ruleSetRegistry({ runtime: piRuntimeInputs })[
+    const pathPosture = ruleSetRegistry({ runtime: piSessionInputs })[
       "ruleset:read-only-path"
     ];
 
@@ -143,10 +146,10 @@ describe("rule-set namespace", () => {
 
   it("builtin:read-only reuses the shipped read-only rule-set arrays", () => {
     const builtin = genericPolicyConfig.profiles["builtin:read-only"].policy;
-    const shell = ruleSetRegistry({ runtime: piRuntimeInputs })[
+    const shell = ruleSetRegistry({ runtime: piSessionInputs })[
       "ruleset:read-only-shell"
     ];
-    const pathPosture = ruleSetRegistry({ runtime: piRuntimeInputs })[
+    const pathPosture = ruleSetRegistry({ runtime: piSessionInputs })[
       "ruleset:read-only-path"
     ];
 
@@ -193,7 +196,7 @@ describe("rule-set namespace", () => {
 
   it("custom rule sets resolve as partial policies through customruleset: references", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         rulesets: {
           "infra-mutation-deny": {
@@ -225,7 +228,7 @@ describe("rule-set namespace", () => {
     for (const name of ["ruleset:evil", "customruleset:evil"]) {
       expect(() =>
         loadProfileConfig({
-          fallback: genericPolicyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath: writeConfig({
             profiles: {
               [name]: {
@@ -264,7 +267,7 @@ describe("rule-set namespace", () => {
 
   it("carries audited runtime requirements through shipped rule-set composition", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           reviewer: {
@@ -287,7 +290,7 @@ describe("rule-set namespace", () => {
 
   it("preserves inherited requirements through transforms and unions duplicate provenance", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           first: {
@@ -319,7 +322,7 @@ describe("rule-set namespace", () => {
 
   it("preserves hidden built-in workflow requirements through transforms", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           transformed: {
@@ -442,7 +445,7 @@ describe("rule-set namespace", () => {
     ]) {
       expect(() =>
         loadProfileConfig({
-          fallback: genericPolicyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath: writeConfig(document),
         }),
       ).toThrow(/schema validation failed/);
@@ -452,7 +455,7 @@ describe("rule-set namespace", () => {
   it("custom rule sets reject profile fields and unknown references fail loudly", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           rulesets: {
             invalid: {
@@ -473,7 +476,7 @@ describe("rule-set namespace", () => {
 
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             guarded: {
@@ -489,7 +492,7 @@ describe("rule-set namespace", () => {
   it("unknown rule set names fail loudly", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             custom: {
@@ -506,7 +509,7 @@ describe("rule-set namespace", () => {
   it("prototype properties do not resolve as rule sets", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             custom: {
@@ -523,7 +526,7 @@ describe("rule-set namespace", () => {
 
   it("extends can mix builtin profiles and rule sets", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           mixed: {
@@ -546,11 +549,11 @@ describe("rule-set namespace", () => {
 
   it("deps-mutations rule sets are decision twins generated from one table", () => {
     const deny =
-      ruleSetRegistry({ runtime: piRuntimeInputs })[
+      ruleSetRegistry({ runtime: piSessionInputs })[
         "ruleset:deps-mutations-guard"
       ].policy.tools?.bash ?? [];
     const allow =
-      ruleSetRegistry({ runtime: piRuntimeInputs })[
+      ruleSetRegistry({ runtime: piSessionInputs })[
         "ruleset:deps-mutations-allow"
       ].policy.tools?.bash ?? [];
 
@@ -564,7 +567,7 @@ describe("rule-set namespace", () => {
 
   it("deps-mutations-allow opens dependency work while publish stays denied", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           "deps-work": {
@@ -596,7 +599,7 @@ describe("rule-set namespace", () => {
 
   it("deps-mutations-guard restores the standard guarded posture", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           guarded: {
@@ -622,7 +625,7 @@ describe("rule-set namespace", () => {
 
   it("git-write composes commit permissions onto any base", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           committer: {
@@ -651,7 +654,7 @@ describe("rule-set namespace", () => {
 
   it("the TypeScript rule-set registry is the same registry JSONC resolves against", () => {
     expect(ruleSetNames()).toEqual(
-      Object.keys(ruleSetRegistry({ runtime: piRuntimeInputs })),
+      Object.keys(ruleSetRegistry({ runtime: piSessionInputs })),
     );
   });
 
@@ -661,7 +664,7 @@ describe("rule-set namespace", () => {
     "JSONC resolution of %s matches its TypeScript definition",
     (name) => {
       const config = loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             comparison: {
@@ -674,7 +677,7 @@ describe("rule-set namespace", () => {
         }),
       });
       const resolved = config.profiles.comparison.policy;
-      const registered = ruleSetDefinition({ runtime: piRuntimeInputs, name });
+      const registered = ruleSetDefinition({ runtime: piSessionInputs, name });
 
       expect(resolved.tools.bash ?? []).toEqual(
         registered.policy.tools?.bash ?? [],

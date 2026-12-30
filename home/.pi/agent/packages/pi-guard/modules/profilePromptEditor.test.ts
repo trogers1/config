@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createExtensionHarness } from "../integrationTests/support/extensionHarness";
 import { createProfileAuthoringFlow } from "./profileAuthoringFlow";
 import { promptSectionPresentation } from "./profileAuthoringPresentation";
+import { piRuntimeInputs } from "./piRuntimeInputs";
 import { editProfilePrompt } from "./profilePromptEditor";
 
 const fixture = {
@@ -36,6 +37,7 @@ function edit({
     custom: flow?.custom,
     initial,
     profile: fixture.profile,
+    home: piRuntimeInputs({}).home,
     title: fixture.title,
   });
 }

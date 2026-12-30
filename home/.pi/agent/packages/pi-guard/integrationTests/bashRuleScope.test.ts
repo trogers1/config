@@ -2,13 +2,27 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ProfileConfigFile, Rule } from "../modules/policyHelpers";
-import { loadProfileConfig } from "../modules/profileConfig";
-import { policyConfig } from "../modules/policy";
+import {
+  bashRuleScope,
+  formatBashRuleScope,
+  type ProfileConfigFile,
+  type Rule,
+} from "../modules/policyHelpers";
+import {
+  loadProfileConfig,
+  loadRawProfileConfig,
+} from "../modules/profileConfig";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import {
   createExtensionHarness,
   lastCallArgument,
 } from "./support/extensionHarness";
+import {
+  allowOnceChoice,
+  denyChoice,
+  saveBashDecision,
+  saveRulesChoice,
+} from "./support/profileUpdateTestSupport";
 
 /**
  * Bash rules scoped to a working directory (`cwd`), and rules that run
@@ -74,10 +88,13 @@ function writeProfile({
   root,
   rules,
   sandbox = false,
+  extraProfiles = {},
 }: {
   readonly root: string;
   readonly rules: Rule[];
   readonly sandbox?: ProfileConfigFile["profiles"][string]["sandbox"];
+  /** Profiles beside the default `scoped` one. */
+  readonly extraProfiles?: ProfileConfigFile["profiles"];
 }): string {
   const configPath = path.join(root, "profiles.jsonc");
   fs.writeFileSync(
@@ -93,6 +110,7 @@ function writeProfile({
           tools: { bash: rules },
           sandbox,
         },
+        ...extraProfiles,
       },
     } satisfies ProfileConfigFile),
   );
@@ -103,9 +121,12 @@ function writeProfile({
 async function startedHarness({
   configPath,
   cwd,
+  interactiveUi = false,
 }: {
   readonly configPath: string;
   readonly cwd: string;
+  /** Whether ASKs prompt, so a test can answer them. */
+  readonly interactiveUi?: boolean;
 }): Promise<ReturnType<typeof createExtensionHarness>> {
   process.env.PI_GUARD_PROFILE_CONFIG = configPath;
   // The gate captures process.cwd when the extension registers.
@@ -113,7 +134,7 @@ async function startedHarness({
   let harness: ReturnType<typeof createExtensionHarness>;
   try {
     process.chdir(cwd);
-    harness = createExtensionHarness({ contextCwd: cwd });
+    harness = createExtensionHarness({ contextCwd: cwd, interactiveUi });
   } finally {
     process.chdir(previous);
   }
@@ -310,6 +331,186 @@ describe("Bash rules scoped to a working directory", () => {
       await harness.shutdown();
     }
   });
+
+  it("keep their scope when an ASK they raised is saved, so the save takes effect", async () => {
+    const { root, tool } = layout();
+    const asking = { pattern: probe, cwd: tool, decision: "ask" } as const;
+    const configPath = writeProfile({ root, rules: [asking] });
+    const harness = await startedHarness({
+      configPath,
+      cwd: tool,
+      interactiveUi: true,
+    });
+    try {
+      // The save restarts the call, which the saved rule now allows.
+      await saveBashDecision({
+        harness,
+        command: probe,
+        decision: "allow",
+        // The form names the rule that asked, with its scope.
+        inspectForm: (form) =>
+          expect(form.render(400).join("\n")).toContain(
+            `${asking.pattern}${formatBashRuleScope({ scope: bashRuleScope({ rule: asking }) })} → ${asking.decision}`,
+          ),
+      });
+
+      expect(
+        loadRawProfileConfig({ configPath })?.profiles.scoped?.tools?.bash,
+      ).toEqual([{ ...asking, decision: "allow" }]);
+      await harness.callToolWithoutPrompt({
+        toolName: "bash",
+        input: { command: probe },
+      });
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("stay when a command a broader asking rule decides is saved", async () => {
+    const { root, tool } = layout();
+    const asking = {
+      pattern: `${probe} *`,
+      cwd: tool,
+      decision: "ask",
+    } as const satisfies Rule;
+    const saved = `${probe} arg`;
+    const configPath = writeProfile({ root, rules: [asking] });
+    const harness = await startedHarness({
+      configPath,
+      cwd: tool,
+      interactiveUi: true,
+    });
+    try {
+      await saveBashDecision({
+        harness,
+        command: saved,
+        decision: "allow",
+      });
+
+      expect(
+        loadRawProfileConfig({ configPath })?.profiles.scoped?.tools?.bash,
+      ).toEqual([asking, { pattern: saved, cwd: tool, decision: "allow" }]);
+      await harness.callToolWithoutPrompt({
+        toolName: "bash",
+        input: { command: saved },
+      });
+      // Another argument is still the asking rule's to decide.
+      const another = harness.callTool({
+        toolName: "bash",
+        input: { command: `${probe} another` },
+      });
+      (await harness.ui.waitForPermissionChoice()).choose(denyChoice);
+      expect(await another).toMatchObject({ block: true });
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("save every scope one command asked in", async () => {
+    const { root, tool, blocked } = layout();
+    const asking = [tool, blocked].map(
+      (cwd) => ({ pattern: probe, cwd, decision: "ask" }) as const,
+    );
+    const command = `cd ${tool} && ${probe} && cd ${blocked} && ${probe}`;
+    const configPath = writeProfile({ root, rules: asking });
+    const harness = await startedHarness({
+      configPath,
+      cwd: tool,
+      interactiveUi: true,
+    });
+    try {
+      await saveBashDecision({ harness, command, decision: "allow" });
+
+      expect(
+        loadRawProfileConfig({ configPath })?.profiles.scoped?.tools?.bash,
+      ).toEqual(asking.map((rule) => ({ ...rule, decision: "allow" })));
+      await harness.callToolWithoutPrompt({
+        toolName: "bash",
+        input: { command },
+      });
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("keep each scope's own edits when the skipped rows are offered again", async () => {
+    const { root, project, tool, blocked } = layout();
+    const asking = [tool, blocked, project].map(
+      (cwd) => ({ pattern: probe, cwd, decision: "ask" }) as const,
+    );
+    const edit = " edited";
+    const command = `cd ${tool} && ${probe} && cd ${blocked} && ${probe} && cd ${project} && ${probe}`;
+    const configPath = writeProfile({ root, rules: asking });
+    const harness = await startedHarness({
+      configPath,
+      cwd: project,
+      interactiveUi: true,
+    });
+    try {
+      const pending = harness.callTool({
+        toolName: "bash",
+        input: { command },
+      });
+      (await harness.ui.waitForPermissionChoice()).choose(saveRulesChoice);
+      const form = await harness.ui.waitForRuleForm();
+      // Edit and skip the first scope, skip the second, and save the third.
+      for (let index = 0; index < probe.length; index++)
+        form.press("ArrowRight");
+      form.type(edit);
+      form.press("Tab"); // allow → deny
+      form.press("Tab"); // deny → skip
+      form.press("CtrlArrowDown");
+      form.press("Tab");
+      form.press("Tab");
+      form.press("Enter");
+
+      (await harness.ui.waitForPermissionChoice()).choose(saveRulesChoice);
+      const again = await harness.ui.waitForRuleForm();
+      const offeredAgain = again.render(400).join("\n");
+      // Only the first scope's row was edited.
+      expect(offeredAgain.split(`${probe}${edit}`)).toHaveLength(2);
+      expect(offeredAgain).toContain(`cwd=${blocked}`);
+      expect(offeredAgain).toContain(`cwd=${tool}`);
+      again.press("Escape");
+      (await harness.ui.waitForPermissionChoice()).choose(denyChoice);
+      await pending;
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it.each([
+    { sandbox: undefined, offered: true },
+    { sandbox: "off", offered: false },
+  ] as const)(
+    "offer saving an ASK only when it is not unsandboxed: sandbox $sandbox",
+    async ({ sandbox, offered }) => {
+      const { root, tool } = layout();
+      const harness = await startedHarness({
+        configPath: writeProfile({
+          root,
+          rules: [{ pattern: probe, cwd: tool, decision: "ask", sandbox }],
+        }),
+        cwd: tool,
+        interactiveUi: true,
+      });
+      try {
+        const pending = harness.callTool({
+          toolName: "bash",
+          input: { command: probe },
+        });
+        const picker = await harness.ui.waitForPermissionChoice();
+        const shown = picker.render().join("\n");
+        expect(shown).toContain(denyChoice);
+        expect(shown).toContain(allowOnceChoice);
+        expect(shown.includes(saveRulesChoice)).toBe(offered);
+        picker.choose(denyChoice);
+        expect(await pending).toMatchObject({ block: true });
+      } finally {
+        await harness.shutdown();
+      }
+    },
+  );
 
   it("are explained with their scope", async () => {
     const { root, tool } = layout();
@@ -515,7 +716,7 @@ describe('Bash rules with sandbox "off"', () => {
     const { root } = layout();
     const configPath = writeProfile({ root, rules: [rule] });
     expect(() =>
-      loadProfileConfig({ fallback: policyConfig, configPath }),
+      loadProfileConfig({ configPath, runtimeInputs: piRuntimeInputs({}) }),
     ).toThrow(message);
   });
 
@@ -583,6 +784,53 @@ describe('Bash rules with sandbox "off"', () => {
       await harness.shutdown();
     }
   }, 40_000);
+
+  // D-4: a switch through /profile-select keeps the configuration revision,
+  // so only the approval's profile shows the decision is no longer in force.
+  it("refuse an approval when the profile changed between the decision and the run", async () => {
+    const { root, project, blocked } = layout();
+    const command = "touch blocked/unsandboxed";
+    const otherProfile = "other";
+    const configPath = writeProfile({
+      root,
+      rules: [
+        { pattern: command, cwd: project, decision: "allow", sandbox: "off" },
+      ],
+      extraProfiles: {
+        [otherProfile]: {
+          description: "Fixture profile the session switches to",
+          extends: ["builtin:default"],
+          sandbox: false,
+        },
+      },
+    });
+    const harness = await startedHarness({ configPath, cwd: project });
+    try {
+      const call = harness.createToolCall({
+        toolName: "bash",
+        input: { command, timeout: 10 },
+      });
+      const gate = await harness.callTool(call);
+      expect(gate?.block, gate?.reason).not.toBe(true);
+      await harness.runCommand({
+        name: "profile-select",
+        args: otherProfile,
+      });
+
+      const result = await harness.executeTool({
+        name: "bash",
+        params: { command, timeout: 10 },
+        toolCallId: call.toolCallId,
+      });
+
+      expect(JSON.stringify(result)).toContain(
+        "Unsandboxed Bash approval changed before execution",
+      );
+      expect(fs.existsSync(path.join(blocked, "unsandboxed"))).toBe(false);
+    } finally {
+      await harness.shutdown();
+    }
+  });
 
   it("accept literal arguments after --, but only as one plain command", async () => {
     const { root, project, blocked } = layout();

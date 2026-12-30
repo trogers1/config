@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -122,12 +123,15 @@ it.each(["ordinary", "linked-root", "linked-file", "future-linked-root"])(
     const { createExtensionHarness } =
       await import("./support/extensionHarness");
     const { policyConfig } = await import("../modules/policy");
-    const { translatePolicy } = await import("../modules/sandbox.lib");
-    const translated = translatePolicy(
-      policyConfig.profiles["builtin:default"].policy,
-      "builtin:default",
-      cwd,
-    );
+    const { translatePolicy } = await import("../modules/core.lib");
+    const { piRuntimeInputs } = await import("../modules/piRuntimeInputs");
+    const translated = translatePolicy({
+      policy: policyConfig.profiles["builtin:default"].policy,
+      profileName: "builtin:default",
+      workingDirectory: cwd,
+      home: homedir(),
+      guardPaths: piRuntimeInputs({}).guardPaths,
+    });
     if (translated.kind !== "active") throw new Error(translated.reason);
     const credentialFiles = [
       ...new Set([

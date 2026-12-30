@@ -6,12 +6,18 @@ import {
   loadRawProfileConfig,
   resolveProfileConfigPath,
 } from "../modules/profileConfig";
-import type { ProfileConfigFile } from "../modules/policyHelpers";
+import {
+  formatDroppedProtectedRules,
+  type DurableDecision,
+  type ProfileConfigFile,
+} from "../modules/policyHelpers";
+import { defaultStateRoot } from "../modules/guardLayout";
 import { setGuardOperationObserverForTesting } from "../extensions/guard";
 import {
-  setSandboxBackendForTesting,
+  formatDroppedCredentialRules,
   type SandboxSpec,
-} from "../modules/sandbox.lib";
+} from "../modules/core.lib";
+import { setSandboxBackendForTesting } from "../modules/sandbox.lib";
 import { createExtensionHarness } from "./support/extensionHarness";
 import {
   denyChoice,
@@ -104,6 +110,72 @@ describe("profile updates through the public extension surface", () => {
       input: { command: revisedPattern },
     });
     expect(reminders()).toHaveLength(2);
+  });
+
+  it("names a protected allow under a Guard root in /profile-warnings", async () => {
+    const guardedPattern = path.join(
+      defaultStateRoot({ home: path.resolve(os.homedir()) }),
+      "state",
+      "allowed.json",
+    );
+    const guardedRule = { pattern: guardedPattern, decision: "allow" } as const;
+    const profileName = "guard-allow-fixture";
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: profileName,
+        profiles: {
+          [profileName]: {
+            description: "Allows a Guard path.",
+            extends: ["builtin:default"],
+            protectedPathRules: [guardedRule],
+          },
+        },
+      } satisfies ProfileConfigFile,
+    });
+    const running = createExtensionHarness();
+    await running.start({ reason: "new" });
+
+    await running.runCommand("profile-warnings");
+
+    const [droppedLine] = formatDroppedProtectedRules({
+      dropped: { [profileName]: [guardedRule] },
+    });
+    expect(running.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining(droppedLine),
+      "warning",
+    );
+  });
+
+  it("names a protected allow of Pi's credentials in /profile-warnings", async () => {
+    const credentialRule = {
+      pattern: path.join("~", ".pi", "agent", "auth.json"),
+      decision: "allow",
+    } as const;
+    const profileName = "credential-allow-fixture";
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: profileName,
+        profiles: {
+          [profileName]: {
+            description: "Allows Pi's credentials.",
+            extends: ["builtin:default"],
+            protectedPathRules: [credentialRule],
+          },
+        },
+      } satisfies ProfileConfigFile,
+    });
+    const running = createExtensionHarness();
+    await running.start({ reason: "new" });
+
+    await running.runCommand("profile-warnings");
+
+    const [droppedLine] = formatDroppedCredentialRules({
+      dropped: { [profileName]: [credentialRule] },
+    });
+    expect(running.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining(droppedLine),
+      "warning",
+    );
   });
 
   it("reminds once when an explicitly selected profile has conflicts", async () => {
@@ -244,8 +316,7 @@ describe("profile updates through the public extension surface", () => {
   // daemon store detects it and fails closed until imported in the UI (D21).
   it("RPL: propagates writer allow and deny decisions to already-running parent and sibling instances", async () => {
     const profile = "shared-running";
-    const commandFor = (decision: "allow" | "deny") =>
-      `echo shared-${decision}`;
+    const commandFor = (decision: DurableDecision) => `echo shared-${decision}`;
     const configPath = writeConfig({
       config: {
         defaultProfile: profile,
@@ -296,7 +367,7 @@ describe("profile updates through the public extension surface", () => {
   // revisions shared across real processes (D21).
   it("RPL: refreshes inherited parent policy in an already-running child tool call", async () => {
     const command = "echo inherited-refresh";
-    const config = (decision: "allow" | "deny") => ({
+    const config = (decision: DurableDecision) => ({
       defaultProfile: "child",
       profiles: {
         parent: {

@@ -148,7 +148,7 @@ fallbacks, so Guard can judge a different file from the one Pi reads when the
 requested name does not exist.
 
 Resolved 2026-12-24 with Pi 1.11: `resolveToolPaths`
-(`modules/shell/toolPath.ts`) makes Pi's lookup and Guard applies the strictest
+(`modules/shell/toolPath.ts`) mirrors Pi's lookup, and Guard applies the strictest
 decision over every existing entry it finds.
 
 ### 16. Quoting or escaping hides a flag from a flag-scoped rule

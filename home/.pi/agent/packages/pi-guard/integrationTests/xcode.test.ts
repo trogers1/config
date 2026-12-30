@@ -9,10 +9,10 @@ import {
   xcodeCacheNamespace,
 } from "../modules/runtimeRequirements";
 import { expandHome } from "../modules/canonicalPath";
+import type { SandboxSpec } from "../modules/core.lib";
 import {
   clearSandboxCaches,
   setSandboxBackendForTesting,
-  type SandboxSpec,
 } from "../modules/sandbox.lib";
 
 const directories: string[] = [];
@@ -187,6 +187,7 @@ test.each(
               value: configured.endsWith("*/**")
                 ? `${configured}/*`
                 : configured,
+              home: os.homedir(),
             }),
           ),
         ).toBe(enabled);
@@ -246,7 +247,10 @@ test.skipIf(process.platform !== "darwin").each([true, false])(
     );
     directories.push(home);
     vi.stubEnv("HOME", home);
-    const cacheRoot = expandHome({ value: xcodeCacheNamespace.root });
+    const cacheRoot = expandHome({
+      value: xcodeCacheNamespace.root,
+      home: os.homedir(),
+    });
     fs.mkdirSync(cacheRoot, { recursive: true });
     const { harness } = setup({ enabled });
     await harness.start();
@@ -269,7 +273,9 @@ test.skipIf(process.platform !== "darwin").each([true, false])(
         command: `mkdir -p ${allowed}/build/lock`,
       });
       expect(
-        fs.existsSync(expandHome({ value: `${allowed}/build/lock` })),
+        fs.existsSync(
+          expandHome({ value: `${allowed}/build/lock`, home: os.homedir() }),
+        ),
       ).toBe(enabled);
       if (enabled) {
         expect(allowedResult).toMatchObject({ details: { exitCode: 0 } });
@@ -286,7 +292,9 @@ test.skipIf(process.platform !== "darwin").each([true, false])(
         structuredContent: { exit_code: 1 },
         isError: true,
       });
-      expect(fs.existsSync(expandHome({ value: other }))).toBe(false);
+      expect(
+        fs.existsSync(expandHome({ value: other, home: os.homedir() })),
+      ).toBe(false);
       const output = JSON.stringify(result);
       expect(output).toMatch(/Operation not permitted|EPERM/);
       const hint = `${xcodeCacheNamespace.root}/${xcodeCacheNamespace.prefix}*`;

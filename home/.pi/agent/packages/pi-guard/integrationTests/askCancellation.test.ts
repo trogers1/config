@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { policyConfig } from "../modules/policy";
 import {
   parseOrThrow,
   profileConfigFileSchema,
@@ -11,6 +10,7 @@ import { loadProfileConfig } from "../modules/profileConfig";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import { abortReason } from "./support/abortReason";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 // Guard's own cancellation (D19), without the host. InteractiveMode closes
 // its dialogs on abort and the SDK checks the signal after tool_call, so the
@@ -54,7 +54,7 @@ beforeEach(() => {
     ),
   );
   // The file schema accepts profiles the loader rejects; load it as Guard will.
-  loadProfileConfig({ fallback: policyConfig, configPath });
+  loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
   vi.stubEnv("HOME", directory);
   vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
   vi.stubEnv("PI_GUARD_POSTURE", "");

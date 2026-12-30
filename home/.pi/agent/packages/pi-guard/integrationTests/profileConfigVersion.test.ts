@@ -6,7 +6,6 @@ import {
   migrateProfileConfig,
   profileConfigMigrations,
 } from "../modules/core.lib";
-import { policyConfig } from "../modules/policy";
 import { loadProfileConfig } from "../modules/profileConfig";
 import { currentProfileConfigVersion } from "../modules/policyHelpers";
 import { createExtensionHarness } from "./support/extensionHarness";
@@ -14,6 +13,7 @@ import {
   installProfileUpdateFixture,
   writeConfig,
 } from "./support/profileUpdateTestSupport";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 installProfileUpdateFixture({});
 
@@ -116,7 +116,8 @@ describe("profile schema version", () => {
       },
     });
     expect(
-      loadProfileConfig({ configPath, fallback: policyConfig }).profiles.plain,
+      loadProfileConfig({ configPath, runtimeInputs: piRuntimeInputs({}) })
+        .profiles.plain,
     ).toBeDefined();
   });
 
@@ -130,7 +131,8 @@ describe("profile schema version", () => {
       },
     });
     expect(
-      loadProfileConfig({ configPath, fallback: policyConfig }).profiles.plain,
+      loadProfileConfig({ configPath, runtimeInputs: piRuntimeInputs({}) })
+        .profiles.plain,
     ).toBeDefined();
   });
 
@@ -150,7 +152,7 @@ describe("profile schema version", () => {
         source: { version, profiles: { plain: { description: "x" } } },
       });
       expect(() =>
-        loadProfileConfig({ configPath, fallback: policyConfig }),
+        loadProfileConfig({ configPath, runtimeInputs: piRuntimeInputs({}) }),
       ).toThrow(message);
     },
   );

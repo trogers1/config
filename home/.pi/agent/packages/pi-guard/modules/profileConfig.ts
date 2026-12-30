@@ -13,6 +13,9 @@ import { Value } from "typebox/value";
 import {
   applyImplicitAskTransforms,
   applyPolicyTransforms,
+  assertProfileNameLength,
+  bashRuleIdentityKey,
+  durableDecisionSchema,
   parsePolicyConfig,
   parseProfilePolicy,
   PolicySchemaValidationError,
@@ -26,9 +29,12 @@ import {
   parseOrThrow,
   policyReferencePrefix,
   profileConfigFileSchema,
+  ProfileNameTooLongError,
   prototypeDeclarationName,
   reservedProfilePrefix,
   warnOnPolicyRuleConflicts,
+  type BashRuleScope,
+  type DurableDecision,
   type CustomRuleSetPolicy,
   type CustomToolRule,
   type OrdinaryPathRuleKind,
@@ -40,9 +46,18 @@ import {
   type ResolvedProfile,
   type ProfileTransformName,
 } from "./policyHelpers";
-import { findRuleSetName, ruleSetNames } from "./ruleSets.lib/index";
+import {
+  findRuleSetName,
+  ruleSetDefinition,
+  ruleSetNames,
+} from "./ruleSets.lib/index";
 import type { RuntimeRequirementName } from "./runtimeRequirements";
-import { shippedRuleSetDefinition } from "./profiles.lib";
+import { builtinPolicyConfig } from "./profiles.lib";
+import {
+  assertNoFloorPathWaiver,
+  GuardPathWaiverError,
+} from "./protectedPaths";
+import type { RuntimeInputs } from "./runtimeInputs";
 import {
   assertCurrentProfileConfigVersion,
   ProfileConfigVersionError,
@@ -71,6 +86,23 @@ import {
   validatePromptFile,
   type PromptFileValidation,
 } from "./profilePromptFile";
+
+/**
+ * An ASK save that would edit a Bash rule with `sandbox: "off"`. Pi refuses
+ * it, writing nothing, until M7 enforces user presence for such an edit
+ * (phase-4-contracts.md, `unsandboxed_rule_requires_user_presence`).
+ */
+export class UnsandboxedRuleRequiresUserPresenceError extends Error {
+  readonly pattern: string;
+
+  constructor({ pattern }: { readonly pattern: string }) {
+    super(
+      `Cannot save a rule for '${pattern}': it would edit a Bash rule that runs outside the kernel sandbox (sandbox: "off"), which needs user presence that Pi cannot prove yet. Edit the profile file directly.`,
+    );
+    this.name = "UnsandboxedRuleRequiresUserPresenceError";
+    this.pattern = pattern;
+  }
+}
 
 export class ProfileConfigLoadError extends Error {
   readonly configPath: string;
@@ -126,6 +158,29 @@ export class ProfileConfigConflictError extends ProfileConfigLoadError {
       "configuration changed; reload and review the changes again",
     );
     this.name = "ProfileConfigConflictError";
+  }
+}
+
+/**
+ * A writer may have replaced the source but could not finish recording it.
+ * The new source can be on disk, so what it references (a prompt file the
+ * commit created) must be kept; the writer's own state says what is left.
+ */
+export class ProfileSourceReplacedError extends Error {
+  readonly configPath: string;
+  constructor({
+    configPath,
+    cause,
+  }: {
+    readonly configPath: string;
+    readonly cause: unknown;
+  }) {
+    super(
+      `The profile source at ${configPath} may have been replaced, but recording it failed`,
+      { cause },
+    );
+    this.name = "ProfileSourceReplacedError";
+    this.configPath = configPath;
   }
 }
 
@@ -426,12 +481,13 @@ export type ProfileConfigSnapshot = {
  * loader's error distinctions.
  */
 export function loadProfileConfigSnapshot({
-  fallback,
+  runtimeInputs,
   configPath: suppliedConfigPath,
   runtime,
   lintConflicts = true,
 }: {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath?: string;
   readonly runtime?: ProfileConfigSnapshotRuntime;
   /** Runtime stores can defer lint emission until they deduplicate a revision. */
@@ -454,8 +510,8 @@ export function loadProfileConfigSnapshot({
   }
   if (source === undefined)
     return {
-      sourceRevision: sourceRevision(undefined),
-      config: fallback,
+      sourceRevision: profileSourceRevision({ source: undefined }),
+      config: builtinPolicyConfig({ runtime: runtimeInputs }),
       raw: undefined,
       declarations: [],
       directoryGlobDeclarations: [],
@@ -472,7 +528,7 @@ export function loadProfileConfigSnapshot({
       `JSONC parse error: ${errors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
     );
   const config = loadProfileConfigSource({
-    fallback,
+    runtimeInputs,
     configPath,
     source,
     parsedSource: parsed,
@@ -488,7 +544,7 @@ export function loadProfileConfigSnapshot({
     definition: parsed.profiles[profile],
   }));
   return {
-    sourceRevision: sourceRevision(source),
+    sourceRevision: profileSourceRevision({ source }),
     config,
     raw: parsed,
     declarations,
@@ -523,19 +579,21 @@ export function warnOnProfileConfigSnapshotRuleConflicts({
  * execute code or delay Pi's startup lifecycle.
  */
 export function loadProfileConfig({
-  fallback,
+  runtimeInputs,
   configPath: suppliedConfigPath,
 }: {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath?: string;
 }): PolicyConfig {
   const configPath = resolveProfileConfigPath({
     configPath: suppliedConfigPath,
   });
-  if (!fs.existsSync(configPath)) return fallback;
+  if (!fs.existsSync(configPath))
+    return builtinPolicyConfig({ runtime: runtimeInputs });
   try {
     return loadProfileConfigSource({
-      fallback,
+      runtimeInputs,
       configPath,
       source: fs.readFileSync(configPath, "utf8"),
     });
@@ -550,13 +608,14 @@ export function loadProfileConfig({
 
 /** Validate and resolve a profile document already held in memory. */
 export function loadProfileConfigSource({
-  fallback,
+  runtimeInputs,
   configPath,
   source,
   parsedSource,
   lintConflicts = true,
 }: {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath: string;
   readonly source: string;
   readonly parsedSource?: unknown;
@@ -603,6 +662,15 @@ export function loadProfileConfigSource({
             configPath,
             `/profiles/${name}: profile name '${name}' is reserved`,
           );
+        try {
+          assertProfileNameLength({ name });
+        } catch (error) {
+          if (!(error instanceof ProfileNameTooLongError)) throw error;
+          throwProfileConfigError(
+            configPath,
+            `/profiles/${name}: ${error.message}`,
+          );
+        }
         const prefix = reservedProfilePrefix({ name });
         if (prefix) {
           throwProfileConfigError(
@@ -653,7 +721,8 @@ export function loadProfileConfigSource({
     }
 
     const profileFile = parsed;
-    const builtins = fallback.profiles;
+    const builtinCatalog = builtinPolicyConfig({ runtime: runtimeInputs });
+    const builtins: PolicyConfig["profiles"] = builtinCatalog.profiles;
     const userDefinitions = profileFile.profiles;
     const customRulesets = profileFile.rulesets ?? {};
 
@@ -773,8 +842,8 @@ export function loadProfileConfigSource({
       }
       const shippedName = findRuleSetName({ value: target });
       if (shippedName) {
-        const definition = shippedRuleSetDefinition({
-          catalog: fallback,
+        const definition = ruleSetDefinition({
+          runtime: runtimeInputs,
           name: shippedName,
         });
         return {
@@ -910,7 +979,8 @@ export function loadProfileConfigSource({
     };
 
     const config: PolicyConfig = {
-      defaultProfile: profileFile.defaultProfile ?? fallback.defaultProfile,
+      defaultProfile:
+        profileFile.defaultProfile ?? builtinCatalog.defaultProfile,
       profiles,
     };
     try {
@@ -920,6 +990,17 @@ export function loadProfileConfigSource({
         configPath,
         error instanceof Error ? error.message : String(error),
       );
+    }
+    try {
+      for (const { policy } of Object.values(profiles))
+        if (policy.sandbox)
+          assertNoFloorPathWaiver({
+            runtime: runtimeInputs,
+            waivers: policy.sandbox.kernelUnenforcedProtectedPaths ?? [],
+          });
+    } catch (error) {
+      if (!(error instanceof GuardPathWaiverError)) throw error;
+      throwProfileConfigError(configPath, error.message);
     }
     if (lintConflicts)
       warnOnPolicyRuleConflicts({ profiles: resolvedUserProfiles });
@@ -938,19 +1019,31 @@ export type RuleKind = OrdinaryPathRuleKind | "bash" | "protected";
 /** A single validated change to one profile policy collection. */
 type BaseProfileRuleChange = {
   pattern: string;
-  decision: "allow" | "deny";
+  decision: DurableDecision;
   guidance?: string;
   /** Existing request-derived identity to remove when the editor changes its pattern. */
   replacePattern?: string;
 };
 export type ProfileRuleChange =
   | (BaseProfileRuleChange & {
-      kind: "bash" | "protected";
+      kind: "bash";
+      /**
+       * The scope of the rule this change replaces and keeps: from an ASK,
+       * the matched rule's. Absent for an unscoped rule.
+       */
+      scope?: BashRuleScope;
+      contexts?: never;
+      pathMatch?: never;
+    })
+  | (BaseProfileRuleChange & {
+      kind: "protected";
+      scope?: never;
       contexts?: never;
       pathMatch?: never;
     })
   | (BaseProfileRuleChange & {
       kind: "read";
+      scope?: never;
       contexts?: readonly PathContext[];
       pathMatch?: NonNullable<
         ProfileConfigProfile["readPaths"]
@@ -958,6 +1051,7 @@ export type ProfileRuleChange =
     })
   | (BaseProfileRuleChange & {
       kind: "write";
+      scope?: never;
       contexts?: readonly PathContext[];
       pathMatch?: never;
     });
@@ -966,11 +1060,45 @@ export type ProfileMutationTarget = { mode: "update"; profile: string };
 type ProfileRuleIdentity = {
   readonly kind: RuleKind;
   readonly pattern: string;
+  readonly scope?: BashRuleScope;
   readonly contexts?: readonly PathContext[];
   readonly pathMatch?: NonNullable<
     ProfileConfigProfile["readPaths"]
   >[number]["pathMatch"];
 };
+
+/**
+ * Tracks the rows seen so far. A row overlaps a prior row of the same
+ * identity (kind, path match, and for Bash the pattern with every scope
+ * field) when their contexts share a context or either has no context list.
+ * Callers reject empty context lists before asking.
+ */
+function createRuleIdentityOverlapDetector(): {
+  readonly overlapsPrior: (argument: {
+    readonly rule: ProfileRuleIdentity;
+  }) => boolean;
+} {
+  const prior = new Map<string, Array<Set<string> | undefined>>();
+  return {
+    overlapsPrior: ({ rule }) => {
+      const normalized =
+        rule.contexts === undefined
+          ? undefined
+          : new Set(rule.contexts.map(String));
+      const key = `${rule.kind}\0${rule.pathMatch ?? "glob"}\0${bashRuleIdentityKey({ pattern: rule.pattern, scope: rule.scope })}`;
+      const existing = prior.get(key) ?? [];
+      const overlaps = existing.some(
+        (contexts) =>
+          contexts === undefined ||
+          normalized === undefined ||
+          [...contexts].some((context) => normalized.has(context)),
+      );
+      existing.push(normalized);
+      prior.set(key, existing);
+      return overlaps;
+    },
+  };
+}
 
 /** Reject duplicate/overlapping raw rows before any profile mutation writes. */
 function assertUnambiguousProfileRuleIdentities({
@@ -980,32 +1108,18 @@ function assertUnambiguousProfileRuleIdentities({
   readonly rules: readonly ProfileRuleIdentity[];
   readonly configPath: string;
 }): void {
-  const prior = new Map<string, Array<Set<string> | undefined>>();
+  const detector = createRuleIdentityOverlapDetector();
   for (const rule of rules) {
     if (rule.contexts !== undefined && rule.contexts.length === 0)
       throw new ProfileConfigLoadError(
         configPath,
         `contexts for '${rule.pattern}' must not be empty`,
       );
-    const normalized =
-      rule.contexts === undefined
-        ? undefined
-        : new Set(rule.contexts.map(String));
-    const key = `${rule.kind}\0${rule.pattern}\0${rule.pathMatch ?? "glob"}`;
-    const existing = prior.get(key) ?? [];
-    const overlaps = existing.some(
-      (contexts) =>
-        contexts === undefined ||
-        normalized === undefined ||
-        [...contexts].some((context) => normalized.has(context)),
-    );
-    if (overlaps)
+    if (detector.overlapsPrior({ rule }))
       throw new ProfileConfigLoadError(
         configPath,
         `overlapping ${rule.kind} rule changes '${rule.pattern}'`,
       );
-    existing.push(normalized);
-    prior.set(key, existing);
   }
 }
 
@@ -1046,20 +1160,42 @@ function ownRecordValue({
   return Object.getOwnPropertyDescriptor(record, key)?.value;
 }
 
-function sourceRevision(source: string | undefined): string {
+/** The revision of a profile source; an absent source hashes like an empty one. */
+export function profileSourceRevision({
+  source,
+}: {
+  readonly source: string | undefined;
+}): string {
   return createHash("sha256")
     .update(source ?? "")
     .digest("hex");
 }
 
+/** The text a mutation starts from when there is no profile file yet. */
+const absentMutationSource = '{\n  "profiles": {}\n}\n';
+
+/**
+ * The source a mutation edits, and the revision a writer compares: the
+ * revision of what is on disk, so an absent file keeps the revision a
+ * snapshot of it reports and the template only supplies the text to edit.
+ */
+type MutationSource = {
+  readonly source: string;
+  readonly revision: string;
+};
+
 function readMutationSource({
   configPath,
 }: {
   readonly configPath: string;
-}): string {
+}): MutationSource {
   let source: string;
   try {
-    if (!fs.existsSync(configPath)) return '{\n  "profiles": {}\n}\n';
+    if (!fs.existsSync(configPath))
+      return {
+        source: absentMutationSource,
+        revision: profileSourceRevision({ source: undefined }),
+      };
     source = fs.readFileSync(configPath, "utf8");
   } catch (error) {
     throw new ProfileConfigUnreadableError(
@@ -1094,7 +1230,7 @@ function readMutationSource({
         configPath,
         "configuration must contain a profiles object",
       );
-    return source;
+    return { source, revision: profileSourceRevision({ source }) };
   } catch (error) {
     if (error instanceof ProfileConfigLoadError) throw error;
     throw new ProfileConfigMalformedError(
@@ -1435,7 +1571,7 @@ function atomicallyWriteProfileConfig({
       : undefined;
     if (
       expectedRevision !== undefined &&
-      sourceRevision(current) !== expectedRevision
+      profileSourceRevision({ source: current }) !== expectedRevision
     )
       throw new ProfileConfigConflictError(configPath);
     assertProfileConfigLockOwnership({ lock, configPath });
@@ -1449,9 +1585,60 @@ function atomicallyWriteProfileConfig({
   }
 }
 
+/** What a writer hands each mutation: the replace and the exclusivity check. */
+export type ProfileSourceAccess = {
+  /** Replace the source; throws `ProfileConfigConflictError` when stale. */
+  readonly write: ({
+    source,
+    expectedRevision,
+  }: {
+    readonly source: string;
+    readonly expectedRevision?: string;
+  }) => void;
+  /** Throws when this mutation no longer has exclusive access to the source. */
+  readonly assertExclusive: () => void;
+};
+
+/**
+ * Runs one profile mutation with exclusive access to the source and owns how
+ * the source is replaced. The default is the lockfile writer Pi uses; the
+ * daemon supplies a durable single-writer implementation.
+ */
+export type ProfileSourceWriter = {
+  readonly run: <Result>({
+    configPath,
+    operation,
+  }: {
+    readonly configPath: string;
+    readonly operation: (access: ProfileSourceAccess) => Result;
+  }) => Result;
+};
+
+const lockfileProfileSourceWriter: ProfileSourceWriter = {
+  run: ({ configPath, operation }) =>
+    withProfileConfigLock({
+      configPath,
+      operation: ({ lock }) =>
+        operation({
+          write: ({ source, expectedRevision }) =>
+            atomicallyWriteProfileConfig({
+              configPath,
+              source,
+              expectedRevision,
+              lock,
+            }),
+          assertExclusive: () =>
+            assertProfileConfigLockOwnership({ lock, configPath }),
+        }),
+    }),
+};
+
 /** Options for one validated, atomic profile-rule mutation. */
 export type ApplyProfileRuleChangesOptions = {
-  fallback: PolicyConfig;
+  /** Defaults to the lockfile writer. */
+  writer?: ProfileSourceWriter;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  runtimeInputs: RuntimeInputs;
   configPath?: string;
   /** Revision obtained from the snapshot the user reviewed. */
   expectedRevision?: string;
@@ -1488,7 +1675,8 @@ type AuthoringDeclarationEdit = {
   >;
 };
 type AuthoringDeclarationCandidateOptions = {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   /** Revision obtained from the snapshot the user reviewed. */
   readonly expectedRevision?: string;
   readonly configPath?: string;
@@ -1564,7 +1752,13 @@ function prepareAuthoringDeclarationCandidate({
       "protected-path",
       configPath,
     );
-  const source = sourceOverride ?? readMutationSource({ configPath });
+  const { source, revision } =
+    sourceOverride === undefined
+      ? readMutationSource({ configPath })
+      : {
+          source: sourceOverride,
+          revision: profileSourceRevision({ source: sourceOverride }),
+        };
   const parsed: unknown = parse({
     source,
     errors: [],
@@ -1827,14 +2021,15 @@ function prepareAuthoringDeclarationCandidate({
   applySection("protectedPathRules", options.edit.protectedPathRules);
   return {
     configPath,
-    sourceRevision: sourceRevision(source),
+    sourceRevision: revision,
     source,
     updated,
   };
 }
 
 type AuthoringGeneralCandidateOptions = {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly configPath?: string;
   /** Existing user-owned declaration key. */
   readonly profile: string;
@@ -1866,6 +2061,7 @@ export function validateCustomProfileName({
     );
   if (name === prototypeDeclarationName)
     throw new Error(`profile name '${name}' is reserved`);
+  assertProfileNameLength({ name });
   const prefix = reservedProfilePrefix({ name });
   if (prefix)
     throw new Error(
@@ -1918,7 +2114,13 @@ function prepareAuthoringGeneralCandidate({
   const configPath = resolveProfileConfigPath({
     configPath: options.configPath,
   });
-  const source = sourceOverride ?? readMutationSource({ configPath });
+  const { source, revision } =
+    sourceOverride === undefined
+      ? readMutationSource({ configPath })
+      : {
+          source: sourceOverride,
+          revision: profileSourceRevision({ source: sourceOverride }),
+        };
   const parsed: unknown = parse({
     source,
     errors: [],
@@ -2026,7 +2228,7 @@ function prepareAuthoringGeneralCandidate({
     );
   return {
     configPath,
-    sourceRevision: sourceRevision(source),
+    sourceRevision: revision,
     source,
     updated,
     renamed: options.edit.name !== options.profile,
@@ -2034,7 +2236,10 @@ function prepareAuthoringGeneralCandidate({
 }
 
 export type ProfileAuthoringCommitOptions = {
-  readonly fallback: PolicyConfig;
+  /** Defaults to the lockfile writer. */
+  readonly writer?: ProfileSourceWriter;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly draft: ProfileAuthoringDraft;
   readonly configPath?: string;
   readonly expectedRevision?: string;
@@ -2093,6 +2298,9 @@ function authoringRuleIdentities({
     ...(definition.tools?.bash ?? []).map((rule) => ({
       kind: "bash" as const,
       pattern: rule.pattern,
+      // Unparsed: an invalid scope must surface from the schema pass as an
+      // issue, and the identity key reads only the scope fields.
+      scope: rule,
     })),
     ...(definition.readPaths ?? []).map((rule) => ({
       kind: "read" as const,
@@ -2128,7 +2336,7 @@ function profileRuleIdentityIssues({
 }: {
   readonly definition: ProfileAuthoringDraft["definition"];
 }): readonly ProfileAuthoringValidationIssue[] {
-  const prior = new Map<string, Array<Set<string> | undefined>>();
+  const detector = createRuleIdentityOverlapDetector();
   const issues: ProfileAuthoringValidationIssue[] = [];
   for (const rule of authoringRuleIdentities({ definition })) {
     if (rule.contexts !== undefined && rule.contexts.length === 0) {
@@ -2139,27 +2347,12 @@ function profileRuleIdentityIssues({
       });
       continue;
     }
-    const normalized =
-      rule.contexts === undefined
-        ? undefined
-        : new Set(rule.contexts.map(String));
-    const key = `${rule.kind}\0${rule.pattern}\0${rule.pathMatch ?? "glob"}`;
-    const existing = prior.get(key) ?? [];
-    if (
-      existing.some(
-        (contexts) =>
-          contexts === undefined ||
-          normalized === undefined ||
-          [...contexts].some((context) => normalized.has(context)),
-      )
-    )
+    if (detector.overlapsPrior({ rule }))
       issues.push({
         section: ruleSection({ kind: rule.kind }),
         code: "overlapping-rules",
         message: `overlapping ${rule.kind} rules '${rule.pattern}'`,
       });
-    existing.push(normalized);
-    prior.set(key, existing);
   }
   return issues;
 }
@@ -2348,14 +2541,14 @@ function throwAuthoringIssues({
 
 /** Prepare one exact raw CREATE/EDIT candidate without durable side effects. */
 export function validateProfileAuthoringCommit({
-  fallback,
+  runtimeInputs,
   draft,
   configPath: requestedConfigPath,
 }: ProfileAuthoringCommitOptions): PreparedProfileAuthoringCommit {
   const configPath = resolveProfileConfigPath({
     configPath: requestedConfigPath,
   });
-  const source = readMutationSource({ configPath });
+  const { source, revision } = readMutationSource({ configPath });
   const parsed: unknown = parse({
     source,
     errors: [],
@@ -2401,6 +2594,7 @@ export function validateProfileAuthoringCommit({
         profile: draft.name,
         declaredPath: draft.definition.promptFile,
         allowMissing: true,
+        home: runtimeInputs.home,
       });
     } catch (error) {
       issues.push({
@@ -2429,7 +2623,7 @@ export function validateProfileAuthoringCommit({
   } else {
     const renamed = prepareAuthoringGeneralCandidate({
       options: {
-        fallback,
+        runtimeInputs,
         configPath,
         profile: draft.originalName,
         edit: { name: draft.name, emoji: draft.definition.emoji },
@@ -2475,7 +2669,7 @@ export function validateProfileAuthoringCommit({
     });
     updated = prepareAuthoringDeclarationCandidate({
       options: {
-        fallback,
+        runtimeInputs,
         configPath,
         profile,
         edit: authoringDeclarationEdit({ definition: draft.definition }),
@@ -2507,7 +2701,7 @@ export function validateProfileAuthoringCommit({
   let resolvedConfig: PolicyConfig;
   try {
     resolvedConfig = loadProfileConfigSource({
-      fallback,
+      runtimeInputs,
       configPath,
       source: updated,
       // Conflicts can be intentional precedence composition. The extension
@@ -2533,7 +2727,7 @@ export function validateProfileAuthoringCommit({
   }
   return {
     configPath,
-    sourceRevision: sourceRevision(source),
+    sourceRevision: revision,
     source,
     updated,
     profile,
@@ -2549,9 +2743,9 @@ export function applyProfileAuthoringCommit(
   const configPath = resolveProfileConfigPath({
     configPath: options.configPath,
   });
-  return withProfileConfigLock({
+  return (options.writer ?? lockfileProfileSourceWriter).run({
     configPath,
-    operation: ({ lock }) => {
+    operation: ({ write, assertExclusive }) => {
       // Prepare only after acquiring the lock so every mutation is replayed
       // against the latest complete source, including prompt-file creation.
       const prepared = validateProfileAuthoringCommit(options);
@@ -2561,10 +2755,7 @@ export function applyProfileAuthoringCommit(
       )
         throw new ProfileConfigConflictError(prepared.configPath);
       if (prepared.updated === prepared.source) return prepared;
-      assertProfileConfigLockOwnership({
-        lock,
-        configPath: prepared.configPath,
-      });
+      assertExclusive();
       const created = prepared.promptFile
         ? createMissingPromptFile({
             validation: prepared.promptFile,
@@ -2572,14 +2763,14 @@ export function applyProfileAuthoringCommit(
           })
         : undefined;
       try {
-        atomicallyWriteProfileConfig({
-          configPath: prepared.configPath,
+        write({
           source: prepared.updated,
           expectedRevision: options.expectedRevision ?? prepared.sourceRevision,
-          lock,
         });
       } catch (error) {
-        rollbackCreatedPromptFile({ created });
+        // A source that may be on disk still references the prompt file.
+        if (!(error instanceof ProfileSourceReplacedError))
+          rollbackCreatedPromptFile({ created });
         throw error;
       }
       return prepared;
@@ -2730,22 +2921,28 @@ function applyDirectoryGlobArrayEdit(
 function removeRuleIdentity({
   rules,
   pattern,
+  scope,
   contexts,
   unscopedKind,
   pathMatch,
 }: {
   readonly rules: Array<Record<string, unknown>>;
   readonly pattern: string;
+  /** A Bash rule's identity is its pattern and every scope field, exactly. */
+  readonly scope: BashRuleScope | undefined;
   readonly contexts: readonly PathContext[] | undefined;
   readonly unscopedKind: boolean;
   readonly pathMatch: ProfileRuleChange["pathMatch"];
 }): Array<Record<string, unknown>> {
+  const removedKey = bashRuleIdentityKey({ pattern, scope });
   if (unscopedKind || contexts === undefined)
     return rules.filter(
       (rule) =>
         rule.pattern !== pattern ||
         rule.pathMatch !== pathMatch ||
-        Array.isArray(rule.contexts),
+        Array.isArray(rule.contexts) ||
+        // The row's pattern already equals `pattern` (checked above).
+        bashRuleIdentityKey({ pattern, scope: rule }) !== removedKey,
     );
   const removedContexts = new Set(contexts.map(String));
   const retained: Array<Record<string, unknown>> = [];
@@ -2826,17 +3023,22 @@ function prepareProfileRuleChanges(
         `contexts are not valid for ${change.kind}`,
       );
   }
+  for (const change of options.changes)
+    if (change.kind === "bash" && change.scope?.sandbox === "off")
+      throw new UnsandboxedRuleRequiresUserPresenceError({
+        pattern: change.pattern,
+      });
   assertUnambiguousProfileRuleChanges({
     changes: options.changes,
     configPath,
   });
   for (const change of options.changes)
-    if (change.decision !== "allow" && change.decision !== "deny")
+    if (!Value.Check(durableDecisionSchema, change.decision))
       throw new ProfileConfigLoadError(
         configPath,
         `invalid durable decision '${String(change.decision)}' for '${change.pattern}'`,
       );
-  const source = readMutationSource({ configPath });
+  const { source, revision } = readMutationSource({ configPath });
   const parsed: unknown = parse({
     source,
     errors: [],
@@ -2913,6 +3115,7 @@ function prepareProfileRuleChanges(
     collection.after = removeRuleIdentity({
       rules: collection.after,
       pattern: change.replacePattern,
+      scope: change.scope,
       contexts: change.contexts,
       unscopedKind: change.kind === "bash" || change.kind === "protected",
       pathMatch: change.pathMatch,
@@ -2924,12 +3127,14 @@ function prepareProfileRuleChanges(
     collection.after = removeRuleIdentity({
       rules: collection.after,
       pattern: change.pattern,
+      scope: change.scope,
       contexts: change.contexts,
       unscopedKind,
       pathMatch: change.pathMatch,
     });
     const rule: Record<string, unknown> = {
       pattern: change.pattern,
+      ...change.scope,
       decision: change.decision,
     };
     if (change.pathMatch !== undefined) rule.pathMatch = change.pathMatch;
@@ -2944,27 +3149,28 @@ function prepareProfileRuleChanges(
   // never be reported as a successful no-op authoring operation.
   return {
     configPath,
-    sourceRevision: sourceRevision(source),
+    sourceRevision: revision,
     source,
     updated,
   };
 }
 
 function commitPreparedProfileRuleChanges({
-  fallback,
+  runtimeInputs,
   prepared,
   expectedRevision,
-  lock,
+  write,
 }: {
-  readonly fallback: PolicyConfig;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   readonly prepared: PreparedProfileRuleChanges;
   readonly expectedRevision?: string;
-  readonly lock: ProfileConfigLock;
+  readonly write: ProfileSourceAccess["write"];
 }): void {
   // Validate before opening a temporary file; this is the same core used by
   // Declaration edits use the same validation-before-write invariant.
   loadProfileConfigSource({
-    fallback,
+    runtimeInputs,
     configPath: prepared.configPath,
     source: prepared.updated,
   });
@@ -2974,11 +3180,9 @@ function commitPreparedProfileRuleChanges({
   )
     throw new ProfileConfigConflictError(prepared.configPath);
   if (prepared.updated === prepared.source) return;
-  atomicallyWriteProfileConfig({
-    configPath: prepared.configPath,
+  write({
     source: prepared.updated,
     expectedRevision: expectedRevision ?? prepared.sourceRevision,
-    lock,
   });
 }
 
@@ -2989,16 +3193,16 @@ export function applyProfileRuleChanges(
   const configPath = resolveProfileConfigPath({
     configPath: options.configPath,
   });
-  withProfileConfigLock({
+  (options.writer ?? lockfileProfileSourceWriter).run({
     configPath,
-    operation: ({ lock }) => {
+    operation: ({ write }) => {
       // Rebuild the intended mutation from the just-locked source rather than
       // committing a candidate prepared by a concurrent writer's snapshot.
       commitPreparedProfileRuleChanges({
-        fallback: options.fallback,
+        runtimeInputs: options.runtimeInputs,
         prepared: prepareProfileRuleChanges(options),
         expectedRevision: options.expectedRevision,
-        lock,
+        write,
       });
     },
   });
@@ -3006,7 +3210,10 @@ export function applyProfileRuleChanges(
 
 /** Immutable, portable request for appending local custom-tool declarations. */
 export type AppendCustomToolRulesRequest = {
-  readonly fallback: PolicyConfig;
+  /** Defaults to the lockfile writer. */
+  readonly writer?: ProfileSourceWriter;
+  /** The runtime the shipped catalog a profile file resolves over is built for. */
+  readonly runtimeInputs: RuntimeInputs;
   /** The reviewed destination; callers may not silently fall back to HOME. */
   readonly configPath: string;
   /** Revision from the exact snapshot the caller presented for review. */
@@ -3036,7 +3243,8 @@ function failedCustomToolAppend({
 
 /** Append validated custom-tool declarations without replacing existing local rules. */
 export function appendCustomToolRules({
-  fallback,
+  writer = lockfileProfileSourceWriter,
+  runtimeInputs,
   configPath,
   expectedRevision,
   profile,
@@ -3051,11 +3259,11 @@ export function appendCustomToolRules({
       reason: "at least one custom-tool rule is required",
     };
   try {
-    withProfileConfigLock({
+    writer.run({
       configPath,
-      operation: ({ lock }) => {
-        const source = readMutationSource({ configPath });
-        if (sourceRevision(source) !== expectedRevision)
+      operation: ({ write }) => {
+        const { source, revision } = readMutationSource({ configPath });
+        if (revision !== expectedRevision)
           throw new ProfileConfigConflictError(configPath);
         const parseErrors: ParseError[] = [];
         const parsed: unknown = parse({
@@ -3111,13 +3319,12 @@ export function appendCustomToolRules({
           [...existingRules, ...appendedRules],
         );
         // Validate the complete post-mutation document before its atomic write.
-        loadProfileConfigSource({ fallback, configPath, source: updated });
-        atomicallyWriteProfileConfig({
+        loadProfileConfigSource({
+          runtimeInputs,
           configPath,
           source: updated,
-          expectedRevision,
-          lock,
         });
+        write({ source: updated, expectedRevision });
       },
     });
     return { status: "committed" };

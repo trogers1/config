@@ -1,0 +1,11 @@
+[package]
+name = "guard-peer"
+version = "0.1.0"
+description = "Kernel peer identity and process ancestry for pi-guard (macOS)."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"
+thiserror = "2.0.21"

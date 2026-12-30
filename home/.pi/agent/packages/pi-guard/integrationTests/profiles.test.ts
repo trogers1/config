@@ -30,15 +30,27 @@ import { protectedSearchGlobs } from "../modules/shell/pathPolicy";
 import { profileDraftDiscardTitle } from "../modules/profileAuthoringPresentation";
 import { defaultProtectedPathRules } from "../modules/protectedPaths";
 import type { ProfileConfigFile } from "../modules/policyHelpers";
+import { loadGuardFloor } from "./support/loadGuardFloor";
+
+/** This process's runtime inputs, read as Guard reads them at load. */
+const piSessionInputs = piRuntimeInputs({});
 
 /** The exclusions the default rules add to every search, whatever its roots. */
 function defaultProtectedExclusions(): readonly string[] {
+  const protectedPathRules = defaultProtectedPathRules({
+    runtime: piSessionInputs,
+  });
   return protectedSearchGlobs({
+    pathState: loadGuardFloor({
+      policies: [
+        { tools: {}, readPaths: [], writePaths: [], protectedPathRules },
+      ],
+    }),
     roots: undefined,
     cwd: undefined,
     searchCwd: undefined,
     startupCwd: process.cwd(),
-    protectedPathRules: defaultProtectedPathRules({ runtime: piRuntimeInputs }),
+    protectedPathRules,
   }).map((glob) => `!${glob}`);
 }
 
@@ -2530,45 +2542,6 @@ describe("permissions extension", () => {
       extensionTools: otherExtensionTools,
     });
     await harness.start();
-
-    const builtInGrepInput: {
-      path: string;
-      pattern: string;
-      glob?: string;
-    } = { path: ".", pattern: "DATABASE_URL" };
-    await expect(
-      harness.callToolWithoutPrompt({
-        toolName: "grep",
-        input: builtInGrepInput,
-      }),
-    ).resolves.toBeUndefined();
-    // Pi's grep forwards one glob, so every exclusion shares one brace.
-    const grepExclusions = builtInGrepInput.glob?.match(/^!\{(.*)\}$/)?.[1];
-    expect(grepExclusions?.split(",").map((glob) => `!${glob}`)).toEqual(
-      expect.arrayContaining([...defaultProtectedExclusions()]),
-    );
-
-    const safeGlobInput = {
-      path: ".",
-      pattern: "DATABASE_URL",
-      glob: "**/*.ts",
-    };
-    const safeGlobResult = await harness.callTool({
-      toolName: "grep",
-      input: safeGlobInput,
-    });
-    expect(safeGlobResult).toMatchObject({ block: true });
-    expect(safeGlobResult?.reason).toContain(
-      "Pi's built-in grep forwards only one --glob to ripgrep",
-    );
-    expect(safeGlobInput.glob).toBe("**/*.ts");
-
-    const unsafeGlob = await harness.callTool({
-      toolName: "grep",
-      input: { path: ".", pattern: "DATABASE_URL", glob: "**/*" },
-    });
-    expect(unsafeGlob).toMatchObject({ block: true });
-    expect(unsafeGlob?.reason).toContain("protected by the active profile");
 
     const ripgrepInput = { command: "rg DATABASE_URL ." };
     await expect(

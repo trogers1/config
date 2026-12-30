@@ -13,12 +13,12 @@ import {
   HarnessDisposedError,
   InvalidInteractionRepeatError,
 } from "./extensionHarness";
-import { policyConfig } from "../../modules/policy";
 import {
   parseOrThrow,
   profileConfigFileSchema,
 } from "../../modules/policyHelpers";
 import { loadProfileConfig } from "../../modules/profileConfig";
+import { piRuntimeInputs } from "../../modules/piRuntimeInputs";
 
 async function expectNoUnhandledRejection(operation: () => Promise<void>) {
   const unhandled = vi.fn();
@@ -350,7 +350,7 @@ describe("extension harness tool-call inputs", () => {
         }),
       ),
     );
-    loadProfileConfig({ fallback: policyConfig, configPath });
+    loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", undefined);
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", undefined);

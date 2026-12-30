@@ -5,7 +5,6 @@ import {
   profileTransformNames,
   runtimeRequirementProvenanceFor,
   type BuiltinProfileName,
-  type PolicyConfig,
   type ProfilePolicy,
   type ProfileTransformName,
 } from "../policyHelpers";
@@ -17,6 +16,7 @@ import {
 } from "../ruleSets.lib/index";
 import type { RuntimeRequirementName } from "../runtimeRequirements";
 import { runtimeInputsKey, type RuntimeInputs } from "../runtimeInputs";
+import { createLruCache } from "./lruCache";
 import {
   defaultCompositionChain,
   defaultProfile,
@@ -311,7 +311,7 @@ function createBuiltinPolicyConfig({
         runtime,
         chain: builtinCompositionChains["builtin:git-full"],
       }),
-    },
+    } satisfies Record<BuiltinProfileName, ReturnType<typeof resolvedBuiltin>>,
   });
 
   deepFreeze({ value: configured });
@@ -319,45 +319,30 @@ function createBuiltinPolicyConfig({
 }
 
 type BuiltinPolicyConfig = ReturnType<typeof createBuiltinPolicyConfig>;
-const builtinConfigs = new Map<string, BuiltinPolicyConfig>();
-/** Which runtime each built catalog was built for. */
-const catalogRuntimes = new WeakMap<PolicyConfig, RuntimeInputs>();
+// A long-lived daemon serves sessions with distinct homes, agent directories
+// and Guard paths, and builds a catalog for each distinct combination, so the
+// cache keeps only the `builtinCatalogCacheLimit` most recently used ones.
+// Session roots do not split it (`runtimeInputCatalogUse`).
+const builtinCatalogCacheLimit = 64;
+const builtinConfigs = createLruCache<BuiltinPolicyConfig>({
+  limit: builtinCatalogCacheLimit,
+});
 
 /**
- * Portable profiles shipped by the package, built once per runtime (so a
- * catalog keeps its identity). Local profiles live in user config.
+ * Portable profiles shipped by the package, built once per runtime while it
+ * stays among the most recently used (so a catalog keeps its identity). An
+ * evicted runtime rebuilds an equal catalog. Local profiles live in user
+ * config.
  */
 export function builtinPolicyConfig({
   runtime,
 }: {
   readonly runtime: RuntimeInputs;
 }): BuiltinPolicyConfig {
-  const key = runtimeInputsKey({ runtime });
-  const existing = builtinConfigs.get(key);
-  if (existing) return existing;
-  const created = createBuiltinPolicyConfig({ runtime });
-  builtinConfigs.set(key, created);
-  catalogRuntimes.set(created, runtime);
-  return created;
-}
-
-/**
- * A shipped rule set, built for the same runtime as `catalog`: a profile
- * file resolved over a built-in catalog composes rule sets from it.
- */
-export function shippedRuleSetDefinition({
-  catalog,
-  name,
-}: {
-  readonly catalog: PolicyConfig;
-  readonly name: RuleSetName;
-}): ReturnType<typeof ruleSetDefinition> {
-  const runtime = catalogRuntimes.get(catalog);
-  if (runtime === undefined)
-    throw new Error(
-      `Rule set '${name}' needs a built-in catalog from builtinPolicyConfig to know its runtime`,
-    );
-  return ruleSetDefinition({ runtime, name });
+  return builtinConfigs.getOrCreate({
+    key: runtimeInputsKey({ runtime }),
+    create: () => createBuiltinPolicyConfig({ runtime }),
+  });
 }
 
 /** Resolve a shipped explanation chain without asserting an unchecked key. */
@@ -371,6 +356,8 @@ export function builtinCompositionChain({
   )?.[1];
   return chain === undefined ? undefined : sharedBuiltinChain({ chain });
 }
+
+export { createLruCache };
 
 /**
  * Profile-specific recipes used by catalog checks. Resolution and

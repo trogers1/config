@@ -5,12 +5,11 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import guard from "../extensions/guard";
-import { denialReasons } from "../modules/core.lib";
+import { denialReasons, searchToolBlockedReason } from "../modules/core.lib";
 import {
   displayPath,
   protectedPathDefaultExplanation,
 } from "../modules/shell/pathPolicy";
-import { ambiguousGrepRootReason } from "../modules/shell/searchPolicy";
 import { curlyName, straightName } from "./support/lookalikeNames";
 import {
   createScriptedSdkSession,
@@ -270,49 +269,6 @@ describe("Guard on built-in tools through a real SDK session", () => {
     expect(text).toContain(allowedOutput);
   });
 
-  it("searches a file named by another spelling", async () => {
-    fs.copyFileSync(
-      path.join(workspace.cwd, searchHitFile),
-      path.join(workspace.cwd, curlyName),
-    );
-    const { result, text } = await sdk.runToolCall({
-      name: "grep",
-      arguments: { path: straightName, pattern: searchedVariable },
-    });
-    expect(result.isError, text).toBe(false);
-    expect(text).toContain(searchedVariable);
-  });
-
-  it("refuses a grep whose path names two existing entries", async () => {
-    const roots = [straightName, curlyName].map((name) =>
-      path.join(workspace.cwd, name),
-    );
-    for (const root of roots) fs.mkdirSync(root);
-    const { result, text } = await sdk.runToolCall({
-      name: "grep",
-      arguments: { path: straightName, pattern: searchedVariable },
-    });
-    expect(result.isError).toBe(true);
-    expect(text).toContain(ambiguousGrepRootReason({ roots }));
-  });
-
-  // APFS reads both forms of the accent as one name, so the folder is one root.
-  it("searches an accented folder whose spellings name one entry", async () => {
-    const named = "cafe\u0301";
-    const folder = path.join(workspace.cwd, named);
-    fs.mkdirSync(folder);
-    fs.copyFileSync(
-      path.join(workspace.cwd, searchHitFile),
-      path.join(folder, searchHitFile),
-    );
-    const { result, text } = await sdk.runToolCall({
-      name: "grep",
-      arguments: { path: named.normalize("NFC"), pattern: searchedVariable },
-    });
-    expect(result.isError, text).toBe(false);
-    expect(text).toContain(searchHitFile);
-  });
-
   // One symlink under two names: its relative target depends on the folder.
   it("blocks a read whose lookalike is a hard link to the same symlink", async () => {
     const [straight, curly] = [straightName, curlyName].map((name) => {
@@ -384,13 +340,13 @@ describe("Guard on built-in tools through a real SDK session", () => {
     expect(fs.readFileSync(editTarget, "utf8")).toBe(originalContent);
   });
 
-  it("keeps protected files out of a built-in grep search that runs", async () => {
+  it("blocks a built-in grep search before it runs", async () => {
     const { result, text } = await sdk.runToolCall({
       name: "grep",
       arguments: { path: workspace.cwd, pattern: searchedVariable },
     });
-    expect(result.isError, text).toBe(false);
-    expect(text).toContain(searchHitFile);
+    expect(result.isError).toBe(true);
+    expect(text).toContain(searchToolBlockedReason);
     expect(text).not.toContain(secretValue);
   });
 

@@ -11,7 +11,10 @@ import {
   rollbackCreatedPromptFile,
   validatePromptFile,
 } from "./profilePromptFile";
+import { piRuntimeInputs } from "./piRuntimeInputs";
 
+/** The session home, for paths whose expansion these tests do not check. */
+const { home } = piRuntimeInputs({});
 const fixture = {
   profile: "prompt-profile",
   fileName: "instructions.md",
@@ -36,6 +39,7 @@ function validationFor({
     profile: fixture.profile,
     declaredPath,
     allowMissing,
+    home,
   });
 }
 
@@ -67,7 +71,7 @@ describe("profile prompt files", () => {
       }),
     ).toBe(absolute);
     expect(() =>
-      resolveUserPromptFilePath({ declaredPath: fixture.fileName }),
+      resolveUserPromptFilePath({ declaredPath: fixture.fileName, home }),
     ).toThrow("absolute or begin with ~/");
   });
 
@@ -159,6 +163,7 @@ describe("profile prompt files", () => {
         declaredPath,
         allowPackageRelative: false,
         packageRoot: directory,
+        home,
       });
     expect(() => read({ declaredPath: missing })).toThrow(fixture.profile);
     expect(() => read({ declaredPath: directory })).toThrow("regular file");
@@ -184,6 +189,7 @@ describe("profile prompt files", () => {
         declaredPath: link,
         allowPackageRelative: false,
         packageRoot: directory,
+        home,
       }),
     ).toThrow("regular file");
   });
@@ -199,6 +205,7 @@ describe("profile prompt files", () => {
         declaredPath: fixture.fileName,
         allowPackageRelative: true,
         packageRoot: directory,
+        home,
       }),
     ).toBe(fixture.content);
     expect(() =>
@@ -207,6 +214,7 @@ describe("profile prompt files", () => {
         declaredPath: fixture.fileName,
         allowPackageRelative: false,
         packageRoot: directory,
+        home,
       }),
     ).toThrow("absolute or begin with ~/");
   });

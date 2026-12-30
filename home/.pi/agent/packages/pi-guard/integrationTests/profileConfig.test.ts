@@ -2,12 +2,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decideBashCommand } from "../modules/core.lib";
+import { decideBashCommand } from "./support/decideBashCommand";
 import { policyConfig as genericPolicyConfig } from "../modules/policy";
+import { Value } from "typebox/value";
 import {
   formatPolicyRuleConflictSummary,
   policyReferencePrefix,
+  ProfileNameTooLongError,
 } from "../modules/policyHelpers";
+import {
+  maxSoftwareFieldLength,
+  protocolEvents,
+} from "../modules/protocol.lib";
+import { thrownBy } from "./support/thrownBy";
 import {
   ProfileConfigLoadError,
   ProfileConfigMalformedError,
@@ -19,6 +26,7 @@ import {
   loadRawProfileDeclarations,
 } from "../modules/profileConfig";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 const temporaryDirectories: string[] = [];
 
@@ -45,7 +53,7 @@ describe("profile configuration", () => {
     );
     temporaryDirectories.push(directory);
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: path.join(directory, "does-not-exist.jsonc"),
     });
 
@@ -58,7 +66,7 @@ describe("profile configuration", () => {
       .mockImplementation(() => undefined);
 
     loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(`{
         "profiles": {
           "standalone": {
@@ -99,7 +107,7 @@ describe("profile configuration", () => {
 
     try {
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       });
       throw new Error("expected loadProfileConfig to throw");
@@ -113,13 +121,71 @@ describe("profile configuration", () => {
     }
   });
 
+  describe("bounds a custom profile name at the protocol's length", () => {
+    const configFor = ({ name }: { readonly name: string }) =>
+      writeConfig(
+        JSON.stringify({
+          profiles: {
+            [name]: { description: "Bounded.", extends: ["builtin:default"] },
+          },
+        }),
+      );
+
+    it("loads a name of the longest allowed length", () => {
+      const name = "n".repeat(maxSoftwareFieldLength);
+
+      const config = loadProfileConfig({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath: configFor({ name }),
+      });
+
+      expect(Object.keys(config.profiles)).toContain(name);
+    });
+
+    it("refuses a longer name, saying it is too long and what the bound is", () => {
+      const length = maxSoftwareFieldLength + 1;
+      const name = "n".repeat(length);
+      const configPath = configFor({ name });
+
+      const error = thrownBy({
+        run: () =>
+          loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath }),
+      });
+
+      expect(error).toBeInstanceOf(ProfileConfigLoadError);
+      if (!(error instanceof ProfileConfigLoadError)) throw error;
+      expect(error.details).toBe(
+        `/profiles/${name}: ${new ProfileNameTooLongError({ length }).message}`,
+      );
+      expect(error.details).toContain(String(maxSoftwareFieldLength));
+    });
+
+    it("counts code points, as the protocol's schema never counts more", () => {
+      const name = "🙂".repeat(maxSoftwareFieldLength);
+
+      const config = loadProfileConfig({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath: configFor({ name }),
+      });
+
+      expect(Object.keys(config.profiles)).toContain(name);
+      expect(
+        Value.Check(protocolEvents["session.changed"].data, {
+          profile: name,
+          posture: null,
+          revisions: { policy: null, posture: "0" },
+        }),
+      ).toBe(true);
+    });
+  });
+
   it("lints inherited conflicts against the fully resolved child profile", () => {
     const warnSpy = vi
       .spyOn(console, "warn")
       .mockImplementation(() => undefined);
 
     loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(`{
         "profiles": {
           "base": {
@@ -148,7 +214,7 @@ describe("profile configuration", () => {
 
   it("parses JSONC and extends a shipped profile", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(`{
         // Editor JSON Schema directives, comments, and trailing commas are supported.
         "$schema": "https://example.test/profiles.schema.json",
@@ -189,7 +255,7 @@ describe("profile configuration", () => {
 
   it("appends non-empty custom tool overrides to inherited rules", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(`{
         "profiles": {
           "deployment-base": {
@@ -224,7 +290,7 @@ describe("profile configuration", () => {
 
   it("preserves inherited custom tool rules when a child appends an empty list", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(`{
         "profiles": {
           "deployment-base": {
@@ -254,7 +320,7 @@ describe("profile configuration", () => {
 
   it("preserves inherited Bash rules when a child appends an empty list", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(
         JSON.stringify({
           profiles: {
@@ -297,7 +363,7 @@ describe("profile configuration", () => {
       emoji: "🧪",
     };
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(
         JSON.stringify({
           profiles: { standalone: standaloneProfile },
@@ -328,7 +394,7 @@ describe("profile configuration", () => {
     });
 
     const resolved = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: configPath,
     });
     expect("directoryGlobs" in resolved.profiles.standalone).toBe(false);
@@ -336,7 +402,7 @@ describe("profile configuration", () => {
 
   it("resolves a standalone complete profile with directoryGlobs", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(
         JSON.stringify({
           profiles: {
@@ -488,7 +554,7 @@ describe("profile configuration", () => {
     ).toThrowError(/directoryGlobs.*too-many-wildcards/);
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       }),
     ).toThrowError(/directoryGlobs.*too-many-wildcards/);
@@ -508,7 +574,7 @@ describe("profile configuration", () => {
 
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       }),
     ).toThrow("schema validation failed");
@@ -519,7 +585,7 @@ describe("profile configuration", () => {
 
     try {
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       });
       throw new Error("expected loadProfileConfig to throw");
@@ -546,7 +612,7 @@ describe("profile configuration", () => {
 
     try {
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       });
       throw new Error("expected loadProfileConfig to throw");
@@ -597,7 +663,7 @@ describe("profile configuration", () => {
       const configPath = writeConfig(JSON.stringify(contents));
       expect(() =>
         loadProfileConfig({
-          fallback: genericPolicyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath: configPath,
         }),
       ).toThrowError(message);
@@ -626,7 +692,7 @@ describe("profile configuration", () => {
 
       try {
         loadProfileConfig({
-          fallback: genericPolicyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           configPath: configPath,
         });
         throw new Error("expected loadProfileConfig to throw");
@@ -647,7 +713,7 @@ describe("profile configuration", () => {
 
   it("resolves builtin:* extends to the shipped profile and custom names to user definitions", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig(
         JSON.stringify({
           profiles: {
@@ -689,7 +755,7 @@ describe("profile configuration", () => {
     );
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: unknownBuiltinPath,
       }),
     ).toThrowError("unknown built-in profile 'builtin:missing'");
@@ -710,7 +776,7 @@ describe("profile configuration", () => {
 
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       }),
     ).toThrowError("unknown inherited profile 'default'");
@@ -793,7 +859,7 @@ describe("profile configuration", () => {
 
     try {
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: configPath,
       });
       throw new Error("expected loadProfileConfig to throw");

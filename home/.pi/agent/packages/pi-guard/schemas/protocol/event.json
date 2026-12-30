@@ -1,0 +1,877 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "call.resolved" },
+        "data": {
+          "type": "object",
+          "required": ["callId", "askId", "decision", "message"],
+          "properties": {
+            "callId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "askId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "decision": {
+              "anyOf": [
+                { "type": "string", "const": "allow" },
+                { "type": "string", "const": "deny" }
+              ]
+            },
+            "message": { "type": "string" },
+            "rewrittenOperation": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["kind", "command"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "shell" },
+                    "command": { "type": "string" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "context", "path"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "path" },
+                    "context": {
+                      "anyOf": [
+                        { "type": "string", "const": "read" },
+                        { "type": "string", "const": "find" },
+                        { "type": "string", "const": "ls" },
+                        { "type": "string", "const": "edit" },
+                        { "type": "string", "const": "write" }
+                      ]
+                    },
+                    "path": { "type": "string" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "path"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "search" },
+                    "path": { "type": "string" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "url"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "networkFetch" },
+                    "url": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "toolName", "input"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "customTool" },
+                    "toolName": { "type": "string", "minLength": 1 },
+                    "input": {}
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "harness", "argv"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "childLaunch" },
+                    "harness": {
+                      "anyOf": [
+                        { "type": "string", "const": "pi" },
+                        { "type": "string", "const": "claude" },
+                        { "type": "string", "const": "codex" }
+                      ]
+                    },
+                    "argv": { "type": "array", "items": { "type": "string" } }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "component", "name", "contentHash"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "componentLoad" },
+                    "component": {
+                      "anyOf": [
+                        { "type": "string", "const": "extension" },
+                        { "type": "string", "const": "plugin" },
+                        { "type": "string", "const": "mcpServer" }
+                      ]
+                    },
+                    "name": { "type": "string", "minLength": 1 },
+                    "contentHash": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "call.resolved",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "session.changed" },
+        "data": {
+          "type": "object",
+          "required": ["profile", "posture", "revisions"],
+          "properties": {
+            "profile": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "posture": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    { "type": "string", "const": "deny" },
+                    { "type": "string", "const": "allow" }
+                  ]
+                },
+                { "type": "null" }
+              ]
+            },
+            "revisions": {
+              "type": "object",
+              "required": ["policy", "posture"],
+              "properties": {
+                "policy": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1 },
+                    { "type": "null" }
+                  ]
+                },
+                "posture": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "session.changed",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "approver.snapshot" },
+        "data": {
+          "type": "object",
+          "required": ["asks", "sessions"],
+          "properties": {
+            "asks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["askId", "sessionId", "viewRevision", "subject"],
+                "properties": {
+                  "askId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "sessionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "viewRevision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "subject": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "callId",
+                          "operation",
+                          "owner",
+                          "message"
+                        ],
+                        "properties": {
+                          "kind": { "type": "string", "const": "call" },
+                          "callId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "operation": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "required": ["kind", "command"],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "shell"
+                                  },
+                                  "command": { "type": "string" }
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": ["kind", "context", "path"],
+                                "properties": {
+                                  "kind": { "type": "string", "const": "path" },
+                                  "context": {
+                                    "anyOf": [
+                                      { "type": "string", "const": "read" },
+                                      { "type": "string", "const": "find" },
+                                      { "type": "string", "const": "ls" },
+                                      { "type": "string", "const": "edit" },
+                                      { "type": "string", "const": "write" }
+                                    ]
+                                  },
+                                  "path": { "type": "string" }
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": ["kind", "path"],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "search"
+                                  },
+                                  "path": { "type": "string" }
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": ["kind", "url"],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "networkFetch"
+                                  },
+                                  "url": { "type": "string", "minLength": 1 }
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": ["kind", "toolName", "input"],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "customTool"
+                                  },
+                                  "toolName": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "input": {}
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": ["kind", "harness", "argv"],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "childLaunch"
+                                  },
+                                  "harness": {
+                                    "anyOf": [
+                                      { "type": "string", "const": "pi" },
+                                      { "type": "string", "const": "claude" },
+                                      { "type": "string", "const": "codex" }
+                                    ]
+                                  },
+                                  "argv": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "required": [
+                                  "kind",
+                                  "component",
+                                  "name",
+                                  "contentHash"
+                                ],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "componentLoad"
+                                  },
+                                  "component": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "const": "extension"
+                                      },
+                                      { "type": "string", "const": "plugin" },
+                                      { "type": "string", "const": "mcpServer" }
+                                    ]
+                                  },
+                                  "name": { "type": "string", "minLength": 1 },
+                                  "contentHash": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "owner": {
+                            "anyOf": [
+                              { "type": "string", "const": "guard" },
+                              { "type": "string", "const": "other" }
+                            ]
+                          },
+                          "message": { "type": "string" }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": ["kind", "posture"],
+                        "properties": {
+                          "kind": { "type": "string", "const": "posture" },
+                          "posture": {
+                            "anyOf": [
+                              { "type": "string", "const": "deny" },
+                              { "type": "string", "const": "allow" }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": ["kind", "view"],
+                        "properties": {
+                          "kind": { "type": "string", "const": "openUi" },
+                          "view": {
+                            "anyOf": [
+                              { "type": "string", "const": "profileSelection" },
+                              { "type": "string", "const": "authoring" },
+                              { "type": "string", "const": "posture" },
+                              { "type": "string", "const": "audit" }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "sessions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "sessionId",
+                  "root",
+                  "parentSessionId",
+                  "harness",
+                  "harnessVersion",
+                  "profile",
+                  "posture",
+                  "revisions"
+                ],
+                "properties": {
+                  "sessionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "root": {
+                    "type": "string",
+                    "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+                  },
+                  "parentSessionId": {
+                    "anyOf": [
+                      { "type": "string", "minLength": 1, "maxLength": 256 },
+                      { "type": "null" }
+                    ]
+                  },
+                  "harness": { "type": "string", "minLength": 1 },
+                  "harnessVersion": { "type": "string", "minLength": 1 },
+                  "profile": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "posture": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          { "type": "string", "const": "deny" },
+                          { "type": "string", "const": "allow" }
+                        ]
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "revisions": {
+                    "type": "object",
+                    "required": ["policy", "posture"],
+                    "properties": {
+                      "policy": {
+                        "anyOf": [
+                          { "type": "string", "minLength": 1 },
+                          { "type": "null" }
+                        ]
+                      },
+                      "posture": { "type": "string", "minLength": 1 }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "approver.snapshot",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "ask.added" },
+        "data": {
+          "type": "object",
+          "required": ["ask"],
+          "properties": {
+            "ask": {
+              "type": "object",
+              "required": ["askId", "sessionId", "viewRevision", "subject"],
+              "properties": {
+                "askId": { "type": "string", "minLength": 1, "maxLength": 256 },
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "viewRevision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "callId",
+                        "operation",
+                        "owner",
+                        "message"
+                      ],
+                      "properties": {
+                        "kind": { "type": "string", "const": "call" },
+                        "callId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "operation": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "required": ["kind", "command"],
+                              "properties": {
+                                "kind": { "type": "string", "const": "shell" },
+                                "command": { "type": "string" }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": ["kind", "context", "path"],
+                              "properties": {
+                                "kind": { "type": "string", "const": "path" },
+                                "context": {
+                                  "anyOf": [
+                                    { "type": "string", "const": "read" },
+                                    { "type": "string", "const": "find" },
+                                    { "type": "string", "const": "ls" },
+                                    { "type": "string", "const": "edit" },
+                                    { "type": "string", "const": "write" }
+                                  ]
+                                },
+                                "path": { "type": "string" }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": ["kind", "path"],
+                              "properties": {
+                                "kind": { "type": "string", "const": "search" },
+                                "path": { "type": "string" }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": ["kind", "url"],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "networkFetch"
+                                },
+                                "url": { "type": "string", "minLength": 1 }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": ["kind", "toolName", "input"],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "customTool"
+                                },
+                                "toolName": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "input": {}
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": ["kind", "harness", "argv"],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "childLaunch"
+                                },
+                                "harness": {
+                                  "anyOf": [
+                                    { "type": "string", "const": "pi" },
+                                    { "type": "string", "const": "claude" },
+                                    { "type": "string", "const": "codex" }
+                                  ]
+                                },
+                                "argv": {
+                                  "type": "array",
+                                  "items": { "type": "string" }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": [
+                                "kind",
+                                "component",
+                                "name",
+                                "contentHash"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "componentLoad"
+                                },
+                                "component": {
+                                  "anyOf": [
+                                    { "type": "string", "const": "extension" },
+                                    { "type": "string", "const": "plugin" },
+                                    { "type": "string", "const": "mcpServer" }
+                                  ]
+                                },
+                                "name": { "type": "string", "minLength": 1 },
+                                "contentHash": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "owner": {
+                          "anyOf": [
+                            { "type": "string", "const": "guard" },
+                            { "type": "string", "const": "other" }
+                          ]
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["kind", "posture"],
+                      "properties": {
+                        "kind": { "type": "string", "const": "posture" },
+                        "posture": {
+                          "anyOf": [
+                            { "type": "string", "const": "deny" },
+                            { "type": "string", "const": "allow" }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["kind", "view"],
+                      "properties": {
+                        "kind": { "type": "string", "const": "openUi" },
+                        "view": {
+                          "anyOf": [
+                            { "type": "string", "const": "profileSelection" },
+                            { "type": "string", "const": "authoring" },
+                            { "type": "string", "const": "posture" },
+                            { "type": "string", "const": "audit" }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "ask.added",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "ask.resolved" },
+        "data": {
+          "type": "object",
+          "required": ["askId", "decision"],
+          "properties": {
+            "askId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "decision": {
+              "anyOf": [
+                { "type": "string", "const": "allow" },
+                { "type": "string", "const": "deny" }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "ask.resolved",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "session.added" },
+        "data": {
+          "type": "object",
+          "required": ["session"],
+          "properties": {
+            "session": {
+              "type": "object",
+              "required": [
+                "sessionId",
+                "root",
+                "parentSessionId",
+                "harness",
+                "harnessVersion",
+                "profile",
+                "posture",
+                "revisions"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "root": {
+                  "type": "string",
+                  "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+                },
+                "parentSessionId": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 256 },
+                    { "type": "null" }
+                  ]
+                },
+                "harness": { "type": "string", "minLength": 1 },
+                "harnessVersion": { "type": "string", "minLength": 1 },
+                "profile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "posture": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        { "type": "string", "const": "deny" },
+                        { "type": "string", "const": "allow" }
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revisions": {
+                  "type": "object",
+                  "required": ["policy", "posture"],
+                  "properties": {
+                    "policy": {
+                      "anyOf": [
+                        { "type": "string", "minLength": 1 },
+                        { "type": "null" }
+                      ]
+                    },
+                    "posture": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "session.added",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "session.updated" },
+        "data": {
+          "type": "object",
+          "required": ["session"],
+          "properties": {
+            "session": {
+              "type": "object",
+              "required": [
+                "sessionId",
+                "root",
+                "parentSessionId",
+                "harness",
+                "harnessVersion",
+                "profile",
+                "posture",
+                "revisions"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "root": {
+                  "type": "string",
+                  "pattern": "^/(?:(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+)(?:/(?:[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.[^/.\\u0000\\uD800-\\uDFFF][^/\\u0000\\uD800-\\uDFFF]*|\\.\\.[^/\\u0000\\uD800-\\uDFFF]+))*)?$"
+                },
+                "parentSessionId": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 256 },
+                    { "type": "null" }
+                  ]
+                },
+                "harness": { "type": "string", "minLength": 1 },
+                "harnessVersion": { "type": "string", "minLength": 1 },
+                "profile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "posture": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        { "type": "string", "const": "deny" },
+                        { "type": "string", "const": "allow" }
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revisions": {
+                  "type": "object",
+                  "required": ["policy", "posture"],
+                  "properties": {
+                    "policy": {
+                      "anyOf": [
+                        { "type": "string", "minLength": 1 },
+                        { "type": "null" }
+                      ]
+                    },
+                    "posture": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "session.updated",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "session.ended" },
+        "data": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "session.ended",
+      "additionalProperties": false
+    }
+  ],
+  "title": "Guard daemon event"
+}

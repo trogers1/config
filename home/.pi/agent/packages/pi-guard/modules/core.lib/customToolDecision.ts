@@ -1,5 +1,9 @@
 /** The custom-tool decision and how its untrusted request is displayed. */
-import { displayPath, matchesGlobPattern } from "../shell/pathPolicy";
+import {
+  displayPath,
+  matchesGlobPattern,
+  type PathPolicyState,
+} from "../shell/pathPolicy";
 import { resolveCustomToolPaths } from "../shell/toolPath";
 import {
   customToolNameError,
@@ -276,6 +280,7 @@ function annotatedPathValues({
  * an unmatched call resolved by the profile's implicit-ASK decision.
  */
 export function decideCustomToolCall({
+  pathState,
   toolName,
   input,
   policy,
@@ -284,6 +289,8 @@ export function decideCustomToolCall({
   startupCwd,
   scopeRules,
 }: {
+  /** The session's loaded path policies (`loadPathPolicies`). */
+  readonly pathState: PathPolicyState;
   readonly toolName: string;
   readonly input: unknown;
   readonly policy: ProfilePolicy;
@@ -317,16 +324,15 @@ export function decideCustomToolCall({
       absentArguments,
     };
   const resolved = annotated.values.flatMap(({ argument, role, value }) =>
-    resolveCustomToolPaths({ requestedPath: value, cwd }).map((path) => ({
-      argument,
-      role,
-      path,
-    })),
+    resolveCustomToolPaths({ pathState, requestedPath: value, cwd }).map(
+      (path) => ({ argument, role, path }),
+    ),
   );
   if (scopeRules !== undefined)
     for (const { role, path } of resolved) {
       if (role !== "writePath") continue;
       const scoped = decidePathScope({
+        pathState,
         policy,
         context: pathArgumentContexts[role],
         path,
@@ -352,6 +358,7 @@ export function decideCustomToolCall({
       role,
       path,
       decision: decidePath({
+        pathState,
         policy,
         context: pathArgumentContexts[role],
         path,
@@ -394,7 +401,7 @@ export function decideCustomToolCall({
   if (decision === "ask" && !rule && implicitAskDecision === "deny")
     return {
       kind: "deny",
-      reason: `${toolName} denied: no custom tool policy matched and this profile denies implicit permission requests.`,
+      reason: denialReasons.customToolImplicitAskDenied({ toolName }),
       absentArguments,
     };
   const customAllows =
@@ -472,11 +479,14 @@ export function absentAnnotatedArgumentNotice({
   return `Path argument '${argument}' (${role}) is omitted or null: no path rule checked it, so the tool's own default applies.`;
 }
 
+/** The fixed lead-in of every no-path-protection notice. */
+export const noPathProtectionPrefix = "No path protection: ";
+
 /** Shown in every ASK for a tool without path annotations (D15). */
 export function noPathProtectionNotice({
   toolName,
 }: {
   readonly toolName: string;
 }): string {
-  return `No path protection: ${toolName} has no path annotations, so path and protected-path rules do not check its arguments.`;
+  return `${noPathProtectionPrefix}${toolName} has no path annotations, so path and protected-path rules do not check its arguments.`;
 }

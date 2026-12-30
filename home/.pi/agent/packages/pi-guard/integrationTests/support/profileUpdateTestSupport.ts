@@ -3,12 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect } from "vitest";
 import { setGuardOperationObserverForTesting } from "../../extensions/guard";
-import type { Decision, ProfileConfigFile } from "../../modules/policyHelpers";
+import type {
+  Decision,
+  DurableDecision,
+  ProfileConfigFile,
+} from "../../modules/policyHelpers";
 import {
   clearSandboxCaches,
   setSandboxBackendForTesting,
 } from "../../modules/sandbox.lib";
-import type { SandboxBackend, SandboxSpec } from "../../modules/sandbox.lib";
+import type { SandboxSpec } from "../../modules/core.lib";
+import type { SandboxBackend } from "../../modules/sandbox.lib";
 import { askPermissionChoices } from "../../modules/profileUpdate";
 import type { ProfileAuthoringOverviewSelection } from "../../modules/profileAuthoringOverview";
 import type { createExtensionHarness } from "./extensionHarness";
@@ -95,11 +100,7 @@ export function profileWithBashRule({
   } satisfies ProfileConfigFile;
 }
 
-export const durableDecisions = [
-  "allow",
-  "deny",
-] as const satisfies readonly Decision[];
-export type DurableDecision = (typeof durableDecisions)[number];
+export { durableDecisions } from "../../modules/policyHelpers";
 type RunningHarness = ReturnType<typeof createExtensionHarness>;
 
 export type OrdinaryPathScenario = {
@@ -171,14 +172,23 @@ export async function saveBashDecision({
   harness,
   command,
   decision,
+  inspectForm,
 }: {
   readonly harness: RunningHarness;
   readonly command: string;
   readonly decision: DurableDecision;
+  /** Sees the rule form as the user does, before it is submitted. */
+  readonly inspectForm?: (
+    form: Pick<
+      Awaited<ReturnType<RunningHarness["ui"]["waitForRuleForm"]>>,
+      "render"
+    >,
+  ) => void;
 }): Promise<void> {
   const pending = harness.callTool({ toolName: "bash", input: { command } });
   (await harness.ui.waitForPermissionChoice()).choose(saveRulesChoice);
   const editor = await harness.ui.waitForRuleForm();
+  inspectForm?.(editor);
   if (decision === "deny") editor.press("Tab");
   editor.press("Enter");
   await pending;

@@ -1,16 +1,20 @@
+import { homedir } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   decideBash,
   decideCustomToolCall,
   decidePath,
+  emptyPathPolicyState,
   loadPathPolicies,
   operationPathContext,
   decideEveryPath,
   resolveToolPaths,
   type Operation,
 } from "../modules/core.lib";
-import { policyConfig } from "../modules/policy";
-import { loadProfileConfig } from "../modules/profileConfig";
+import {
+  loadProfileConfig,
+  loadRawProfileConfig,
+} from "../modules/profileConfig";
 import type { Decision, ProfileConfigFile } from "../modules/policyHelpers";
 import {
   explainPiPermission,
@@ -22,6 +26,7 @@ import {
   installProfileUpdateFixture,
   writeConfig,
 } from "./support/profileUpdateTestSupport";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 installProfileUpdateFixture({});
 
@@ -142,22 +147,25 @@ function loadedProfile({
 }) {
   const loaded = loadProfileConfig({
     configPath: requiredProfileConfigPath(),
-    fallback: policyConfig,
+    runtimeInputs: piRuntimeInputs({}),
   });
   const resolved = loaded.profiles[profile];
   if (resolved === undefined) throw new Error(`Unknown profile ${profile}`);
-  loadPathPolicies({
+  const pathState = loadPathPolicies({
+    previous: emptyPathPolicyState(),
     policies: [resolved.policy],
     scopeRules: [],
     startupCwd: workspace,
+    home: homedir(),
+    guardPaths: piRuntimeInputs({}).guardPaths,
   });
-  return resolved;
+  return { ...resolved, pathState };
 }
 
 /** The core's decision for an operation, as an adapter would ask for it. */
 function coreDecision({
   operation,
-  resolved: { policy, runtime },
+  resolved: { policy, runtime, pathState },
 }: {
   readonly operation: Operation;
   readonly resolved: ReturnType<typeof loadedProfile>;
@@ -165,6 +173,7 @@ function coreDecision({
   switch (operation.kind) {
     case "shell":
       return decideBash({
+        pathState,
         command: operation.command,
         startupCwd: workspace,
         cwd: workspace,
@@ -175,12 +184,14 @@ function coreDecision({
     case "search":
       return decideEveryPath({
         paths: resolveToolPaths({
+          pathState,
           requestedPath: operation.path,
           cwd: workspace,
           context: operationPathContext({ operation }),
         }),
         decide: ({ path }) =>
           decidePath({
+            pathState,
             policy,
             context: operationPathContext({ operation }),
             path,
@@ -189,6 +200,7 @@ function coreDecision({
       }).decision.decision;
     case "customTool":
       return decideCustomToolCall({
+        pathState,
         toolName: operation.toolName,
         input: operation.input,
         policy,
@@ -251,8 +263,12 @@ describe.each(profiles)(
         core: gate,
       });
       const explained = explainPiPermission({
+        pathState: resolved.pathState,
         policy: resolved.policy,
         profileName: profile,
+        rawConfig: loadRawProfileConfig({
+          configPath: requiredProfileConfigPath(),
+        }),
         tool: call.toolName,
         input: explainedInput({ operation }),
         cwd: workspace,
@@ -264,6 +280,7 @@ describe.each(profiles)(
       // segment, its top match must be the rule the gate matched.
       if (operation.kind !== "shell") return;
       const { evaluation } = decideBash({
+        pathState: resolved.pathState,
         command: operation.command,
         startupCwd: workspace,
         cwd: workspace,

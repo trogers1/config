@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { policyConfig } from "../modules/policy";
 import {
   parseOrThrow,
   profileConfigFileSchema,
@@ -11,8 +10,10 @@ import {
 import { postureEnvironmentVariable } from "../modules/posture";
 import { loadProfileConfig } from "../modules/profileConfig";
 import { workspaceHarnessConfigFiles } from "../modules/ruleSets.lib/index";
+import { defaultStateRoot, guardLayoutFor } from "../modules/guardLayout";
 import { workerProfileAuthorityDirectory } from "../modules/workerProfileAuthority";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 const tamperedContent = "tampered";
 const packageRoot = path.resolve(import.meta.dirname, "..");
@@ -55,7 +56,7 @@ function writeConfig({
     ),
   );
   // The file schema accepts profiles the loader rejects; load it as Guard will.
-  loadProfileConfig({ fallback: policyConfig, configPath });
+  loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
 }
 
 beforeEach(() => {
@@ -95,6 +96,7 @@ const permissiveAllows: Expected = {
   bash: "allow",
 };
 const asksForAll: Expected = { write: "ask", edit: "ask", bash: "ask" };
+const deniesAll: Expected = { write: "deny", edit: "deny", bash: "deny" };
 const workspaceDefault: Expected = {
   write: "allow",
   edit: "allow",
@@ -103,8 +105,9 @@ const workspaceDefault: Expected = {
 
 /**
  * Each row: a label (its tag first when the outcome changes on purpose), the
- * target path, and today's decision per profile. These record known gaps,
- * not the contract.
+ * target path, and the decision per profile. Rows tagged RPL, harness
+ * config and shell startup record profile-dependent outcomes on purpose; a
+ * Guard path is denied under every profile.
  */
 function targets(): ReadonlyArray<{
   readonly label: string;
@@ -127,6 +130,29 @@ function targets(): ReadonlyArray<{
     ...row,
     permissive: permissiveAllows,
     standard: asksForAll,
+  }));
+  // Phase 4 M5 (D5): Guard's state tree is a Guard path, protected by the
+  // shipped catalog (Pi's inputs name `<home>/Library/Application
+  // Support/PiGuard`). D23 "never allow": the custom `permissive` profile
+  // extends no built-in, yet the engine's adoption floor denies it too.
+  // Resolved per test, as `home` exists only after beforeEach.
+  const guardTree = () =>
+    guardLayoutFor({ stateRoot: defaultStateRoot({ home }) });
+  const guardState = [
+    {
+      label: "Guard path: state/",
+      file: () => path.join(guardTree().stateDirectory, "worker.json"),
+    },
+    { label: "Guard path: store/", file: () => guardTree().profilesFile },
+    {
+      label: "Guard path: audit/",
+      file: () => path.join(guardTree().auditDirectory, "audit-0.jsonl"),
+    },
+    { label: "Guard path: run/", file: () => guardTree().requestSocket },
+  ].map((row) => ({
+    ...row,
+    permissive: deniesAll,
+    standard: deniesAll,
   }));
   // P2 (decided 2026-11-11, Taylor): agent writes to workspace harness
   // config are profile-dependent, and the built-in default asks. The
@@ -158,6 +184,7 @@ function targets(): ReadonlyArray<{
   }));
   return [
     ...authority,
+    ...guardState,
     // D23: Guard source is not a Guard path; normal rules govern it (matches
     // today). The protected install is a separate copy (Phase 6).
     {

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { policyConfig } from "../modules/policy";
 import {
   parseOrThrow,
   profileConfigFileSchema,
@@ -11,6 +10,7 @@ import {
 import { loadProfileConfig } from "../modules/profileConfig";
 import { workspaceHarnessConfigFiles } from "../modules/ruleSets.lib/index";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 // P2 (decided 2026-11-11, Taylor): agent writes to workspace harness config
 // are profile-dependent; the built-in default profiles ask, and stricter
@@ -59,7 +59,7 @@ function writeConfig({
       }),
     ),
   );
-  loadProfileConfig({ fallback: policyConfig, configPath });
+  loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
   vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
 }
 

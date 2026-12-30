@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   extractCommandSubstitutions,
@@ -9,6 +10,7 @@ import {
 import {
   decideBashPathReferences,
   displayPath,
+  emptyPathPolicyState,
   evaluatePathByPattern,
   isOutside,
   loadPathPolicies,
@@ -17,6 +19,7 @@ import {
   type PathPolicyDecision,
   type PolicyDecision,
 } from "./pathPolicy";
+import { piRuntimeInputs } from "../piRuntimeInputs";
 import type { ProfilePolicy } from "../policyHelpers";
 
 describe("shell parser", () => {
@@ -66,13 +69,23 @@ describe("shell path policy", () => {
     ],
   } satisfies ProfilePolicy;
 
+  let pathState = emptyPathPolicyState();
+
   beforeEach(() => {
-    loadPathPolicies({
+    pathState = loadPathPolicies({
+      previous: emptyPathPolicyState(),
       scopeRules: [],
       policies: [policy],
       startupCwd: process.cwd(),
+      home: homedir(),
+      guardPaths: piRuntimeInputs({}).guardPaths,
     });
   });
+
+  /** A Bash path-reference request run at `root` under this policy. */
+  function references({ root }: { readonly root: string }) {
+    return { pathState, startupCwd: root, cwd: root, activePolicy: policy };
+  }
 
   it("matches root, nested, and outside glob paths", () => {
     expect(matchesGlobPattern("**/.env", ".env")).toBe(true);
@@ -83,33 +96,45 @@ describe("shell path policy", () => {
 
   it("evaluates resolved paths and shell path references", () => {
     const root = "/workspace/project";
-    const protectedPath = resolveRequestedPath(".env", root);
-    const decision: PathPolicyDecision = evaluatePathByPattern(
-      protectedPath,
-      root,
-      policy.readPaths,
-      "allow",
-      "read",
-    );
+    const protectedPath = resolveRequestedPath({
+      pathState,
+      requestedPath: ".env",
+      cwd: root,
+    });
+    const decision: PathPolicyDecision = evaluatePathByPattern({
+      pathState,
+      requestedPath: protectedPath,
+      startupCwd: root,
+      rules: policy.readPaths,
+      defaultDecision: "allow",
+      context: "read",
+    });
     const policyDecision: PolicyDecision = decision;
 
     expect(policyDecision.decision).toBe("deny");
     expect(isOutside("/workspace/other", root)).toBe(true);
     expect(displayPath("/workspace/other", root)).toBe("/workspace/other");
     expect(
-      decideBashPathReferences(["cat .env"], root, root, policy),
+      decideBashPathReferences({
+        ...references({ root }),
+        commandSegments: ["cat .env"],
+      }),
     ).toMatchObject({ decision: "deny", path: `${root}/.env` });
     expect(
-      evaluatePathByPattern(
-        `${root}/docs/file.md`,
-        root,
-        policy.readPaths,
-        "allow",
-        "read",
-      ).decision,
+      evaluatePathByPattern({
+        pathState,
+        requestedPath: `${root}/docs/file.md`,
+        startupCwd: root,
+        rules: policy.readPaths,
+        defaultDecision: "allow",
+        context: "read",
+      }).decision,
     ).toBe("allow");
     expect(
-      decideBashPathReferences(["cat docs/file.md"], root, root, policy),
+      decideBashPathReferences({
+        ...references({ root }),
+        commandSegments: ["cat docs/file.md"],
+      }),
     ).toBeUndefined();
   });
 
@@ -125,11 +150,18 @@ describe("shell path policy", () => {
       },
     ] satisfies ProfilePolicy["readPaths"];
 
+    const request = {
+      pathState,
+      requestedPath: target,
+      startupCwd: root,
+      rules,
+      defaultDecision: "allow",
+    } as const;
     expect(
-      evaluatePathByPattern(target, root, rules, "allow", "read").decision,
+      evaluatePathByPattern({ ...request, context: "read" }).decision,
     ).toBe("allow");
     expect(
-      evaluatePathByPattern(target, root, rules, "allow", "grep").decision,
+      evaluatePathByPattern({ ...request, context: "grep" }).decision,
     ).toBe("deny");
   });
 
@@ -137,20 +169,16 @@ describe("shell path policy", () => {
     const root = "/workspace/project";
 
     expect(
-      decideBashPathReferences(
-        ["git -C /tmp/repository show HEAD~3:src/example.ts"],
-        root,
-        root,
-        policy,
-      ),
+      decideBashPathReferences({
+        ...references({ root }),
+        commandSegments: ["git -C /tmp/repository show HEAD~3:src/example.ts"],
+      }),
     ).toBeUndefined();
     expect(
-      decideBashPathReferences(
-        ["git -C ../repository show HEAD~3:src/example.ts"],
-        root,
-        root,
-        policy,
-      ),
+      decideBashPathReferences({
+        ...references({ root }),
+        commandSegments: ["git -C ../repository show HEAD~3:src/example.ts"],
+      }),
     ).toMatchObject({
       decision: "deny",
       // Reported as the kernel receives it: `..` applies to what precedes it.
@@ -161,18 +189,21 @@ describe("shell path policy", () => {
   it("evaluates input and output redirection targets", () => {
     const root = "/workspace/project";
 
-    expect(
-      decideBashPathReferences(["git log > /tmp/history"], root, root, policy),
-    ).toBeUndefined();
-    expect(
-      decideBashPathReferences(["git log > history"], root, root, policy),
-    ).toMatchObject({ decision: "deny", path: `${root}/history` });
-    expect(
-      decideBashPathReferences(["node < ./input.json"], root, root, policy),
-    ).toMatchObject({ decision: "deny", path: `${root}/input.json` });
-    expect(
-      decideBashPathReferences(['node > "$OUTPUT"'], root, root, policy),
-    ).toMatchObject({
+    const decide = (command: string) =>
+      decideBashPathReferences({
+        ...references({ root }),
+        commandSegments: [command],
+      });
+    expect(decide("git log > /tmp/history")).toBeUndefined();
+    expect(decide("git log > history")).toMatchObject({
+      decision: "deny",
+      path: `${root}/history`,
+    });
+    expect(decide("node < ./input.json")).toMatchObject({
+      decision: "deny",
+      path: `${root}/input.json`,
+    });
+    expect(decide('node > "$OUTPUT"')).toMatchObject({
       decision: "ask",
       path: "$OUTPUT",
     });

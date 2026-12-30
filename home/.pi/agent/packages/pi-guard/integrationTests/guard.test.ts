@@ -10,11 +10,7 @@ import {
   parseErrorBashPermissionTitle,
   splitShellCommands,
 } from "../extensions/guard";
-import {
-  decideBashCommand,
-  decideCustomTool,
-  denialReasons,
-} from "../modules/core.lib";
+import { decideCustomTool, denialReasons } from "../modules/core.lib";
 import { policyConfig } from "../modules/policy";
 import { askPermissionChoices } from "../modules/profileUpdate";
 import {
@@ -32,7 +28,10 @@ import {
   protectedSearchGlobs,
 } from "../modules/shell/pathPolicy";
 import { createExtensionHarness } from "./support/extensionHarness";
+import { decideBashCommand } from "./support/decideBashCommand";
+import { loadGuardFloor } from "./support/loadGuardFloor";
 import { otherExtensionTools } from "./support/otherExtensionTools";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 /**
  * The profile a Bash gate case runs under: a shipped builtin, or a policy
@@ -74,7 +73,7 @@ function writeGateProfileConfig({
   fs.writeFileSync(configPath, JSON.stringify(config));
   // The file schema accepts profiles the loader rejects, and a rejected
   // config fails every call closed; load it as Guard will.
-  loadProfileConfig({ fallback: policyConfig, configPath });
+  loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
   return configPath;
 }
 
@@ -631,7 +630,7 @@ describe("shell policy parser", () => {
     );
     try {
       const resolved = loadProfileConfig({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
       }).profiles["local-ask"];
       const command = "git status --short; 'unterminated";
@@ -685,7 +684,7 @@ describe("shell policy parser", () => {
     );
     try {
       const resolved = loadProfileConfig({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath,
       }).profiles["local-ask"];
 
@@ -790,6 +789,39 @@ describe("shell policy parser", () => {
     expect(duplicatedDecision).toBe("deny");
     const guidance = "Switch branches with a dedicated tool instead.";
     expect(duplicated?.reason?.split(guidance)).toHaveLength(2);
+  });
+
+  it("escapes control characters in the guidance of a block message", async () => {
+    const escape = "\u001b";
+    const escapedGuidance = ["First line.", `Second ${escape}[2J line.`];
+    const guidedPolicy = {
+      ...parserPolicy,
+      tools: {
+        bash: [
+          { pattern: "*", decision: "allow" },
+          {
+            pattern: "git checkout *",
+            decision: "deny",
+            guidance: escapedGuidance.join("\n"),
+          },
+        ],
+      },
+    } satisfies ProfilePolicy;
+    const decide = await startBashGate({
+      profile: { policy: guidedPolicy },
+      ui: "confirm",
+    });
+
+    const { decision, result } = await decide("git checkout main");
+
+    expect(decision).toBe("deny");
+    const reason = result?.reason;
+    if (reason === undefined) throw new Error("Expected a block reason");
+    const parts = reason.split("Policy guidance:\n");
+    expect(parts).toHaveLength(2);
+    const shown = parts[1];
+    expect(shown).toBe("First line.\nSecond \\u001b[2J line.");
+    expect(shown).not.toContain(escape);
   });
 
   it("denies commands hidden in both substitution syntaxes", async () => {
@@ -1184,7 +1216,10 @@ describe("default profile bash policy", () => {
       : fixture.defaultProfile;
     if (!profile)
       throw new Error("Ripgrep fixture omitted its default profile");
-    const resolved = loadProfileConfig({ fallback: policyConfig, configPath });
+    const resolved = loadProfileConfig({
+      runtimeInputs: piRuntimeInputs({}),
+      configPath,
+    });
     const denyPatterns = resolved.profiles[profile].policy.protectedPathRules
       ?.filter((rule) => rule.decision === "deny")
       .map((rule) => rule.pattern);
@@ -1237,6 +1272,9 @@ describe("default profile bash policy", () => {
     expect(new Set(exclusionValues).size).toBe(exclusionValues.length);
     // Every exclusion that holds whatever the search's roots.
     const rootIndependent = protectedSearchGlobs({
+      pathState: loadGuardFloor({
+        policies: [resolved.profiles[profile].policy],
+      }),
       roots: undefined,
       cwd: undefined,
       searchCwd: undefined,
@@ -1929,7 +1967,7 @@ describe("custom tool inheritance through the extension", () => {
         }),
       ),
     );
-    loadProfileConfig({ fallback: policyConfig, configPath });
+    loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath });
     vi.stubEnv("PI_GUARD_PROFILE_CONFIG", configPath);
     vi.stubEnv("PI_SUBAGENT_PROFILE", "deployment-child");
     vi.stubEnv("PI_SUBAGENT_PERMISSIBLE_GLOBS", undefined);

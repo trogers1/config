@@ -28,10 +28,11 @@ The sandbox contains:
 - Child processes, command substitutions, package scripts, compilers, and
   other effects not visible to the shell parser.
 
-It does **not** contain Pi's in-process `read`, `write`, `edit`, `grep`,
-`find`, or `ls` tools, arbitrary custom tools, or execution initiated by other
-extensions. Those remain governed by the normal permission gate. For a whole
-agent boundary, run Pi itself in a container or VM.
+It does **not** contain Pi's in-process `read`, `write`, `edit`, `find`, or
+`ls` tools, arbitrary custom tools, or execution initiated by other
+extensions. Those remain governed by the normal permission gate. Pi's
+in-process `grep` tool is blocked outright (see below). For a whole agent
+boundary, run Pi itself in a container or VM.
 
 ## Bash result contract
 
@@ -224,6 +225,63 @@ sandboxing first activates.
   cannot be represented, the sandbox stays tighter and reports that grant as
   untranslated.
 - Effective protected denies become both read and write denials.
+- Guard's own paths (its state tree) are floored for both reads and writes
+  in every sandbox, whatever the profile allows: translation appends them,
+  and their canonical forms, to the read and write denies after the overlap
+  rules run, so a broad allow root or a subagent scope cannot drop them. A
+  protected read-allow whose literal prefix equals, lies under or is an
+  ancestor of a Guard root (a glob), or that equals or lies under one (a
+  literal), is skipped and reported as untranslated; the sandbox stays
+  available. Cost: a session rooted at an ancestor of a Guard root (for
+  example `/` or `$HOME`) loses its `.env.*` read exceptions in the kernel.
+- The gate is the guarantee for Pi-native tools, which run in-process outside
+  the kernel sandbox. It clamps with containment: a path equal to or under a
+  Guard root is denied before any rule is ranked, compared on darwin as APFS
+  does (full case folding, so `auth.jſon` is `auth.json`, and NFC), so no
+  profile allow, however specific, out-ranks it. The floor is deny-only; no
+  profile can raise it to ASK yet. A profile's own protected allow or ask
+  under a Guard path is dropped from the adopted rules, and
+  `/profile-warnings` lists what was dropped. A sandbox of kind `none` has
+  the gate floor only. Pi's `find` can still list names under a Guard root
+  from an ancestor root (below).
+- Pi's credentials (`auth.json` in `~/.pi/agent`, in the runtime agent
+  directory and in each reported agent directory, spelled and canonical)
+  have the same absolute floor (F11). The gate denies a credential file
+  whenever the ranked protected rules do not, so an allow that out-ranks
+  or ties with the deny (`<dir>/auth.json*`, relative, unanchored) loses,
+  with the credential guidance. In the kernel a protected read allow whose
+  glob, as spelled or with its prefix canonicalized, matches a credential
+  file (or a literal equal to one) is skipped and reported as
+  untranslated; unlike a Guard root, the match is exact, so the shipped
+  `.env.*` exceptions keep working in a session rooted at `~/.pi/agent`.
+  A profile's own allow or ask naming a credential file is dropped, the
+  profile still loads, and `/profile-warnings` lists it as a credential.
+  A `kernelUnenforcedProtectedPaths` waiver never lifts these files' denies:
+  one naming the `auth.json` of `~/.pi/agent` or the runtime agent directory
+  is a configuration error, and one naming a reported directory's is ignored
+  and reported as having no kernel meaning. The catalog's wider
+  `**/.pi/agent/auth.json` deny, which covers copies elsewhere, is not part
+  of the floor, so a waiver of it still removes it from the kernel.
+- Pi's `grep` tool is blocked in every profile. It runs `rg` in-process,
+  outside the kernel sandbox, and forwards a single caller glob that would
+  replace Guard's exclusions. Search with Bash + `rg` instead: pi-guard
+  appends `--iglob '!…'` exclusions after the caller's options, so caller
+  globs cannot re-include a protected path. Sessions under a no-shell
+  profile therefore have no content search.
+- Pi's `find` tool stays allowed. The gate checks its `path` but not its
+  `pattern`, and it runs `fd --hidden` in-process, so from a root at an
+  ancestor of a Guard root (for example `/` or `$HOME`) it can list file
+  names, never contents, under Guard roots and other protected trees. This
+  is deferred.
+- Without a sandbox (kind `none`, or an unavailable backend under
+  `onUnavailable: "warn"`), Bash relies on the gate and the injected `rg` exclusions only.
+  Recursive readers of an ancestor of a Guard root (`grep -r`, `tar`,
+  `cp -r`) and `rg` from a case-variant _relative_ root are not floored.
+  With the sandbox on, the kernel is the guarantee. The daemon never runs a
+  shell command without an active sandbox: `call.begin` refuses it with
+  `call_not_allowed`.
+- A `kernelUnenforcedProtectedPaths` waiver that names a Guard path (or
+  lies under one) is rejected as a configuration error.
 - A protected allow can restore a protected read exception, but never grants
   write access on its own. Denies take precedence over allows, including a
   sandbox write-deny carve-out over an allowed root.
@@ -354,12 +412,19 @@ The implementation uses `@anthropic-ai/sandbox-runtime` behind
 verified target and uses `sandbox-exec`. If the runtime or prerequisite is not
 available, the selected profile's unavailable posture applies.
 
-The backend is intentionally isolated from policy translation:
+The backend is intentionally isolated from policy translation, which lives in
+the portable core
+([`modules/core.lib/sandboxPolicy.ts`](../modules/core.lib/sandboxPolicy.ts)).
+`translateSessionSandbox`
+([`modules/core.lib/sandboxSession.ts`](../modules/core.lib/sandboxSession.ts))
+adds the session's runtime requirements, scratch directory and user-temp
+exception before and after it:
 
 ```mermaid
 flowchart LR
-  Policy[Resolved ProfilePolicy] --> Translate[translatePolicy]
-  Scope[Subagent scope] --> Translate
+  Policy[Resolved ProfilePolicy] --> Session[translateSessionSandbox]
+  Scope[Subagent scope] --> Session
+  Session --> Translate[translatePolicy]
   Translate --> Spec[SandboxSpec + coverage]
   Spec --> Resolve[resolveSandbox]
   Resolve --> Backend[sandbox-runtime adapter]

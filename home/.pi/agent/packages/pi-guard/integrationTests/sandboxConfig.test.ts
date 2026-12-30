@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { policyConfig as genericPolicyConfig } from "../modules/policy";
 import { loadProfileConfig } from "../modules/profileConfig";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 const temporaryDirectories: string[] = [];
 
@@ -24,7 +24,7 @@ function writeConfig(contents: unknown): string {
 describe("sandbox profile composition", () => {
   it("inherits sandbox configuration through profile extension", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {
@@ -53,7 +53,7 @@ describe("sandbox profile composition", () => {
 
   it("allows a child profile to disable an inherited sandbox explicitly", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {
@@ -80,7 +80,7 @@ describe("sandbox profile composition", () => {
 
   it("composes sandbox configuration through profile extension", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {
@@ -116,7 +116,7 @@ describe("sandbox profile composition", () => {
 
   it("composes sandbox path arrays and permits partial sandbox overrides", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {
@@ -162,7 +162,7 @@ describe("sandbox profile composition", () => {
           ? "**/.local/**"
           : `/local/${arrayName}`;
       const config = loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             base: {
@@ -210,7 +210,7 @@ describe("sandbox profile composition", () => {
 
   it("allows a child to overwrite inherited sandbox path arrays", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {
@@ -248,7 +248,7 @@ describe("sandbox profile composition", () => {
   it("rejects unknown keys in a partial child sandbox", () => {
     expect(() =>
       loadProfileConfig({
-        fallback: genericPolicyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         configPath: writeConfig({
           profiles: {
             base: {
@@ -269,7 +269,7 @@ describe("sandbox profile composition", () => {
 
   it("leaves sandbox metadata unchanged when transforms rewrite other rules", () => {
     const config = loadProfileConfig({
-      fallback: genericPolicyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: writeConfig({
         profiles: {
           base: {

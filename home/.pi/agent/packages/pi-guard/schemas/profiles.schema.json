@@ -198,7 +198,7 @@
     "profiles": {
       "type": "object",
       "patternProperties": {
-        "^(?!(?:builtin:|ruleset:|customruleset:|transform:)).+$": {
+        "^(?!(?:builtin:|ruleset:|customruleset:|transform:)).{1,256}$": {
           "type": "object",
           "required": ["description"],
           "properties": {

@@ -1,5 +1,4 @@
 import { expandHome } from "./canonicalPath";
-import { homedir } from "node:os";
 import { Type, type Static } from "typebox";
 
 // Keep the authoring grammar in the generated JSON Schema as well as in the
@@ -203,7 +202,13 @@ function canonicalAbsolutePath(value: string): string | undefined {
   return value;
 }
 
-function expandedGlob(glob: DirectoryGlob, home: string): string {
+function expandedGlob({
+  glob,
+  home,
+}: {
+  readonly glob: DirectoryGlob;
+  readonly home: string;
+}): string {
   return expandHome({ value: glob, home });
 }
 
@@ -291,19 +296,22 @@ type DirectoryGlobMatch = {
   readonly literalPrefixCharacters: number;
 };
 
-type DirectoryGlobMatchOptions = { readonly home?: string };
-
 function pathDepth(path: string): number {
   return path === "/" ? 0 : path.split("/").length - 1;
 }
 
 /** Select the most specific profile whose glob root lexically contains the CWD. */
-export function matchDirectoryGlobs(
-  cwd: string,
-  declarations: readonly DirectoryGlobDeclaration[],
-  options: DirectoryGlobMatchOptions = {},
-): DirectoryGlobMatch | undefined {
-  const home = canonicalAbsolutePath(options.home ?? homedir());
+export function matchDirectoryGlobs({
+  cwd,
+  declarations,
+  home: sessionHome,
+}: {
+  readonly cwd: string;
+  readonly declarations: readonly DirectoryGlobDeclaration[];
+  /** The session's home (`RuntimeInputs.home`) a `~` glob expands to. */
+  readonly home: string;
+}): DirectoryGlobMatch | undefined {
+  const home = canonicalAbsolutePath(sessionHome);
   const normalizedCwd = canonicalAbsolutePath(cwd);
   if (home === undefined || normalizedCwd === undefined) return undefined;
   const candidates = lexicalAncestors(normalizedCwd);
@@ -313,7 +321,7 @@ export function matchDirectoryGlobs(
     for (const [globIndex, glob] of globs.entries()) {
       const validation = validateDirectoryGlob(glob);
       if (!validation.valid) continue;
-      const root = expandedGlob(validation.value, home);
+      const root = expandedGlob({ glob: validation.value, home });
       const rootCandidate = candidates.find((candidate) =>
         wildcardMatch(root, candidate),
       );

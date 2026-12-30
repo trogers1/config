@@ -303,8 +303,8 @@ describe("profile updates through the public extension surface", () => {
   });
 
   it.each([
-    ["read", "grep"],
-    ["grep", "find"],
+    // No grep rows: Guard blocks Pi's grep tool before any rule is asked.
+    ["read", "find"],
     ["find", "ls"],
     ["ls", "read"],
     ["edit", "write"],

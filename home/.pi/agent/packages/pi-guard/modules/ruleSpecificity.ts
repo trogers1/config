@@ -114,7 +114,7 @@ export function commandPatternSpecificity(pattern: string): Specificity {
   return patternSpecificity(pattern, /\s+/);
 }
 
-export function pathPatternSpecificity(pattern: string): Specificity {
+function pathPatternSpecificity(pattern: string): Specificity {
   return patternSpecificity(pattern, /\//);
 }
 

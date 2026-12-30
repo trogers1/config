@@ -1,5 +1,6 @@
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
+import type { SandboxSpec } from "../core.lib";
 import { createSandboxedLocalOperations } from "./operations";
 import {
   startSandboxViolationMonitor,
@@ -8,7 +9,6 @@ import {
 import type {
   SandboxBackend,
   SandboxBackendProbe,
-  SandboxSpec,
   PreparedSandbox,
 } from "./types";
 
@@ -20,6 +20,10 @@ import type {
 // See https://github.com/anthropic-experimental/sandbox-runtime#security-limitations
 // before forwarding enableWeakerNetworkIsolation to the runtime.
 function toRuntimeConfig(spec: SandboxSpec): SandboxRuntimeConfig {
+  // Sandboxed macOS Go clients require trustd to validate TLS. Network access
+  // is therefore the single policy control for this relaxation (D32), so the
+  // spec does not carry it.
+  const enableWeakerNetworkIsolation = spec.network === "allow";
   const filesystem = {
     denyRead: spec.filesystem.readDenyRoots,
     allowRead: spec.filesystem.readAllowRoots,
@@ -33,13 +37,13 @@ function toRuntimeConfig(spec: SandboxSpec): SandboxRuntimeConfig {
     return {
       filesystem,
       network: { allowMachLookup: [...(spec.allowMachLookup ?? [])] },
-      enableWeakerNetworkIsolation: spec.enableWeakerNetworkIsolation,
+      enableWeakerNetworkIsolation,
       allowAppleEvents: spec.allowAppleEvents,
     } as SandboxRuntimeConfig;
   }
   return {
     filesystem,
-    enableWeakerNetworkIsolation: spec.enableWeakerNetworkIsolation,
+    enableWeakerNetworkIsolation,
     allowAppleEvents: spec.allowAppleEvents,
     network: {
       allowMachLookup: [...(spec.allowMachLookup ?? [])],

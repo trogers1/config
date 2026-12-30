@@ -3,8 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { parse } from "jsonc-parser";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { policyConfig } from "./policy";
-import { parseOrThrow, profileConfigFileSchema } from "./policyHelpers";
+import {
+  maxCustomProfileNameLength,
+  parseOrThrow,
+  ProfileNameTooLongError,
+  profileConfigFileSchema,
+} from "./policyHelpers";
 import {
   createProfileAuthoringDraft,
   createProfileEditDraft,
@@ -17,6 +21,8 @@ import {
   validateProfileAuthoringCommit,
   type RawProfileConfig,
 } from "./profileConfig";
+import { piRuntimeInputs } from "./piRuntimeInputs";
+import { thrownBy } from "../integrationTests/support/thrownBy";
 
 const fixture = {
   createName: "default-project",
@@ -83,7 +89,7 @@ describe("shared profile authoring commit", () => {
   it("creates the exact raw draft without the legacy forced color", () => {
     const configPath = temporaryConfig({ source: '{\n  "profiles": {}\n}\n' });
     const snapshot = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: configPath,
     });
     const initial = createProfileAuthoringDraft({
@@ -100,7 +106,7 @@ describe("shared profile authoring commit", () => {
     };
 
     applyProfileAuthoringCommit({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       draft,
       configPath,
       expectedRevision: snapshot.sourceRevision,
@@ -143,7 +149,7 @@ describe("shared profile authoring commit", () => {
 `,
     });
     const snapshot = loadProfileConfigSnapshot({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       configPath: configPath,
     });
     const definition = snapshot.raw?.profiles[fixture.createName];
@@ -166,7 +172,7 @@ describe("shared profile authoring commit", () => {
     };
 
     applyProfileAuthoringCommit({
-      fallback: policyConfig,
+      runtimeInputs: piRuntimeInputs({}),
       draft,
       configPath,
       expectedRevision: snapshot.sourceRevision,
@@ -218,7 +224,7 @@ describe("shared profile authoring commit", () => {
     let caught: unknown;
     try {
       validateProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         draft,
         configPath,
       });
@@ -238,6 +244,135 @@ describe("shared profile authoring commit", () => {
       { section: "directoryGlobs", code: "invalid-directory-globs" },
     ]);
     expect(write).not.toHaveBeenCalled();
+    expect(fs.readFileSync(configPath, "utf8")).toBe(source);
+  });
+
+  describe("bounds the profile name at the protocol's length", () => {
+    const draftNamed = ({
+      name,
+    }: {
+      readonly name: string;
+    }): ProfileAuthoringDraft => {
+      const initial = createProfileAuthoringDraft({
+        activeProfile: fixture.activeProfile,
+        startupCwd: fixture.startupCwd,
+        existingNames: new Set(),
+      });
+      return {
+        ...initial,
+        name,
+        definition: { ...initial.definition, description: "Bounded." },
+      };
+    };
+
+    it("commits a name of the longest allowed length", () => {
+      const configPath = temporaryConfig({
+        source: '{\n  "profiles": {}\n}\n',
+      });
+      const name = "n".repeat(maxCustomProfileNameLength);
+
+      applyProfileAuthoringCommit({
+        runtimeInputs: piRuntimeInputs({}),
+        draft: draftNamed({ name }),
+        configPath,
+      });
+
+      expect(Object.keys(rawConfig({ configPath }).profiles)).toEqual([name]);
+    });
+
+    it("refuses a longer name as an invalid name, writing nothing", () => {
+      const source = '{\n  "profiles": {}\n}\n';
+      const configPath = temporaryConfig({ source });
+      const length = maxCustomProfileNameLength + 1;
+
+      const caught = thrownBy({
+        run: () =>
+          applyProfileAuthoringCommit({
+            runtimeInputs: piRuntimeInputs({}),
+            draft: draftNamed({ name: "n".repeat(length) }),
+            configPath,
+          }),
+      });
+
+      expect(caught).toBeInstanceOf(ProfileAuthoringValidationError);
+      if (!(caught instanceof ProfileAuthoringValidationError))
+        throw new Error("Expected typed authoring validation error");
+      expect(caught.issues).toEqual([
+        {
+          section: "general",
+          code: "invalid-name",
+          message: new ProfileNameTooLongError({ length }).message,
+        },
+      ]);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(source);
+    });
+  });
+
+  it("commits Bash rules that share a pattern but differ in cwd", () => {
+    const configPath = temporaryConfig({ source: '{\n  "profiles": {}\n}\n' });
+    const initial = createProfileAuthoringDraft({
+      activeProfile: fixture.activeProfile,
+      startupCwd: fixture.startupCwd,
+      existingNames: new Set(),
+    });
+    const bash = [
+      { pattern: "make deploy", decision: "allow", cwd: "~/project-a" },
+      { pattern: "make deploy", decision: "deny", cwd: "~/project-b" },
+    ] as const;
+    const draft: ProfileAuthoringDraft = {
+      ...initial,
+      definition: {
+        ...initial.definition,
+        description: "Scoped Bash rules.",
+        tools: { bash: [...bash] },
+      },
+    };
+
+    applyProfileAuthoringCommit({
+      runtimeInputs: piRuntimeInputs({}),
+      draft,
+      configPath,
+    });
+
+    expect(
+      rawConfig({ configPath }).profiles[fixture.createName].tools?.bash,
+    ).toEqual(bash);
+  });
+
+  it("reports an invalid Bash rule cwd as a bash section issue", () => {
+    const source = '{\n  "profiles": {}\n}\n';
+    const configPath = temporaryConfig({ source });
+    const initial = createProfileAuthoringDraft({
+      activeProfile: fixture.activeProfile,
+      startupCwd: fixture.startupCwd,
+      existingNames: new Set(),
+    });
+    const draft: ProfileAuthoringDraft = {
+      ...initial,
+      definition: {
+        ...initial.definition,
+        description: "Bash rule scoped to another user's home.",
+        tools: {
+          bash: [
+            { pattern: "make deploy", decision: "allow", cwd: "~other/x" },
+          ],
+        },
+      },
+    };
+
+    const caught = thrownBy({
+      run: () =>
+        validateProfileAuthoringCommit({
+          runtimeInputs: piRuntimeInputs({}),
+          draft,
+          configPath,
+        }),
+    });
+
+    expect(caught).toBeInstanceOf(ProfileAuthoringValidationError);
+    if (!(caught instanceof ProfileAuthoringValidationError))
+      throw new Error("Expected typed authoring validation error");
+    expect(caught.issues.map(({ section }) => section)).toContain("bash");
     expect(fs.readFileSync(configPath, "utf8")).toBe(source);
   });
 
@@ -269,7 +404,7 @@ describe("shared profile authoring commit", () => {
     try {
       expect(() =>
         applyProfileAuthoringCommit({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           draft,
           configPath,
         }),
@@ -314,7 +449,7 @@ describe("shared profile authoring commit", () => {
     try {
       expect(() =>
         applyProfileAuthoringCommit({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           draft,
           configPath,
         }),
@@ -362,7 +497,7 @@ describe("shared profile authoring commit", () => {
     try {
       expect(() =>
         applyProfileAuthoringCommit({
-          fallback: policyConfig,
+          runtimeInputs: piRuntimeInputs({}),
           draft,
           configPath,
         }),
@@ -403,7 +538,7 @@ describe("shared profile authoring commit", () => {
 
     expect(() =>
       applyProfileAuthoringCommit({
-        fallback: policyConfig,
+        runtimeInputs: piRuntimeInputs({}),
         draft,
         configPath,
       }),

@@ -19,6 +19,7 @@ import {
   writePathContexts,
   type AskRuleCandidate,
   type Decision,
+  type DurableDecision,
   type OrdinaryPathRuleKind,
   type PathContext,
   type ReadPathContext,
@@ -182,7 +183,7 @@ export type EditRulesOptions = {
   readonly builtin?: {
     readonly allowedTools: readonly RuleKind[];
     readonly defaultTool: RuleKind;
-    readonly defaultDecision?: "allow" | "deny";
+    readonly defaultDecision?: DurableDecision;
     readonly requestDetails?: Readonly<Record<string, AskRuleCandidate>>;
   };
 };
@@ -856,7 +857,7 @@ export type EditRuleRowsOptions = {
   title: string;
   allowAddRemove?: boolean;
   defaultKind?: RuleKind;
-  defaultDecision?: "allow" | "deny";
+  defaultDecision?: DurableDecision;
 };
 
 export type EditRuleRowsResult = {
@@ -879,7 +880,7 @@ export function ruleEffect({
   decision,
 }: {
   readonly kind: RuleKind;
-  readonly decision: Exclude<Decision, "ask">;
+  readonly decision: DurableDecision;
 }): string {
   if (kind === "protected")
     return decision === "deny"
@@ -997,7 +998,7 @@ function protectedDecision({
   row,
 }: {
   readonly row: EditableRuleRow;
-}): Exclude<Decision, "ask"> {
+}): DurableDecision {
   const decision = durableDecision({ row });
   if (decision === "ask")
     throw new Error("ask is not valid for protected rules");

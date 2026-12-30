@@ -50,3 +50,56 @@ other Seatbelt profile. For Claude Code with `sandbox.enabled`, Guard's rewrite
 sets `dangerouslyDisableSandbox: true`, which works unless
 `allowUnsandboxedCommands: false` (Claude results, H9). For Codex, see the
 Codex results.
+
+## `guard-exec` overhead (P7), 2026-12-07
+
+Phase 4 step 6. `probes/seatbelt/guard-exec-overhead.mjs` times
+`guard-exec --spec-file <spec>` (release build with the test-only
+`test-spec-file` feature) against plain `sandbox-exec -p <profile> --
+/usr/bin/true` with the profile `guard-exec --print-sbpl` compiles for the
+same spec. The spec is `builtin:default` as `resolveSandbox` translates it for
+a temp-directory workspace (39.6 KB of SBPL), argv `/usr/bin/true`. 300
+alternating runs after 20 warm-ups, from Node `spawnSync`, outside any agent
+sandbox, macOS 27.2.1 on an Apple M5.
+
+| Command                   | p50 (ms) | p95 (ms) |
+| ------------------------- | -------- | -------- |
+| `sandbox-exec`            | 21.86    | 30.35    |
+| `guard-exec`              | 27.52    | 37.61    |
+| paired overhead (per run) | 5.56     | 11.37    |
+
+`guard-exec`'s own cost is about 3 ms for its spawn and exec and about 3 ms
+for compiling the profile (most of it `lstat` calls for sandbox-runtime's
+realpath rules). The larger finding is `sandbox-exec` itself: applying the
+real generated profile costs 30.4 ms p95, against 10.3 ms for the minimal
+Guard-deny profile Phase 1 measured. The `guard-exec` path therefore exceeds
+its ≤ 25 ms p95 allocation before the ticket round trip (about 3–5 ms) is
+added. The profile's size comes from sandbox-runtime's shape, which D32
+reproduces exactly (every deny root also emits move-blocking rules for each
+ancestor).
+
+### Re-measured with the realpath cache, 2026-12-09
+
+Taylor raised the `guard-exec` p95 budget to 45 ms (D32, 2026-12-09).
+`guard-sbpl` now caches realpath answers for one compile. Same procedure and
+machine, at commit `7bd8d3b` (with the `ExecSpec` env overlay, session root
+and log tag). `builtin:default` now compiles to 45.1 KB of SBPL: the built-in
+profile itself grew on `main` (only 8 lines carry the log tag). The machine was
+under load from other work (1-minute load average 6–8 on 10 cores), so the
+absolute numbers are high; the paired figures are the reliable ones.
+
+| Command                   | p50 (ms) | p95 (ms) |
+| ------------------------- | -------- | -------- |
+| `sandbox-exec`            | 33.09    | 39.83    |
+| `guard-exec`              | 38.22    | 45.75    |
+| paired overhead (per run) | 4.67     | 9.16     |
+
+A paired comparison of builds without and with the cache (300 interleaved
+runs each) puts the cache's saving at 2.1 ms p50 and 6.7 ms p95 per run, and
+2.2 ms p50 for compiling alone (`--print-sbpl`, 7.6 ms to 5.3 ms). That is
+more than the 1–2 ms estimated: each deny root is resolved several times.
+
+`guard-exec` sits at the 45 ms p95 budget, before the ticket round trip, with
+`sandbox-exec` alone at 39.8 ms p95. An earlier run during heavier load gave
+47.9 ms p95. Applying the profile, not `guard-exec`, dominates; the budget
+needs a quiet re-measurement before it is treated as met.

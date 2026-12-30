@@ -2,8 +2,8 @@
 
 ## Status and intent
 
-Approved plan. Phases 0–3 are complete; Phase 4 (cooperative daemon) is next,
-and no daemon exists yet. Decisions D1–D23 in the
+Approved plan. Phases 0–3 are complete. Phase 4 (cooperative daemon) is in
+progress (see its build plan), and no daemon exists yet. Decisions D1–D23 in the
 [register](#decision-register) were made on 2026-11-06 and P1–P8 on
 2026-11-09, and the [phases](#phases)
 are written against those decisions. This document records requirements and
@@ -720,7 +720,7 @@ protocol.
       from the schema, so that a new input cannot share a cached catalog.
     - Expand `~` from `RuntimeInputs.home`, not the process `homedir()`. This
       affects `shell/pathPolicy.ts`, `canonicalPath.ts`, `directoryGlobs.ts`
-      and `sandbox.lib/translate.ts`.
+      and `core.lib/sandboxPolicy.ts` (formerly `sandbox.lib/translate.ts`).
     - Replace the catalog-to-runtime identity WeakMap with an explicit loader
       input.
     - Explain receives its policy from the daemon and never reads the profile
@@ -736,6 +736,8 @@ protocol.
       translation also takes positional arguments and defaults to
       `process.cwd()`, so it must take one object argument and an explicit
       working directory.
+      _Done in M4:_ translation and the session assembly are in the core;
+      execution stays in `sandbox.lib/` until M8.
     - Pi passes `owner: "guard"` for every tool today. It must adopt the P5
       owner rule from step 7.
     - `effectiveProfileDiff` reports changes to profiles that `extends` the
@@ -751,6 +753,708 @@ protocol.
 process tests cover malformed requests, cross-client isolation, spoofed
 administration, replay, restart, cancellation, bounded concurrency, store
 conflicts, and disconnects. Pi is usable day to day on the cooperative daemon.
+
+#### Phase 4 build plan (2026-12-05)
+
+Started on branch `guard-phase4-daemon-807067` from `main` `08724dc`. Each
+milestone is a set of single-responsibility commits. Two independent reviewers
+review each milestone as a frozen diff before the next milestone builds on it.
+The design choices the steps left open are D24–D33 in the
+[register](#phase-4-design-decisions), decided by Taylor on 2026-12-06.
+
+| Milestone                       | Steps                                   | Depends on       | Can run alongside |
+| ------------------------------- | --------------------------------------- | ---------------- | ----------------- |
+| M1 core carry-overs             | 12 (not the split, P5 or Guard paths)   | —                | M2–M4, M6 views   |
+| M2 native peer identity         | 1 (D24: peer uid/pid/audit token, ppid) | D24              | M1, M3, M4        |
+| M3 protocol and daemon skeleton | 1 (sockets, D25 frames, hello, epoch)   | D25, D26         | M1, M2, M4        |
+| M4 `guard-exec` and the split   | 6, 12 (sandbox split)                   | D32              | M1–M3, M6         |
+| M5 store, audit, sessions       | 1 (registration, D18 root, lineage), 2  | M2, M3, D30, D31 | M4, M6            |
+| M6 trusted UI                   | 5 (views first, then Tauri; D28, D29)   | M3 view models   | M4, M5            |
+| M7 session engine, requests     | 3, 4 (engine extracted in-process)      | M1, M5           | M6 shell          |
+| M8 Pi adapter                   | 7, 10, 11, 12 (P5 owner rule)           | M4, M7, D33      | M6                |
+| M9 subagents and host contract  | 8, 9                                    | M8               | —                 |
+| M10 gate                        | Gate: acceptance and IPC/process suites | all              | —                 |
+
+- Rust lives in one Cargo workspace under the package (`native/`): the
+  `guard-peer` and `guard-sbpl` library crates, the napi binding,
+  `guard-exec`, and the Tauri shell with its presence and panel plugins.
+  `package.json` gains `build:rust`, `check:rust` (fmt, clippy, test) and
+  `check:ui`, wired into `check:all` so they run with `npm test`.
+- M5 (store, audit, sessions) is built: the profile source writer seam, the
+  bounded catalog cache, `guardPaths`, the daemon's store with external-edit
+  detection, the audit log, `session.register` with its failure codes, process
+  lineage, and the approver's view of sessions. What it leaves to M6 and M7
+  is listed in "Recorded during Phase 4" below.
+- Step 12 stays open until the M10 gate. Its Guard-paths input lands in M5
+  with the daemon's D26 tree, its sandbox split is complete (M4, below), and
+  its P5 owner rule lands in M8.
+- M4 is done, and step 12's sandbox split with it. The translation half moved
+  into the core: `translatePolicy`, the coverage report and the `SandboxSpec`
+  family live in `modules/core.lib/sandboxPolicy.ts` and leave through the
+  core entry. `sandbox.lib/` keeps the probe, the cache, the backend
+  lifecycle and the Pi SDK `BashOperations` binding. What M4 did not do moves
+  on: swapping Pi's sandbox-runtime execution for `guard-exec` is M8's, and
+  the daemon's single `log stream` and its startup self-check (B6) are M7's.
+  A translated `SandboxSpec` is checked `satisfies ExecPolicy` at the point
+  of translation, which replaces `execPolicyOf`; `enableWeakerNetworkIsolation`
+  is no longer a field and the backend derives it from the network.
+  `translateSessionSandbox` (`core.lib/sandboxSession.ts`) is the pure session
+  assembly: runtime-requirement write paths and Mach services, the user-temp
+  exception, `extraWritePaths` and subagent scope additions. It takes the
+  scratch and user-temp directories as lazy inputs, because resolving them
+  creates a directory or spawns `getconf`, and returns the translation with
+  the cache key naming its inputs.
+- **`process.platform` in translation (M4 residual):** `sandboxPolicy.ts` still
+  reads `process.platform` in two places: Linux refuses glob path patterns
+  (the sandbox-runtime Linux backend drops them), and Darwin treats `/var` and
+  `/private/var` as one tree. Both describe the machine the daemon runs on,
+  which is also where `guard-exec` runs, so they stay. A daemon that translates
+  for a different platform than its own would need the platform as an input.
+- Suites that need real sockets, processes, nested Seatbelt or Touch ID run
+  outside the agent sandbox, with the posture and profile-config environment
+  variables unset except in D17 dev-daemon tests. Touch ID and GUI checks are
+  written as exact steps for Taylor. No test presented as end-to-end
+  simulates a user approval.
+- The Pi adapter (M7, M8) keeps the test oracle fixed while the implementation
+  moves, in two steps. First, the session logic in `extensions/guard.ts`
+  moves into a harness-independent session engine: profile adoption, session
+  state, the Bash, path and custom-tool gates, ASK through an approver
+  interface, save and re-evaluate, explain, and the prompt section. Pi still
+  runs that engine in-process, with today's TUI as its approver, and the
+  existing suites pass unchanged. Second, the engine moves behind the daemon,
+  and the extension becomes a client. The harness's UI test boundary answers
+  ASKs as an approver on the admin socket with the same choices the TUI
+  offered, so expectations change only where Phase 4 intentionally changes
+  behavior (ASKs answered in the trusted UI rather than in Pi).
+- Before the engine serves more than one session, its process-global state
+  becomes per-session: path-policy load state in `modules/shell/pathPolicy.ts`
+  (`loadedHome` and `loadedResolutions`) becomes a value `loadPathPolicies`
+  returns and the gates take (M1 review, 2026-12-06). The built-in catalog
+  cache is now bounded to the 64 most recently used runtimes (M5). Its key
+  names the inputs the catalog reads and not the session root
+  (`runtimeInputCatalogUse`). The bound is tested on the cache itself because
+  a catalog build takes about 1.1 s.
+- Nothing installs the LaunchAgent or touches `~/.pi`, `~/.claude` or the live
+  `profiles.jsonc`.
+
+Recorded during Phase 4:
+
+- **Step 12, Guard paths (M5):** `RuntimeInputs.guardPaths` (a non-empty list
+  of absolute paths) is now a runtime input. `guardProtectedPaths` in
+  `guardLayout.ts` names the D26 state root, and
+  `defaultProtectedPathRules` turns each path into a deny pair (`p` and
+  `p/**`, plus the canonical form). `core.lib/sandboxPolicy.ts` turns those into
+  `writeDenyRoots`, so D5's kernel write-deny follows. Pi supplies
+  `[defaultStateRoot({ home })]` until M8. The catalog protects the shipped
+  profiles; the engine's D23 floor (see "D23's floor", below) gives every
+  profile the same deny at adoption, so a custom profile that extends no
+  built-in protects the tree too. Until M8,
+  `resolveProfileConfigPath`, `workerProfileAuthorityDirectory` and
+  `resolveUserPromptFilePath` still read `homedir()` when they are used.
+- **Step 12, session home (Taylor, 2026-12-07):** Pi reads the session home
+  once, when Guard loads, and `~` keeps expanding under it if the process's
+  HOME changes later, as the daemon will fix it at session registration.
+  This changes four tests in `symlinkGate.test.ts` that pinned `~` following
+  the current HOME. Prompt files (`promptFile: "~/…"`) use the same session
+  home, and Pi-level tests show the sandbox and directory globs do too.
+- **Existing load failures, recorded and not fixed (Taylor, 2026-12-06):**
+  Guard throws while it loads when `~/.pi` or `~/.pi/agent` is a dangling link
+  (`installedResourceRules`, `modules/ruleSets.lib/paths.ts`) or when HOME is
+  not absolute at start. Both are pinned by tests (`startupProfile.test.ts`,
+  `symlinkGate.test.ts`). Corrected 2026-12-06: these were first recorded as
+  fail open, but Phase 1's probes show Pi 1.3.0 aborts startup with exit 1
+  when an extension factory throws
+  ([Pi results § 4](harness-agnostic-guard-server/probes/results/pi/README.md)),
+  so they fail closed and leave Pi unusable. The fail-open case remains a
+  configured Guard path that no longer exists (a D10 residual). The thin Pi
+  adapter replaces this load path.
+- **Existing bug, fixed through the daemon (Taylor, 2026-12-06):** every
+  profile can read worker-authority files, because they sit under `~/.pi`,
+  which the built-in catalog grants as an installed read resource. Worker
+  authority moves into the daemon's protected `state/` (M5, M9), with a test
+  that an agent cannot read it. Every test uses a temporary HOME, store and socket
+  directory.
+- **Step 6, ticket redemption moves to M3 and M7 (Taylor, 2026-12-10):** M4
+  built the half of step 6 that needs no daemon: `ExecSpec`, the core's
+  `execSpecFor`, `guard-sbpl`, and `guard-exec`'s self-check and spec runner.
+  The other half needed the protocol client and the session engine, so it
+  landed with them: M3 built `guard-exec`'s protocol client, so that
+  `guard-exec --ticket <t> --socket <absolute path>` redeems the ticket with
+  `exec.redeem` and runs the returned spec. The adapter supplies the socket
+  path, and `guard-exec` reads no `HOME` or environment override. M7 issues
+  tickets from `call.begin` and enforces their single use, bindings and the
+  ancestor check (phase-4-contracts.md, "Exec method").
+- **M3 protocol changes (Taylor accepted the M3 plan, 2026-12-12):** the
+  protocol gains `too_many_connections`, a connection error code for the
+  request socket's cap, and `connectionErrorFrame`, the one builder of `error`
+  frames (it refuses a code that does not close connections). `hello`'s
+  `client.name` and `client.version` are capped at 256 characters. The
+  `ticket_invalid` comment no longer says "malformed": a malformed ticket is
+  refused by `exec.redeem`'s params schema as `invalid_message`.
+- **M3 daemon layout (Taylor accepted the M3 plan, 2026-12-12):** the daemon is
+  a top-level `daemon/` application, not a `*.lib`; what the Pi adapter must
+  share (`modules/guardLayout.ts`, which derives every D26 path from the state
+  root) lives in flat `modules/` files. dependency-cruiser enforces both
+  directions: the daemon imports only the protocol and core public entries,
+  `peerIdentity`, `policyHelpers`, `guardLayout` and typebox, and `modules/`
+  never imports `daemon/`. `daemon.json` lists no socket paths for the same
+  reason (contracts, "Layout").
+- **M3 socket lifecycle (Taylor accepted the M3 plan, 2026-12-12):** the dev
+  daemon (`integrationTests/support/devDaemon.ts`) is the real
+  `daemon/main.ts` in a process whose env is an allowlist (`PATH` and a
+  temporary `HOME`). Residuals: two daemons racing to start on one `run/` can
+  unlink each other's socket (launchd's one-job-per-label and unique dev
+  directories prevent it; only the live-socket refusal is tested), and any
+  same-uid process can bind a socket path first (Phase 6's `_piguard`
+  closes it). macOS also answers `ECONNREFUSED` for a Unix socket whose
+  accept backlog is full, so a live but stalled daemon can look stale to a
+  second starter, which then unlinks its socket. Documented only: there is
+  no dev/ino re-check.
+- **M3 `guard-exec` client (Taylor accepted the M3 plan, 2026-12-12):** the
+  Rust `guard-client` crate is the daemon protocol client. Its codes are
+  checked against the emitted protocol schemas, and its frame cap is
+  checked against the real binary at exactly `maxFrameBytes` and one byte
+  over. `npm run build:rust` installs the release `guard-exec` at
+  `native/dist/guard-exec` (`modules/nativeArtifacts.ts`). Residuals:
+  - `guard-exec` does not verify the daemon it connects to; any same-uid
+    process that binds the socket path first can answer it. Phase 6
+    (`_piguard`) adds the check, because the negative case cannot be
+    tested before then.
+  - The ticket is on `guard-exec`'s argv, so any same-uid process can read
+    it with `ps`. Single use and the M7 bindings (session, call, ancestor
+    check) limit what a copied ticket can redeem.
+  - The real daemon cannot issue tickets yet, so the success path (a
+    redeemed spec runs) is tested only against scripted servers: one in
+    TypeScript built on `protocol.lib`'s codec, one in Rust in the cargo
+    tests, both disclosed as test doubles. M7 adds the real
+    daemon-to-`guard-exec` test.
+  - The daemon's uid check has no negative test: every test process runs as
+    the daemon's uid. A peer that execs between connect and `hello` is
+    covered by the `guard-peer` crate test, not a daemon test.
+- **What M5 and M7 fill in:** at M3 every method answered `not_implemented`
+  and named its milestone. M5 builds `session.register`
+  (store, audit, D18 root, lineage), the Guard-paths input, and the
+  approver snapshot's `sessions` with the `session.added` and `session.ended`
+  events. M7 builds the remaining adapter, exec and approver methods
+  (`call.*`, `session.status`/`explain`/`prompt`/`openUi`, `posture.set`,
+  `exec.redeem`, `ask.decide`) and fills `approver.snapshot`'s `asks`, which
+  stay empty until then. A handler that rejects with a method
+  error code is reported to its connection as `internal_error`, not as a
+  connection error, so M7 handlers must resolve with failed responses.
+- **M3 review (2026-12-12):** two independent reviewers (correctness and
+  security; reuse, types and tests) reviewed the frozen M3 diff and
+  cross-checked each other's findings. Both agreed on 18 fixes, including
+  one critical: a failed socket check left the server listening on the
+  unchecked socket. All 18 are fixed and both reviewers approved. Not
+  pinned by a test: the handshake's shared deadline in `guard-client`
+  (a local connect is too fast to tell one budget from two), and skipping
+  the approver snapshot on a closing connection (not observable).
+- **M5 review (2026-12-13):** two independent reviewers (correctness and
+  security; reuse, types and tests) reviewed the frozen M5 diff
+  (`06aa769..0224488`) and cross-checked each other's findings over three
+  rounds.
+  - _Critical, both fixed._ The store applied a commit before its audit
+    record, so a failed audit write left the change applied and could delete
+    the committed profile's prompt file. A failed audit write in the middle
+    of a segment silently corrupted the next record.
+  - _Other fixes._ A FIFO at a store, state or audit path hung the daemon. An
+    unreadable store source could not be recovered through the API. A child
+    could inherit a profile the store no longer defined. Some root errors
+    came back as `internal_error`. Startup and shutdown cleanup broke when the
+    audit write failed. Redaction could take quadratic time on long input.
+    Guard-path protection was tested under one built-in profile, not all 13.
+    Lost audit records went unreported across a restart (now
+    `audit.closed` and `audit.unclean_end`).
+  - _Simplifications._ One errno guard, one `permissionBits`, one
+    private-file reader, and a compile-time check of the built-in catalog's
+    keys.
+  - _Outcome._ Both reviewers approved at the round-3 fixes. The residuals
+    the review found are recorded below as "(M5 review)".
+  - _Not pinned by a test._ `EPERM` from a session root. A root removed
+    between `realpath` and `stat`. The uid check on audit segments, which
+    needs another uid. A file swapped between listing and opening a segment
+    or reopening one for append. A corrupt older segment during the epoch
+    walk-back, which is safe by construction because each line is parsed on
+    its own.
+  - _Commit-message slip._ The body of 4200b54 swaps the spec labels S3 and
+    S4. Later commit bodies correct it; history was not rewritten.
+
+- **M5 decisions (M5 plan):**
+  - _Store seam._ The three commit paths take an optional
+    `ProfileSourceWriter`. The default is today's lockfile writer, so Pi is
+    unchanged until M8; the daemon passes a durable single-writer one. Commits
+    are synchronous end to end, so the daemon's single thread serializes them
+    without a lock. The lockfile and force-write code stay until M8, because
+    `extensions/guard.ts` still uses them.
+  - _Store state (D31)._ `state/store.json` records the last committed or
+    imported revision. Every use re-reads `profiles.jsonc` and compares. With
+    no manifest and no file the store is first-run and serves
+    `builtin:default`; a file without a manifest is an external edit.
+  - _Registration inputs._ `daemon.json` has a required absolute `home`; the
+    `harness` label selects a daemon-side mapping (only `pi`, which derives
+    `<home>/.pi/agent`) so a client never supplies `agentDir`; `guardPaths`
+    comes from the layout. `harness` and `harnessVersion` are capped at 256
+    characters and `startupCwd` at 1024.
+  - _Failure codes._ `session.register` fails with `session_already_registered`,
+    `session_root_invalid`, `harness_unsupported`, `store_unavailable` or
+    `lineage_unavailable`, besides `internal_error`; M7 adds
+    `posture_not_permitted`.
+  - _Session model._ A child gets its parent's profile and posture. A
+    top-level session gets the directory-glob match, then the store default,
+    and posture `null`. M7 lets a registration request a posture (below).
+  - _Audit._ M5 writes lifecycle records only. A write failure fails the
+    operation (`session.register` returns `internal_error` and creates no
+    session); `session.ended` is the exception, because its session is
+    already gone, so a failed write there is logged as `audit_failed`. The
+    store takes its audit sink as optional so that a store opened over the
+    daemon's files by something that is not the daemon (an operator tool, a
+    test) does not open a second writer on the log. A backup restore is
+    recorded as `store.restored`. The store's `store.committed`,
+    `store.imported` and `store.restored` records are written ahead: a failed
+    audit write applies nothing, and if the write of the files then fails,
+    `state()` reports what happened. A lost record shows up at the next
+    start: a healthy close writes `audit.closed`, and opening a log that
+    does not end with it skips a seq and leads with `audit.unclean_end`, so
+    a crash or a failed write is reported at the next start. One case is
+    not: a run that reopens a cleanly closed segment and fails its first
+    append with zero bytes written leaves the old `audit.closed` newest. The
+    daemon still fails loudly there, because `daemon.started` is the first
+    append and `startDaemon` rejects when it fails. Shutdown now waits for
+    every connection's close before writing `daemon.stopped`, because Node
+    reports a server closed before its sockets' close events run.
+- **The store's failure is not sticky (orchestrator, M5):** the store's state
+  is derived from the files on every use, so a failed store becomes usable
+  again when an import or restore replaces the source, or when an outside fix
+  makes the source match its manifest again. Nothing is held in memory that a
+  restart would clear. The audit log records `store.failed` once when a
+  failure is first seen and `store.recovered` when the store is usable again,
+  however that happened.
+- **Core fix found while building the store (2548d41):** a mutation of a
+  profile file that does not exist yet edits a template, and the prepared
+  commit took its revision from that template, while a writer compares the
+  on-disk source. So the first commit on a fresh install failed with
+  `ProfileConfigConflictError`, whether or not the caller passed the
+  snapshot's revision, and a fresh install could not save any rule. The
+  prepared commits now use the revision of what is on disk (absent for a
+  missing file); the template stays only as the starting text. The revision
+  of an absent source still equals that of an empty one; only the store's
+  manifest tells them apart.
+- **Lineage residual (D30, M5):** a session's parent is the nearest live
+  session among its process's ancestors, walked from the identity the kernel
+  gave at accept. A descendant whose parent has exited is reparented to
+  launchd (a double fork), has no live session ancestor, and registers as
+  top-level. A cooperative agent does not do this; a hostile one can. The
+  lineage test named `registers a reparented descendant as top-level` (known
+  residual) pins the behavior so a change is deliberate. The "launched by
+  `guard-exec`" clause of D30 waits for tickets (M7). The `ancestry` walk is
+  replaced by a test double in exactly one test, for `lineage_unavailable`,
+  because the kernel races that make a real walk throw cannot be produced on
+  demand.
+- **D14's env-granted posture has no channel (M5, for M7):**
+  `session.register` has no posture or environment field, and `posture.set allow`
+  queues a Touch ID approval, so the daemon cannot honor `PI_GUARD_POSTURE`
+  as D14 and step 4 describe. A top-level session registers with posture
+  `null`. **Decided 2026-12-13 (Taylor):** `session.register` gains an
+  optional posture field. The daemon honors `allow` only when the lineage it
+  already walks shows no `guard-exec` ancestor; `deny` and `off` are always
+  accepted. **Built in M7 (P-2), allow refused for now:** `session.register`
+  takes an optional `posture` of `deny`, `allow` or `off`. `deny` and `off`
+  apply, and a child gets the stricter of the requested posture and its
+  parent's, so it never loosens its parent. The daemon cannot yet tell a
+  `guard-exec` ancestor (guard-exec execs the command, so no executable-path
+  check works), so `allow` fails with `posture_not_permitted` before
+  anything is recorded, until `exec.redeem` records guard-exec-launched
+  roots. The `session.registered` audit record carries the posture.
+- **D23's floor (M5, landed in M7 step 1):** Guard's own paths were protected
+  in the shipped catalog only, so a custom profile that extends no built-in
+  left the state tree open. **Decided 2026-12-13 (Taylor):** an engine-level
+  floor: allow is clamped to deny, or to ASK where the profile opts in under
+  D23. **Built as deny-only.** `adoptPolicyConfig` prepends the Guard-path deny
+  rules (`applyGuardFloor`) to every profile's `protectedPathRules` before
+  path policies load. The prepend gives no precedence (on a tie the later rule
+  wins); the guarantee at the gate is a containment clamp
+  (`guardFloorDenial`, case- and NFC-insensitive on darwin) that decides
+  before any rule is ranked. A profile's own protected-path allow or ask rule
+  under a Guard path is dropped and reported in `/profile-warnings`. A
+  `kernelUnenforcedProtectedPaths` waiver naming a Guard path is rejected.
+  **Decided 2026-12-14 (Taylor, P-10):** Pi's grep tool is blocked in every
+  profile (it runs `rg` in-process, outside the kernel sandbox, and forwards
+  one caller glob that replaces Guard's exclusion); search goes through
+  Bash + `rg`, where pi-guard appends `--iglob '!…'` exclusions after the
+  caller's options, so caller globs cannot re-include a protected path. The
+  grep caller-glob rule is deleted with it. **P-12:** no-shell sessions have
+  no content search. There is no ASK opt-in
+  field yet: no profile can opt in until the trusted-UI diff review of D23
+  (M6/M8), so the opt-in lands with it. `translateSessionSandbox` also appends
+  the Guard paths (and canonical forms) to both `readDenyRoots` and
+  `writeDenyRoots` after translation, unconditionally, so a broad allow root
+  or subagent scope cannot drop them. A protected read-allow that reaches a
+  Guard root is skipped and reported as untranslated; the disclosed cost is
+  the `.env.*` kernel read exceptions for sessions rooted at an ancestor of a
+  Guard root (for example `/` or `$HOME`). The gate is the guarantee for
+  Pi-native tools, except Pi's find (P-11, below). A sandbox of kind `none`
+  has no kernel floor: recursive readers of an ancestor of a Guard root
+  (`grep -r`, `tar`, `cp -r`) and `rg` from a case-variant _relative_ root are
+  not floored there. With the sandbox on, the kernel is the guarantee. No
+  profile can remove either layer. **P-11 (Taylor, 2026-12-14):** Pi's find
+  stays allowed; the gate checks its `path`, not its `pattern`, and it runs
+  `fd --hidden` in-process, so from an ancestor root it can list file names
+  (not contents) under protected trees.
+  **Deferred:** (1) on Linux, glob denies make sandboxed custom profiles
+  unavailable, so the `<root>/**` protected rules are redundant in
+  `translatePolicy`; (2) guard-hardening §8 (case variants) stays open for
+  rules other than the floor, including a case fold in `patternBelow`, and
+  whether `toLowerCase` is enough or full Unicode case folding (`ſ`, `ı`)
+  is needed, which needs an APFS probe; (3) the pre-existing grep
+  anchored-deny gap (P-8) is **resolved by deletion**: Pi's grep tool is
+  blocked (P-10); (4) whether `search` stays a core operation kind now that
+  Pi's grep is its only mapping and is blocked; (5) a profile `grep` rule is
+  now inert, so surface that context as a future `/profile-warnings` notice;
+  (6) Pi's find name-only exposure (P-11); revisit with the §8 work or if
+  names become sensitive.
+- **The daemon ignores `PI_CODING_AGENT_DIR` (M5 review, M7 blocker):** with
+  it set, the credential deny `<agentDir>/auth.json` points at `~/.pi/agent`,
+  and only the `**/.pi/agent/auth.json` glob covers the real directory. Before
+  enforcement, a client-reported agent directory must become a deny-only
+  input, or registration must be refused when it is not the default. A
+  comment at `daemon/harnesses.ts` points here. **Decided 2026-12-13
+  (Taylor):** the client reports its agent directory, and it may only add
+  denies. The daemon keeps the default `~/.pi/agent` protections and also
+  applies the credential and Guard denies under the reported directory.
+  **Done (M7 prerequisites, P-1, P-4):** `session.register` takes an
+  optional absolute `agentDir`; it becomes `RuntimeInputs.reportedAgentDirs`
+  (resolved, deduplicated, and empty when it equals the derived or default
+  directory). Only the adoption floor reads it, adding
+  `<reported>/auth.json` denies per session, so it is `ignored` by the
+  catalog key and costs no catalog build. It never feeds the
+  installed-resource read allow (`<agentDir>/skills`), so a client cannot
+  grant itself reads. "Guard denies under the reported directory" add
+  nothing: Guard denies come from `guardPaths`, not the agent directory.
+  FLAG for Taylor: confirm that reading.
+  **Decided (Taylor, F11) and done:** the credential denies are absolute,
+  not ranked. The adoption floor denies `auth.json` of `~/.pi/agent`, of
+  `runtime.agentDir` and of each reported directory, spelled and
+  canonical; the gate denies a credential file whenever the ranked rules
+  do not (`credentialFloorRule`), the kernel translation skips a protected
+  read allow that can match one, and a profile's own allow or ask naming
+  one is dropped and listed by `/profile-warnings` as a credential. The
+  profile still loads; shipped profiles decide and translate as before.
+- **Per-root catalog build cost (M5 review; done in M4):** each new session
+  root built a catalog (about 1.1 s) because `sessionRoot` was in the cache
+  key and the catalog never reads it. Traced `profiles.lib`, `ruleSets.lib`
+  and `protectedPaths`: they read only `home`, `agentDir` and `guardPaths`.
+  `runtimeInputsKey` now keys on those; `runtimeInputCatalogUse` classifies
+  every `RuntimeInputs` field as keyed or ignored, so a new input fails to
+  compile until classified. `catalogCache.test.ts` pins that a differing
+  `sessionRoot` shares the catalog and a differing `home`, `agentDir` or
+  `guardPaths` does not.
+- **Inherited posture is a copy (M5 review, for M7; done, F12):** a child
+  takes its parent's posture at registration. A session's change is capped
+  by every live ancestor's posture, and a tightening cascades in the same
+  tick to every live descendant, including one whose intermediate parent
+  ended (each session records its ancestor ids at registration): each
+  becomes the stricter of its own and the new posture, audited
+  (`posture.changed` with `cascadedFrom`), applied and reported. Loosening
+  never cascades.
+- **Closing connections (M5 review, for M7):** M5's handlers are
+  synchronous, so a registration cannot race a close. M7's async handlers
+  must refuse registration on a closing connection (`isClosing`).
+- **Prompt-file writes bypass the store (M5 review, for M7):** they are not
+  durable, not audited and not in the manifest. M7 routes them through the
+  store. The core's private-file readers (`workerProfileAuthority`,
+  `profilePromptFile`) also need the daemon's checks then.
+- **Restore precondition (M5 review, for M6):** `store.restore` adds an
+  `expectedBackupRevision`, so a `.bak` changed since review is refused.
+- **Store recovery and the backup (M5 review):** a source that cannot be read
+  safely is renamed aside unread to `profiles.jsonc.unsafe-<time>-<id>` by an
+  import or restore, and the backup is left as it is, as is a stale backup
+  when no source exists, since after `source_missing` it can be the only
+  copy. A second restore undoes the first only when a readable source was
+  replaced.
+- **A failed manifest write (M5 review):** if it fails after the source was
+  replaced, the commit throws `ProfileSourceReplacedError` and the store is
+  failed (`source_changed`, or `source_unmanaged` on a first commit). The
+  prompt file the commit created is kept, because the source on disk
+  references it.
+- **Limits no test pins (M5):**
+  - The catalog cache's production bound (64 runtimes) is tested on the
+    cache with a small limit, not at 64, because a catalog build takes about
+    1.1 s. A change to the constant would not fail a test.
+  - `session_root_invalid` is tested for a missing path, a file, a symlink
+    loop (`ELOOP`) and a directory the daemon may not search (`EACCES`). Not
+    tested: `ENAMETOOLONG`.
+- **Other M5 residuals:** a client-claimed root is validated only as an
+  existing directory (D18); any same-uid process can edit the store and its
+  manifest together while the daemon is down, so detection catches accidents,
+  not a determined agent; two daemons on one store have no lock, and
+  exclusion rests on the live-socket refusal (an M3 residual); durability
+  is best effort because Node's `fsync` on macOS does not flush the drive
+  cache; and redaction is a pattern list, not a recognition of secrets, so
+  M7's call records must keep their free-text fields few and marked.
+- **What M6 and M7 consume from M5:**
+  - _M6 (trusted UI):_ `approver.snapshot.sessions`, `session.added` and
+    `session.ended` are the view-model inputs. Not yet on the wire: the
+    store's status (usable or failed, with its code), import and restore, and
+    authoring. M6 and M7 add a `store.changed` event and `store.import`,
+    `store.restore` and authoring methods over `GuardStore`. The import
+    summary includes prompt files, which M5 does not import.
+  - _M7 (session engine):_ `GuardStore.state()` and `verifiedSource()`; the
+    engine builds each session's snapshot from the verified source with the
+    session's own `RuntimeInputs`, and commits through
+    `applyProfileAuthoringCommit`, `applyProfileRuleChanges` or
+    `appendCustomToolRules` with the durable writer and a mandatory
+    `expectedRevision`. The registry holds `sessionId`, `runtimeInputs`, the
+    peer identity, `parentSessionId`, posture and revisions, which M7 uses
+    for ceilings, the `exec.redeem` ancestor check and denying on disconnect;
+    it adds the `guard-exec`-launched lineage clause. M7 also takes
+    dispatch with connection services (`unbuiltMethods`), the audit `append`
+    with the typed union to extend, `RuntimeInputs.guardPaths`, and the two
+    open items above (the D14 channel and the D23 floor), plus prompt-file
+    import.
+- **M4 review (2026-12-13):** two independent reviewers (correctness and
+  security; reuse, types and tests) reviewed the frozen M4 diff
+  (`7391e73..8345e655`) and cross-checked each other's findings. Neither found
+  a critical issue or a change in enforced behavior.
+  - _Fixes both agreed._ A test now pins the trustd relaxation itself (allow
+    gets the line, deny does not), not only the two backends' agreement. A
+    core test covers the subagent user-temp exception, with deny and ask
+    retention and the negative case. Copied types are derived from their
+    owners. `catalogCache.test.ts` is the single owner of the cache-key
+    matrix. Stale comments and plan lines are corrected.
+  - _Fixed:_ a scoped session that retained the user-temp root pushed the
+    parent's `writeDenyRoots` onto the scoped translation's without
+    de-duplicating, so `execSpecFor` refused the spec (`writeDenyRoots` must
+    not have duplicate items). It failed closed and Pi's sandbox-runtime path
+    accepted it. The repeats were the parent's protected-path secret globs
+    inside the workspace (`<workspace>/**/*.key`, `*.jks`, `.aws/**`, and so
+    on): the scope covers the workspace, so scoped translation kept them and
+    the retention added them again. No allow root repeated. The retention now
+    rebuilds both arrays with `normalizeRoots`, the de-dupe `translatePolicy`
+    uses, so only exact repeats go; every deny still follows every allow, so
+    the new order cannot change a Seatbelt decision. The
+    `core: edge-user-temp (subagent scope)` oracle entry pins it on macOS, and
+    a `coreSandboxSession.test.ts` case pins it without `sandbox-exec` (not
+    yet run on Linux).
+  - _Outcome._ Both reviewers approved the fixes at `b886ca15`.
+  - _Not pinned by a test._ A Rust-side change to the trustd line's text,
+    which comes from sandbox-runtime. The real `getconf` user-temp path in
+    the core tests, which use a fixed Darwin-shaped path.
+- **Left open (M4 review):**
+  - Translation runs on a sandbox-cache hit, because the cache key comes from
+    translation's own output. The cost is not measured. Revisit in M7.
+  - The `/private/var` alias normalization has two owners
+    (`core.lib/sandboxSession.ts` and `core.lib/sandboxPolicy.ts`). Merge them
+    when the platform becomes an input.
+  - The catalog builders' `runtime` should be typed as `Pick<RuntimeInputs,
+keyed names>`, so a builder cannot read an input the key ignores.
+  - `normalizeRoots(roots)`, newly exported for the de-dupe, still takes a
+    positional argument. Give it a single object argument when its callers in
+    `sandboxPolicy.ts` are next touched.
+  - Two commit bodies are inaccurate and history is not rewritten. 377f2ac6
+    (A3) says `coreSandboxSession.test.ts` "imports only the core entry"; it
+    takes `translateSessionSandbox` and `execSpecFor` from the core entry and
+    its fixtures (profiles, guard paths, runtime requirements) from their
+    owners. 99691408 (A4) says "the workspace and its parent stay writable";
+    the true claim is that the deny never closes the workspace or its parent,
+    which `writeDenyRoots` equal to `[sibling]` already proves. No doc
+    repeats either claim.
+- **M7 step one, the in-process engine (2026-12-13, `38c5b133..5079f3a5`):**
+  - _What moved._ The session logic left `extensions/guard.ts` (3,907 to
+    about 2,570 lines) for `modules/engine.lib/`, which has no harness SDK,
+    UI or transport. dependency-cruiser enforces that with an import
+    allowlist. Pieces:
+    - state and posture;
+    - profile adoption and refresh;
+    - the startup profile;
+    - the sandbox port;
+    - rule saving;
+    - the Bash, path and custom-tool gates;
+    - the call loop;
+    - explain, the prompt section, `user_bash`;
+    - the `createSessionEngine` factory.
+
+    Pi talks to it through `SessionSurface`, `SessionHost`, `Approver`
+    and `SandboxPort`. The Pi suites are unchanged: after every commit the
+    full suite passed and the sorted test-name list was identical.
+    `integrationTests/engine.test.ts` drives the engine without Pi.
+
+  - _Review._ Two independent reviewers (security, design) found one
+    behavior change and no enforcement regression. The prompt header's
+    profile was read after the sandbox await instead of before. 882e622a
+    fixes it, and its body corrects 27cc1438's "byte-identical" claim. The
+    other agreed fixes (F2–F13) are behavior-neutral:
+    - types derived from one owner (`ProfileName`, `Freshness`, the
+      sandbox resolution types, now owned by the engine);
+    - block reasons named once in `gateBlockReasons`;
+    - leftovers removed and stranded comments moved;
+    - `commitSnapshot`;
+    - index exports;
+    - a mutation-checked test that an aborted ASK rejects the call and
+      closes the operation exactly once;
+    - the engine test runs through the real sandbox port with only the
+      kernel backend replaced.
+
+    Both reviewers approved at `5079f3a5`.
+
+  - _Accepted deviations._
+    - The path memo is reset in a side `.then`; the Bash and custom memos
+      are lazy.
+    - The sandbox-status display, sandbox approvals, the editor session
+      and custom-tool saving stay in guard.ts.
+    - Tool dispatch stays in guard.ts as the `decide` callback.
+    - The Pi adapter split was skipped: each piece closed over about ten
+      adapter values.
+    - F1 has no test, because pinning the order needs a sandbox probe held
+      open under the lifecycle lock. Add it when the prompt's sandbox
+      await moves into the engine.
+    - `SessionEngineOptions` is not exported until it has a consumer.
+  - _Next, before any daemon code, with its own two-reviewer and security
+    pass._ The engine API, in this order:
+    1. `engine.evaluateCall` owns dispatch;
+    2. `start`/`shutdown` and a read-only `view()`;
+    3. the active-profile helpers;
+    4. a single-object API;
+    5. stop exporting the gates;
+    6. an optional observer;
+    7. the engine test calls `evaluateCall`;
+    8. revisit the adapter split.
+  - _Deferred later._
+    - The dead `cwd ??` fallbacks (17 sites).
+    - Deleting `explainPiPermission`.
+    - Unifying the refresh-failure reasons (user-visible).
+    - Moving custom-tool saving into `ruleSaving`.
+    - Narrowing `ProfileName`: it resolves to `string` until
+      `PolicyConfig`'s `Names` generic reaches `SessionState`.
+  - _Not pinned by a test._ The engine test does not cover:
+    - the path and custom-tool gates;
+    - `deriveAskCandidates` in the save path;
+    - interactive-only paths;
+    - an active sandbox (its profiles are `sandbox: false`);
+    - the adapter's subagent scope, input injection and sandbox branches.
+  - _Commit bodies, not rewritten._ 168ae168 says the `SandboxPort` and
+    `SessionEngine` exports wait for the daemon adapter, but 452e76c2 added
+    them for the test. 452e76c2 says the real `clearSandboxCaches` rules
+    out the real port, and that the test uses all five new exports.
+    5079f3a5 corrects all three claims. 5079f3a5 itself says "six other test
+    files" use the backend override; the true count is seven, plus the
+    shared support helper.
+- **M7 engine API (2026-12-13/14, `f2f1dc5b..4aed4a0f`):**
+  - _What moved._ guard.ts now drives the session through a single-object
+    engine API:
+    - `engine.evaluateCall` owns tool dispatch: the `__proto__` refusal,
+      the input snapshot, the path, custom-tool and Bash gates, and the
+      sandbox check. It returns `{ block: true, reason }` or
+      `{ block: false, sandboxApproval? }`.
+    - `start`, `shutdown`, and a read-only live `engine.view`. Only
+      engine code writes the session state.
+    - `promptSection({ surface })`, `explain`, `isUserOwnedProfile`, and
+      one implicit-ASK helper.
+    - Single-object arguments everywhere except the type predicates
+      (`isSandboxOverride`, `isRestartOperation`). The Series 4 sweep
+      searched only `const`/`function` declarations and missed the
+      `selectionIntent.message` callback; review caught it. A future sweep
+      should also search function-typed members (`\w+\??: \(\w+: [^{]`,
+      `^\s*\w+\(\w+: [^{]`). These patterns find candidates, not defects:
+      check each hit by hand, since a parameter typed as a named object
+      (`ask(request: AskRequest)`) is already compliant. Both are
+      single-line, so they miss a parameter list that starts on the line
+      after a lone `(`.
+    - An optional observer, still read dynamically.
+    - `gateBash` and `evaluateToolCall` are no longer exported.
+
+    `integrationTests/engine.test.ts` drives every verdict through
+    `evaluateCall`: shell ASK, path ASK, guard-path deny, custom-tool
+    save offers, implicit-ASK denies, sandbox `on`/`off` approvals, the
+    revision re-read after the sandbox resolve, and the adapter's rewrite
+    refusal. Every new test was mutation-checked. Apart from added tests,
+    the Pi suites and the sorted test-name list are unchanged.
+
+  - _Behavior changes, each accepted._
+    - D-5: the `__proto__` refusal blocks one microtask later. Only the
+      block path changes; nothing is read before it.
+    - D-11: the prompt section takes one extra await hop. This is not an
+      enforcement path.
+    - `sandboxApprovals.set` now runs after `evaluateCall` returns. If the
+      approver's `close()` throws, no approval is recorded (before, one
+      already was). This is stricter.
+    - 75f57be5: `activateProfile` rejects a name the adopted config does
+      not define, inside the activation queue. Before, the name was set
+      and the next status refresh threw a `TypeError`. Pi validates
+      first, so its behavior is unchanged except in a refresh race, where
+      the activation now rejects cleanly instead of leaving a missing
+      profile active and throwing a `TypeError`. This matters for daemon
+      hosts, which may not check first.
+    - 4c5bba77: for a worker's human selection, the configuration error
+      is checked before the name, so a broken configuration reports
+      itself instead of "does not define it". Pi cannot reach this: its
+      callers refresh first and stop on a broken configuration.
+  - _D-14, the adapter split._ Skipped again. The Bash override uses
+    fifteen values defined in the extension factory directly; counting
+    what its helpers use too, seven helpers used only by the override
+    would move with it: `packageBashTool`,
+    `isBashToolResult`, `sandboxUnavailableResult`,
+    `executeBashWithExitCode`, `appendBashOutput`,
+    `withSandboxDenialHints` and `ensureBashToolOwnership`. The extracted
+    module would still close over eleven values plus `pi`:
+    `packageBashOwnershipMarker`, `sandboxApprovals`, `isBashToolOwned`,
+    `refreshOrPreserveConfiguration`, `surfaceOf`,
+    `configurationErrorReason`, `startupCwd`, `view`,
+    `effectiveSandboxProfile`, `resolveActiveSandbox` and `runtime`. The
+    limit is 5. It should move once the `exec.redeem` contract replaces
+    the approval map (D-4).
+  - _Review._ Two reviewers (security, design) approved Series 1–3 and
+    their fixes. Series 4 (`375f51e8..97e2c238`) came back security
+    APPROVE, design REQUEST_CHANGES; both approved the fixes in
+    `d1f2dd51`. Series 5–7 (`97e2c238..63575b4b`) came back
+    REQUEST_CHANGES from both, with no production defect; the agreed
+    fixes are `4c5bba77`, `b7b79c19` and `20c758f7`, which both
+    reviewers approved.
+  - _Decided (Taylor, D-4) and done._ A sandbox approval now carries the
+    profile whose policy decided it, read with that policy before the
+    sandbox resolve. The Pi executor refuses an approval whose profile is
+    not the active one, through the existing stale-approval results; one
+    helper in `guard.ts` now does both redeem comparisons. This closes
+    both gaps: a mid-resolve refresh that moves the session to another
+    profile, and a `/profile-select` between `tool_call` and `execute`,
+    which keeps the revision. The daemon needed no change: it runs no
+    `sandbox: "off"` approval, never calls `activateProfile`, and
+    `beginCall` refuses a call whose policy or posture revision moved.
+  - _Done (D-a, D-b)._ The prompt section's prompt-file label names the
+    profile captured before the sandbox resolve, like its header.
+    `/profile-edit` reads the active definition only when
+    `isUserOwnedProfile` holds; no test, because the active profile is
+    always an own key of the adopted config, so the old lookup cannot
+    reach an inherited key.
+  - _Deferred._
+    - Making the guard-path deny test compare the whole reason needs a
+      `messages.ts` export used only by the test.
+    - Not exported until a host needs them: `SessionView`,
+      `ExplainRequest`, `SessionEngineOptions`.
+    - `DeepReadonly` for the view's nested config objects.
+  - _Not pinned by a test, or unverified._
+    - Whether Pi blocks a tool whose `tool_call` handler rejects (the
+      fail-closed path for every engine throw).
+    - That `start` throws before boundary A on a startup error (review
+      only).
+    - Interactive-only paths, the adapter's subagent scope, input
+      injection, and the Bash tool's execute-time redemption. These are
+      covered only through Pi in `guard.test.ts`.
+    - That the engine reads observer members when they fire. Pi's
+      forwarder has fixed members that delegate on every call, so an
+      engine that captured its members at construction would fail no
+      test. (Holding the object itself is intended.)
+      The 3e853588 mutation only tested capture on the adapter side.
+      Review only.
+    - That `activateProfile`'s name check stays ahead of the worker
+      authority write. No test drives a worker binding with an undefined
+      profile. Review only.
+    - Resolved: after an external profile edit and a refresh, the B1
+      test re-selected the default profile. The cause was the selection
+      fallback (`subagentProfile ?? directory glob ??
+persistedSessionProfile ?? defaultProfile`) and the test surface's
+      history, which dropped appends. Pi keeps its history, so this was
+      the fixture, not Pi. `4c5bba77` gives the test a history that keeps
+      its appends and asserts the profile stays active.
 
 ### Phase 5 — Claude Code and Codex CLI adapters (cooperative)
 
@@ -1005,6 +1709,157 @@ text is updated to match. Evidence is in `probes/results/`.
 | P6  | Codex has execution paths without PreToolUse: `write_stdin` into an allowed tty, app-server `thread/shellCommand` and `command/exec`, and hosted `web_search`; `workdir` is absent from the hook payload.                                                                                                                                                                                                                                                                                                                                                                                                                                                           | D9, D15           | **Decided 2026-11-09 (Taylor):** no decision change. These paths are recorded as not covered in the Codex certification record; revisit with a newer Codex.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | P7  | Rust shim latency (2.9–3.5 ms p50 across two runs) is about 10× below Node (37–38 ms). Codex runs every command hook through a shell, which adds several milliseconds (about 11 ms p50 with `sh -lc` on 2026-11-06). `sandbox-exec` with a Guard-deny profile costs 10.3 ms p95, so the `guard-exec` path has little headroom.                                                                                                                                                                                                                                                                                                                                      | D11               | **Decided 2026-11-09 (Taylor):** no decision change. It confirms Rust shims. The budget is set in Phase 1's gate status; the `guard-exec` allocation stays at risk until measured with the generated profile.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | P8  | Claude Code PreToolUse `cwd` follows the agent's `cd`, and SessionStart on resume reports the directory of the resuming launch (Codex keeps per-call `cwd` at the root). SessionStart with `source` `clear` or `compact` was not probed.                                                                                                                                                                                                                                                                                                                                                                                                                            | D18               | **Decided 2026-11-09 (Taylor):** already applied as the D18 clarification (see its row): the root is the SessionStart `cwd` of each launch (`startup` or `resume`), with no extra pinning across resumes. The per-call `cwd` only resolves a command's relative operands and never anchors relative rule patterns. A resume from agent Bash is a child launch by process ancestry and stays under the parent ceiling. The adapter ignores `cwd` from `clear`/`compact` SessionStart until probed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+### Phase 4 design decisions
+
+These are the choices Phase 4 left open, proposed on 2026-12-05 and decided by
+Taylor on 2026-12-06. Each keeps the protocol, state and install layout
+unchanged when Phase 6 moves the principal to `_piguard`, and each keeps a
+later Rust port of the daemon in view: Rust pieces are library crates a Rust
+daemon can link, and every wire contract is a JSON Schema emitted from the
+TypeBox source so Rust clients validate the same contract.
+
+- **D24 — Kernel peer identity (D12) and process ancestry.** **Decided
+  2026-12-06 (Taylor):** a plain Rust library crate, `guard-peer`, with no Node
+  types: `getpeereid`, `LOCAL_PEERPID` and `LOCAL_PEERTOKEN` on a socket fd,
+  plus `proc_pidinfo` (ppid, start time, uid) and `proc_pidpath`. A napi-rs
+  binding of about 50 lines exposes it to today's Node daemon. `guard-exec`,
+  the Tauri UI (to check that it is talking to the real daemon) and the
+  Phase 5 hook shims reuse the crate; a Rust daemon would drop only the
+  binding. Processes are identified by pid plus start time, never by pid
+  alone. Rejected: parsing `lsof` or `ps` output (racy), and a Rust front
+  process running Node as a child. **Updated 2026-12-07 (Taylor):** ppid, uid
+  and start time come from `sysctl(KERN_PROC_PID)` (`kinfo_proc`, the record
+  `ps` uses), not `proc_pidinfo`, which fails with EPERM for processes of
+  another uid (launchd, `login`, `sudo`, and every user process once Phase 6
+  runs the daemon as `_piguard`). The executable path still comes from
+  `proc_pidpath`.
+- **D25 — Wire protocol.** **Decided 2026-12-06 (Taylor):** length-prefixed
+  JSON frames (u32 big-endian length, 1 MiB cap). Every message is a TypeBox
+  schema in one protocol module, emitted as JSON Schema for Rust clients. A
+  `hello` exchange carries an integer protocol major version; on a mismatch
+  the daemon returns a specific error and closes the connection. The daemon
+  returns a random per-start `epoch`, and approvals and exec tickets bind to
+  it. Each request carries a per-connection `requestId`. A malformed or
+  oversized frame closes the connection.
+- **D26 — Cooperative install and state layout.** **Decided 2026-12-06
+  (Taylor):** `~/Library/Application Support/PiGuard/` (mode 0700) holds
+  `versions/<rev>/` plus a `current` symlink (a copied build, never
+  repository-linked); `daemon.json` (store and socket locations, approver and
+  `guard-exec` paths), read only from the LaunchAgent's `--config`;
+  `run/request.sock` and `run/admin.sock` (directory 0700);
+  `store/profiles.jsonc` with its `.bak`; `store/prompts/`; `state/`; and
+  `audit/`. Phase 6 moves the same tree under `/Library`. All of it is a Guard
+  path.
+- **D27 — Node runtime for the cooperative daemon.** **Decided 2026-12-06
+  (Taylor):** build the daemon into one bundled ESM file (`esbuild` as a dev
+  dependency) and copy the building Node binary into `versions/<rev>/` with
+  its SHA-256 in the manifest. The daemon never runs the user's `node`, nvm or
+  `NODE_OPTIONS`; the plist sets a fixed environment. Phase 6 replaces the
+  copy with a checksum-verified official Node download.
+- **D28 — Touch ID, and where decisions are made.** **Decided 2026-12-06
+  (Taylor):** an in-repo Tauri v2 plugin (Rust, `objc2-local-authentication`)
+  uses a fresh `LAContext` per decision with
+  `deviceOwnerAuthenticationWithBiometrics` (Touch ID only, D4). The webview
+  never holds the admin connection: it calls a Rust command
+  `decide(requestId, choice, viewRevision)`, and the Rust core runs Touch ID
+  before it sends the decision. A non-activating `NSPanel` plugin
+  (objc2-app-kit) hosts the ASK panel.
+- **D29 — Approvers, UI lifecycle and bounds.** **Decided 2026-12-06
+  (Taylor),** designed for a later phone approver (D4): approvers are
+  pluggable admin clients, not one UI. The daemon accepts up to 4 approver
+  connections, each with its own approver identity, and sends every pending
+  ASK and change to all of them. The first valid decision wins and the others
+  see the request resolved. Each decision carries an attestation. Phase 4
+  builds only `local-ui-touchid`, trusted through the peer uid and the
+  approver executable path in `daemon.json` (Phase 6 adds the pinned cdhash,
+  D3). A later phone app reaches the daemon through an untrusted relay, and
+  its decisions are signed by an enrolled iPhone Secure Enclave key behind
+  Face ID and verified by the daemon. The local UI is a menu-bar app kept
+  alive by its own LaunchAgent; the daemon never launches it. While no
+  approver is connected, ASKs wait (Pi has no host timeout, D19) and Pi's
+  status says so. Limits are 16 pending ASKs per session and 64 in all; a
+  request over a limit is denied with a specific reason. Remote-host agent
+  sessions stay out of v1 scope.
+- **D30 — Lineage and child ceilings.** **Decided 2026-12-06 (Taylor):** a
+  session is registered by its harness process. Its parent is the nearest
+  ancestor process, walked by ppid and start time, that is a live session
+  process or a `guard-exec` that session launched; the client's claims never
+  count. A child runs its parent's effective profile. A worker may select
+  another profile without a prompt, but each of its decisions is capped by
+  the parent's effective decision for the same call (the stricter wins: deny,
+  then ask, then allow), recursively, so a selection can only narrow. Any
+  widening is a trusted-UI elevation (D20). A child's posture is at most its
+  parent's.
+- **D31 — First run, import, and external edits.** **Decided 2026-12-06
+  (Taylor):** with no store, the daemon runs the shipped `builtin:default`
+  profile until the user imports an existing `profiles.jsonc` and its prompts
+  from the UI, reviewing a summary with Touch ID; the daemon then writes its
+  own copy, and the repository file stops being authority. If the store's
+  hash changes outside the daemon, the daemon fails closed (every governed
+  tool is denied with a diagnostic) until the user re-imports or restores the
+  backup in the UI. Day to day, Taylor edits profiles in the UI, or edits the
+  repository copy and re-imports it.
+- **D32 — `guard-exec` spec, Seatbelt generation, and ticket.** **Decided
+  2026-12-06 (Taylor):** the core translates policy into a platform-neutral
+  `ExecSpec` (shell argv, cwd, env, read and write allow and deny roots,
+  network allow or deny, local binding, mach lookups), a JSON Schema contract
+  that replaces today's sandbox-runtime-shaped `SandboxSpec`. A Rust library
+  crate, `guard-sbpl`, compiles it to SBPL, reproducing sandbox-runtime's
+  current macOS profile including its default write paths; `guard-exec` runs
+  the result with `sandbox-exec`. After an allow, the daemon issues a
+  single-use 256-bit ticket bound to the session, call id, command, cwd,
+  policy and posture revisions, and epoch. `guard-exec` redeems it over the
+  request socket, and the daemon requires the session process among its
+  ancestors. The B6 self-check (S1–S5) runs at daemon start; if it fails, Bash
+  is denied with the reason. Network stays allow-or-deny, since today's
+  profiles have no domain list. **Updated 2026-12-09 (Taylor),** after the
+  `guard-sbpl` oracle and measurements:
+  - **Budget:** `guard-exec` keeps byte-exact parity with sandbox-runtime's
+    profile, and its p95 budget rises from 25 ms to 45 ms. On the real
+    `builtin:default` profile (39.6 KB), plain `sandbox-exec` alone takes
+    21.9 ms p50 and 30.4 ms p95, and `guard-exec` adds 5.6 ms and 11.4 ms
+    (Apple M5, 300 runs). A per-compile realpath cache trims about 1–2 ms.
+  - **Environment:** `ExecSpec` gains an explicit environment overlay the core
+    computes: `TMPDIR` set to the session's Guard scratch directory,
+    `SANDBOX_RUNTIME=1`, and `JAVA_TOOL_OPTIONS` when local binding is on, as
+    today's sandbox-runtime wrapper sets them. Everything else is inherited.
+  - **No proxy:** in network deny mode, sandbox-runtime starts a proxy that
+    refuses every host and adds three `localhost:<port>` lines to the profile.
+    `guard-sbpl` omits both, so the kernel denies all egress, which is
+    strictly tighter. A client sees EPERM instead of a proxy refusal.
+  - **Mandatory-deny anchor:** `ExecSpec` carries the session root as the
+    anchor for sandbox-runtime's mandatory denies (its dangerous files and
+    directories). Today sandbox-runtime anchors them at Pi's process cwd,
+    which is the session root, so this preserves current behavior when a
+    command runs from another directory.
+  - **Denial reporting:** each run gets a unique log tag, and the daemon owns
+    the single `log stream` that attributes kernel denials to a run, as `main`
+    does since `d3014a8`.
+  - **Second round, 2026-12-09 (Taylor):** `JAVA_TOOL_OPTIONS` appends
+    `-Djava.net.preferIPv4Stack=true` to the inherited value, as
+    sandbox-runtime 0.0.71 does, instead of replacing it. `guard-exec`
+    resolves the session root with `realpath(3)` and fails closed with
+    `session_root_unavailable` when it cannot, because an unresolved root
+    spells deny paths that Seatbelt never matches. An approver's rule edit
+    (`ask.decide` `ruleEdits`) may carry Bash `sandbox: "off"` only under an
+    attestation that proves user presence: local Touch ID, or the enrolled
+    phone's Face ID-gated Secure Enclave signature (D29). The daemon rejects
+    it from any approver kind without biometric presence. Saving a Bash rule replaces only rules with the same scoping
+    fields (pattern, `cwd`, `sandbox` and `argumentPolicy`, derived from the
+    rule schema; `argumentPolicy` added 2026-12-10 by Taylor), and a save from
+    an ASK carries the matched rule's scope: today's pattern-only match silently drops scoped and
+    unsandboxed rules, and Phase 4 fixes it where the daemon takes over saving.
+- **D33 — How Pi finds the daemon, and dev daemons (D17).** **Decided
+  2026-12-06 (Taylor):** the Pi adapter derives the request socket path from
+  the session user's home (D26), with no environment override in normal use.
+  A dev daemon is selected by `PI_GUARD_DEV_DAEMON=<socket>` only when the
+  process runs under a test runner (`NODE_ENV=test` or Vitest). It honors
+  `PI_GUARD_PROFILE_CONFIG`, and every status line and prompt section labels
+  the session "dev daemon, not authoritative". Recorded cooperative residual:
+  those variables are themselves environment, so the gate stops accidental
+  use, not a same-UID process, which can also start `pi` without Guard (D10).
+  If the daemon is unreachable or incompatible, every governed tool is denied.
 
 ## Completion criteria
 

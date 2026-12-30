@@ -398,10 +398,6 @@ describe("/profile-add", () => {
       }),
     ).toMatchObject({ block: true });
     await harness.callToolWithoutPrompt({
-      toolName: "grep",
-      input: { path: "docs/a.md", pattern: "needle" },
-    });
-    await harness.callToolWithoutPrompt({
       toolName: "write",
       input: { path: "generated/a.ts", content: "generated" },
     });
