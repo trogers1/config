@@ -40,6 +40,7 @@ export type {
   OperationApprover,
   PendingRuleChangeDraft,
   ProfileName,
+  PromptFileFailurePolicy,
   RecordGateDecision,
   RefreshAfterUiAwait,
   SaveOffer,

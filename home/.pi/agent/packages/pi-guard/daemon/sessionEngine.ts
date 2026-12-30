@@ -7,6 +7,7 @@ import {
 } from "../modules/core.lib";
 import {
   createSessionEngine,
+  type PromptFileFailurePolicy,
   type SandboxPort,
   type SandboxResolution,
   type SessionEngine,
@@ -37,11 +38,27 @@ const scratchPrefix = "pi-guard-session-";
 /** The lifecycle code logged when a scratch directory cannot be removed. */
 const scratchCleanupFailedCode = "scratch_cleanup_failed";
 
+/** The lifecycle code logged when a profile's prompt file cannot be read. */
+export const promptFileUnavailableCode = "prompt_file_unavailable";
+
+/**
+ * A prompt file is guidance, never enforcement, so one that cannot be read
+ * does not fail the request, which would end the session. The adapter is
+ * told only that it is unavailable; why is logged here.
+ */
+const onPromptFileFailure: PromptFileFailurePolicy = {
+  kind: "say-unavailable",
+  report: ({ error }) =>
+    logLifecycle({ code: promptFileUnavailableCode, detail: String(error) }),
+};
+
 /** A session's engine, what it is evaluated against, and its cleanup. */
 export type DaemonSessionEngine = {
   readonly engine: SessionEngine<SpecOnlySandbox>;
   /** The harness surface the engine sees: the session's root, no UI. */
   readonly surface: SessionSurface;
+  /** The profile a child session keeps (D30); `undefined` for a root. */
+  readonly pinnedProfile: string | undefined;
   /** The session's scratch directory (a run's `TMPDIR`), made on first use. */
   readonly scratchDirectory: () => string;
   /** Remove the session's scratch directory; later resolves fail closed. */
@@ -191,12 +208,14 @@ export function startSessionEngine({
     initialPosture: posture ?? undefined,
     readStartupProfileRequest: () => profile,
     packageRoot,
+    onPromptFileFailure,
     host: daemonHost,
     sandbox: specOnlySandbox({ isDisposed: () => disposed, scratchDirectory }),
   });
   return {
     engine,
     surface: daemonSurface({ sessionRoot: runtimeInputs.sessionRoot }),
+    pinnedProfile,
     scratchDirectory,
     dispose: () => {
       disposed = true;

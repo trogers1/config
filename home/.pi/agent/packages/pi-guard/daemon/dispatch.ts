@@ -15,6 +15,8 @@ import {
   handleSessionPrompt,
   handleSessionStatus,
 } from "./sessionQueries";
+import { handleStoreImport, handleStoreRestore } from "./storeChange";
+import { handleStoreReview, handleStoreReviewProfile } from "./storeReview";
 
 // What the daemon does with a request that has passed the protocol checks,
 // which include the role check: each method goes to its own handler.
@@ -49,6 +51,14 @@ function handle({
       return handlePostureSet({ request, connection });
     case "ask.decide":
       return handleAskDecide({ request, connection });
+    case "store.review":
+      return handleStoreReview({ request, connection });
+    case "store.reviewProfile":
+      return handleStoreReviewProfile({ request, connection });
+    case "store.import":
+      return handleStoreImport({ request, connection });
+    case "store.restore":
+      return handleStoreRestore({ request, connection });
   }
 }
 

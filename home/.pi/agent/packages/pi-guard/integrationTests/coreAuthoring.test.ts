@@ -7,6 +7,7 @@ import {
   createProfileEditDraft,
   editProfileDraft,
   effectiveProfileDiff,
+  profileSourceDiff,
   validateProfileAuthoringCommit,
 } from "../modules/core.lib";
 import {
@@ -46,6 +47,25 @@ function openBuilder({ configPath }: { readonly configPath: string }) {
   return createProfileEditDraft({ name: "builder", definition });
 }
 
+/** The change that adds `reviewNote`, placed where the profile resolves it. */
+function reviewNoteAdded({
+  prepared,
+  profile,
+}: {
+  readonly prepared: ReturnType<typeof validateProfileAuthoringCommit>;
+  readonly profile: string;
+}) {
+  const index = (
+    prepared.resolvedConfig.profiles[profile]?.policy.writePaths ?? []
+  ).findIndex(({ pattern }) => pattern === reviewNote.pattern);
+  if (index === -1) throw new Error(`${profile} did not resolve the rule`);
+  return {
+    section: "writePaths",
+    added: [{ rule: reviewNote, index }],
+    removed: [],
+  };
+}
+
 describe("the authoring seam", () => {
   it("diffs and commits a rule edit, effective changes only", () => {
     const configPath = writeConfig({ config });
@@ -68,7 +88,7 @@ describe("the authoring seam", () => {
     ).toEqual({
       profile: "builder",
       previousProfile: "builder",
-      rules: [{ section: "writePaths", added: [reviewNote], removed: [] }],
+      rules: [reviewNoteAdded({ prepared, profile: "builder" })],
       fields: [],
       extendingProfiles: [],
     });
@@ -109,7 +129,7 @@ describe("the authoring seam", () => {
     const writePaths = diff.rules.find(
       (change) => change.section === "writePaths",
     );
-    expect(writePaths?.removed).toContainEqual({
+    expect(writePaths?.removed.map(({ rule }) => rule)).toContainEqual({
       pattern: "*",
       decision: "allow",
     });
@@ -210,23 +230,25 @@ describe("the authoring seam", () => {
       draft,
       definition: { ...draft.definition, writePaths: [reviewNote] },
     });
+    const prepared = validateProfileAuthoringCommit({
+      runtimeInputs: piRuntimeInputs({}),
+      configPath,
+      draft: edited,
+    });
     const diff = effectiveProfileDiff({
       runtimeInputs: piRuntimeInputs({}),
       draft: edited,
-      prepared: validateProfileAuthoringCommit({
-        runtimeInputs: piRuntimeInputs({}),
-        configPath,
-        draft: edited,
-      }),
+      prepared,
     });
-    const inherited = {
-      rules: [{ section: "writePaths", added: [reviewNote], removed: [] }],
+    const inherited = ({ profile }: { readonly profile: string }) => ({
+      profile,
+      rules: [reviewNoteAdded({ prepared, profile })],
       fields: [],
-    };
+    });
     expect(diff.extendingProfiles).toEqual(
       expect.arrayContaining([
-        { profile: "child", ...inherited },
-        { profile: "grandchild", ...inherited },
+        inherited({ profile: "child" }),
+        inherited({ profile: "grandchild" }),
       ]),
     );
     expect(diff.extendingProfiles).toHaveLength(2);
@@ -453,5 +475,100 @@ describe("the authoring seam", () => {
       }),
     ).toThrow(ProfileConfigConflictError);
     expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+  });
+});
+
+describe("the whole-source diff", () => {
+  const snapshotOf = ({ source }: { readonly source: ProfileConfigFile }) =>
+    loadProfileConfigSnapshot({
+      runtimeInputs: piRuntimeInputs({}),
+      configPath: writeConfig({ config: source }),
+    });
+  const withWritePaths = ({
+    writePaths,
+  }: {
+    readonly writePaths: NonNullable<
+      ProfileConfigFile["profiles"][string]["writePaths"]
+    >;
+  }) => ({
+    ...config,
+    profiles: { builder: { ...config.profiles.builder, writePaths } },
+  });
+
+  it("lists no profile when only how a session's profile is chosen changes", () => {
+    const directoryGlobs = ["~/work/**"];
+    expect(
+      profileSourceDiff({
+        before: snapshotOf({ source: config }),
+        after: snapshotOf({
+          source: {
+            defaultProfile: "builtin:default",
+            profiles: {
+              builder: { ...config.profiles.builder, directoryGlobs },
+            },
+          },
+        }),
+      }),
+    ).toEqual({
+      defaultProfile: {
+        before: config.defaultProfile,
+        after: "builtin:default",
+      },
+      directoryGlobs: { before: [], after: [["builder", directoryGlobs]] },
+      profiles: [],
+    });
+  });
+
+  it("reports a new order among kept rules beside an added rule", () => {
+    const other = { pattern: "drafts/**", decision: "deny" } as const;
+    const added = { pattern: "plans/**", decision: "allow" } as const;
+    const after = snapshotOf({
+      source: withWritePaths({ writePaths: [other, added, reviewNote] }),
+    });
+    const resolved = after.config.profiles.builder?.policy.writePaths ?? [];
+    const addedIndex = resolved.findIndex(
+      ({ pattern }) => pattern === added.pattern,
+    );
+    expect(addedIndex).toBeGreaterThan(0);
+    expect(
+      profileSourceDiff({
+        before: snapshotOf({
+          source: withWritePaths({ writePaths: [reviewNote, other] }),
+        }),
+        after,
+      }).profiles,
+    ).toEqual([
+      {
+        profile: "builder",
+        change: "changed",
+        inheritedOnly: false,
+        rules: [
+          {
+            section: "writePaths",
+            // In the resolved section, inherited rules included.
+            added: [{ rule: added, index: addedIndex }],
+            removed: [],
+            reordered: true,
+          },
+        ],
+        fields: [],
+      },
+    ]);
+  });
+
+  it("shows every user profile as added when there is nothing to compare with", () => {
+    const diff = profileSourceDiff({
+      before: undefined,
+      after: snapshotOf({ source: config }),
+    });
+    expect(diff).toMatchObject({
+      defaultProfile: { before: undefined, after: config.defaultProfile },
+      directoryGlobs: undefined,
+      profiles: [{ profile: "builder", change: "added", inheritedOnly: false }],
+    });
+    // What it inherits is new too, not only what it declares.
+    expect(
+      diff.profiles.flatMap(({ rules }) => rules).map(({ section }) => section),
+    ).toContain("tools.bash");
   });
 });

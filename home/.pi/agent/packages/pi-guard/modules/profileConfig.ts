@@ -7,6 +7,7 @@ import {
   modify,
   parseTree,
   printParseErrorCode,
+  type Node,
   type ParseError,
 } from "jsonc-parser";
 import { Value } from "typebox/value";
@@ -55,6 +56,10 @@ import {
 } from "./ruleSets.lib/index";
 import type { RuntimeRequirementName } from "./runtimeRequirements";
 import { builtinPolicyConfig } from "./profiles.lib";
+import {
+  policyEntries,
+  profileResolutionLimits,
+} from "./profileResolutionLimits";
 import {
   assertNoFloorPathWaiver,
   GuardPathWaiverError,
@@ -236,20 +241,31 @@ function isProfileConfigFile(value: unknown): value is ProfileConfigFile {
   return Value.Check(profileConfigFileSchema, value);
 }
 
+/** A JSON pointer's form of one key or index. */
+function pointerSegment({ key }: { readonly key: string }): string {
+  return key.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
 /**
  * Materialize JSONC objects with data properties, rather than assigning their
  * keys into ordinary objects. jsonc-parser's `parse` uses assignment, so a
  * JSON key named `__proto__` changes the parsed object's prototype instead of
  * becoming an own declaration. The syntax tree retains that key faithfully.
+ *
+ * A repeated key is refused: JSON readers disagree about which one counts, so
+ * a file that has one can show a reader other policy than it installs.
  */
 function materializeJsoncNode({
   node,
+  pointer,
 }: {
-  readonly node: NonNullable<ReturnType<typeof parseTree>>;
+  readonly node: Node;
+  /** Where `node` is in the document, as a JSON pointer. */
+  readonly pointer: string;
 }): unknown {
   if (node.type === "array")
-    return (node.children ?? []).map((child) =>
-      materializeJsoncNode({ node: child }),
+    return (node.children ?? []).map((child, index) =>
+      materializeJsoncNode({ node: child, pointer: `${pointer}/${index}` }),
     );
   if (node.type === "object") {
     const value: Record<string, unknown> = {};
@@ -262,10 +278,16 @@ function materializeJsoncNode({
         declaration === undefined
       )
         throw new Error("JSONC object contains an unmaterializable property");
+      const keyPointer = `${pointer}/${pointerSegment({ key: key.value })}`;
+      if (Object.hasOwn(value, key.value))
+        throw new Error(`the key at '${keyPointer}' is repeated`);
       Object.defineProperty(value, key.value, {
         configurable: true,
         enumerable: true,
-        value: materializeJsoncNode({ node: declaration }),
+        value: materializeJsoncNode({
+          node: declaration,
+          pointer: keyPointer,
+        }),
         writable: true,
       });
     }
@@ -274,23 +296,63 @@ function materializeJsoncNode({
   return node.value;
 }
 
-/** Parse JSONC without allowing declaration names to mutate object prototypes. */
-function parse({
+/** The profile names a document declares, in source order. */
+function profileNamesInSourceOrder({
+  root,
+}: {
+  readonly root: Node;
+}): readonly string[] {
+  const profiles = propertyNode(root, "profiles")?.children?.[1];
+  if (profiles?.type !== "object") return [];
+  return (
+    profiles.children?.flatMap((property) => {
+      const name = property.children?.[0];
+      return name?.type === "string" && typeof name.value === "string"
+        ? [name.value]
+        : [];
+    }) ?? []
+  );
+}
+
+/**
+ * Parse a profile source without allowing declaration names to mutate object
+ * prototypes. The names come from the tree the document is made from, because
+ * an object lists number-like keys first. A source that does not parse,
+ * repeats a key or nests too deeply throws `ProfileConfigMalformedError`.
+ */
+function parseProfileSource({
   source,
-  errors,
-  options,
+  configPath,
 }: {
   readonly source: string;
-  readonly errors?: ParseError[];
-  readonly options?: Parameters<typeof parseTree>[2];
-}): unknown {
-  const parseErrors = errors ?? [];
-  const root = parseTree(source, parseErrors, options);
-  // jsonc-parser retains a partial syntax tree on failure. Its incomplete
-  // properties are not valid materializer input, so classify syntax errors
-  // before traversing that partial tree and let callers report parser detail.
-  if (parseErrors.length > 0) return undefined;
-  return root === undefined ? undefined : materializeJsoncNode({ node: root });
+  readonly configPath: string;
+}): { readonly document: unknown; readonly profileNames: readonly string[] } {
+  try {
+    const errors: ParseError[] = [];
+    const root = parseTree(source, errors, { allowTrailingComma: true });
+    // jsonc-parser retains a partial syntax tree on failure. Its incomplete
+    // properties are not valid materializer input, so syntax errors are
+    // reported before that partial tree is traversed.
+    if (errors.length > 0 || root === undefined)
+      throw new Error(
+        `JSONC parse error: ${errors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
+      );
+    return {
+      document: materializeJsoncNode({ node: root, pointer: "" }),
+      profileNames: profileNamesInSourceOrder({ root }),
+    };
+  } catch (error) {
+    // The parser recurses, so deep nesting runs out of stack.
+    if (error instanceof RangeError)
+      throw new ProfileConfigMalformedError(
+        configPath,
+        "its values are nested too deeply",
+      );
+    throw new ProfileConfigMalformedError(
+      configPath,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 /**
@@ -309,16 +371,11 @@ export function loadRawProfileConfig({
   if (!fs.existsSync(configPath)) return undefined;
 
   try {
-    const errors: ParseError[] = [];
-    const parsed: unknown = parse({
-      source: fs.readFileSync(configPath, "utf8"),
-      errors,
-      options: { allowTrailingComma: true },
-    });
-    if (errors.length > 0) return undefined;
-
     return parseOrThrow({
-      unverifiedData: parsed,
+      unverifiedData: parseProfileSource({
+        source: fs.readFileSync(configPath, "utf8"),
+        configPath,
+      }).document,
       schema: profileConfigFileSchema,
       message: `Invalid pi-guard profile config at ${configPath}: schema validation failed`,
     });
@@ -332,23 +389,6 @@ export type RawProfileDeclaration = {
   readonly profile: string;
   readonly definition: ProfileConfigProfile;
 };
-
-function profileNamesInSourceOrder(source: string): readonly string[] {
-  const root = parseTree(source, [], { allowTrailingComma: true });
-  const profilesProperty = root?.children?.find(
-    (property) => property.children?.[0]?.value === "profiles",
-  );
-  const profiles = profilesProperty?.children?.[1];
-  if (profiles?.type !== "object") return [];
-  return (
-    profiles.children?.flatMap((property) => {
-      const name = property.children?.[0];
-      return name?.type === "string" && typeof name.value === "string"
-        ? [name.value]
-        : [];
-    }) ?? []
-  );
-}
 
 /** Return complete validated declarations in source order. */
 export function loadRawProfileDeclarations({
@@ -371,21 +411,11 @@ export function loadRawProfileDeclarations({
     );
   }
   try {
-    const errors: ParseError[] = [];
-    const parsed: unknown = parse({
+    const { document: parsed, profileNames } = parseProfileSource({
       source,
-      errors,
-      options: { allowTrailingComma: true },
+      configPath,
     });
-    const validationError =
-      errors.length > 0
-        ? undefined
-        : Value.Errors(profileConfigFileSchema, parsed)[0];
-    if (errors.length > 0)
-      throw new ProfileConfigMalformedError(
-        configPath,
-        `JSONC parse error: ${errors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
-      );
+    const validationError = Value.Errors(profileConfigFileSchema, parsed)[0];
     if (validationError || !isProfileConfigFile(parsed))
       throw new ProfileConfigSchemaInvalidError(
         configPath,
@@ -394,7 +424,7 @@ export function loadRawProfileDeclarations({
           : "schema validation failed",
       );
     const declarations: RawProfileDeclaration[] = [];
-    for (const profile of profileNamesInSourceOrder(source)) {
+    for (const profile of profileNames) {
       const definition = parsed.profiles[profile];
       if (definition.directoryGlobs !== undefined) {
         const result = validateDirectoryGlobs(definition.directoryGlobs);
@@ -519,17 +549,10 @@ export function loadProfileConfigSnapshot({
       declarations: [],
       directoryGlobDeclarations: [],
     };
-  const errors: ParseError[] = [];
-  const parsed: unknown = parse({
+  const { document: parsed, profileNames } = parseProfileSource({
     source,
-    errors,
-    options: { allowTrailingComma: true },
+    configPath,
   });
-  if (errors.length > 0)
-    throw new ProfileConfigMalformedError(
-      configPath,
-      `JSONC parse error: ${errors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
-    );
   const config = loadProfileConfigSource({
     runtimeInputs,
     configPath,
@@ -537,12 +560,12 @@ export function loadProfileConfigSnapshot({
     parsedSource: parsed,
     lintConflicts,
   });
-  if (errors.length > 0 || !isProfileConfigFile(parsed))
+  if (!isProfileConfigFile(parsed))
     throw new ProfileConfigMalformedError(
       configPath,
       "configuration changed while loading snapshot",
     );
-  const declarations = profileNamesInSourceOrder(source).map((profile) => ({
+  const declarations = profileNames.map((profile) => ({
     profile,
     definition: parsed.profiles[profile],
   }));
@@ -625,18 +648,8 @@ export function loadProfileConfigSource({
   readonly lintConflicts?: boolean;
 }): PolicyConfig {
   try {
-    const errors: ParseError[] = [];
     const parsed: unknown =
-      parsedSource ??
-      parse({ source, errors, options: { allowTrailingComma: true } });
-    if (errors.length > 0) {
-      throw new ProfileConfigMalformedError(
-        configPath,
-        `JSONC parse error: ${errors
-          .map((error) => printParseErrorCode(error.error))
-          .join(", ")}`,
-      );
-    }
+      parsedSource ?? parseProfileSource({ source, configPath }).document;
 
     // An older or newer schema version fails closed with its own diagnostic
     // before shape validation, which would only report the version key (D22).
@@ -712,8 +725,17 @@ export function loadProfileConfigSource({
 
     // TypeBox checks the shape, while directoryGlobs has additional semantic
     // constraints shared by directory selection and authoring.
+    let globCharacters = 0;
+    const { directoryGlobCharacters } = profileResolutionLimits;
     for (const [profileName, definition] of Object.entries(parsed.profiles)) {
       if (definition.directoryGlobs === undefined) continue;
+      globCharacters += definition.directoryGlobs.join("").length;
+      if (globCharacters > directoryGlobCharacters)
+        throwProfileConfigError(
+          configPath,
+          `Profile '${profileName}': the directory globs of the profiles so far hold more than ${directoryGlobCharacters} characters together. Declare fewer or shorter ones`,
+          `/profiles/${pointerSegment({ key: profileName })}/directoryGlobs`,
+        );
       const validation = validateDirectoryGlobs(definition.directoryGlobs);
       if (!validation.valid) {
         throwProfileConfigError(
@@ -738,6 +760,56 @@ export function loadProfileConfigSource({
         Partial<Record<RuntimeRequirementName, readonly string[]>>
       >;
     };
+    /** `entries` is at least what `policy` holds: see `policyEntries`. */
+    type CountedFragment = ResolvedFragment & { readonly entries: number };
+
+    let resolvedEntries = 0;
+    let mergedEntries = 0;
+    /**
+     * Refuse the file if `profile` would pass a limit by holding `entries`,
+     * or by copying them `copies` times.
+     */
+    const chargeCopy = ({
+      profile,
+      entries,
+      protectedRules = 0,
+      copies = 1,
+    }: {
+      readonly profile: string;
+      readonly entries: number;
+      /** How many of the entries are protected-path rules, if any are added. */
+      readonly protectedRules?: number;
+      readonly copies?: number;
+    }): void => {
+      const {
+        profileEntries: perProfile,
+        profileProtectedRules,
+        ...inAll
+      } = profileResolutionLimits;
+      // It may inherit nothing, so this points at the whole profile.
+      const refuse = (reason: string): never =>
+        throwProfileConfigError(
+          configPath,
+          `Profile '${profile}': ${reason}. Declare or inherit less, and each thing once`,
+          `/profiles/${pointerSegment({ key: profile })}`,
+        );
+      // Empty merges are work too.
+      mergedEntries += (entries + 1) * copies;
+      if (entries > perProfile)
+        refuse(`it resolves to more than ${perProfile} rules and paths`);
+      if (protectedRules > profileProtectedRules)
+        refuse(
+          `it resolves to more than ${profileProtectedRules} protected-path rules`,
+        );
+      if (resolvedEntries + entries > inAll.resolvedEntries)
+        refuse(
+          `the profiles together resolve to more than ${inAll.resolvedEntries} rules and paths`,
+        );
+      if (mergedEntries > inAll.mergedEntries)
+        refuse(
+          `resolving the profiles copies more than ${inAll.mergedEntries} rules and paths`,
+        );
+    };
 
     const emptyRuntime = {
       implicitAskDecision: "ask",
@@ -745,14 +817,20 @@ export function loadProfileConfigSource({
       ruleSets: [],
       provenance: {},
     } as const satisfies Omit<ResolvedFragment, "policy">;
-    const resolvedUsers = new Map<string, ResolvedProfile>();
+    const resolvedUsers = new Map<
+      string,
+      { readonly resolved: ResolvedProfile; readonly entries: number }
+    >();
     const resolving = new Set<string>();
 
     const fragmentFromResolved = ({
       resolved,
+      entries,
     }: {
       readonly resolved: ResolvedProfile;
-    }): ResolvedFragment => ({
+      readonly entries: number;
+    }): CountedFragment => ({
+      entries,
       policy: resolved.policy,
       implicitAskDecision: resolved.runtime.implicitAskDecision,
       requirements: resolved.runtime.requirements,
@@ -761,12 +839,23 @@ export function loadProfileConfigSource({
     });
 
     const mergeFragments = ({
+      profile,
       base,
       override,
     }: {
-      readonly base: ResolvedFragment;
-      readonly override: ResolvedFragment;
-    }): ResolvedFragment => {
+      /** The profile being resolved. */
+      readonly profile: string;
+      readonly base: CountedFragment;
+      readonly override: CountedFragment;
+    }): CountedFragment => {
+      const entries = base.entries + override.entries;
+      chargeCopy({
+        profile,
+        entries,
+        protectedRules:
+          (base.policy.protectedPathRules?.length ?? 0) +
+          (override.policy.protectedPathRules?.length ?? 0),
+      });
       const requirements = [
         ...new Set([...base.requirements, ...override.requirements]),
       ];
@@ -783,6 +872,7 @@ export function loadProfileConfigSource({
         ),
       });
       return {
+        entries,
         policy: extendProfile(base.policy, override.policy),
         // Rule/profile fragments with the default ASK posture do not erase an
         // inherited transform. A transformed parent does propagate its
@@ -798,25 +888,31 @@ export function loadProfileConfigSource({
     };
 
     const applyTransforms = ({
+      profile,
       fragment,
-      transforms,
+      transforms = [],
     }: {
-      readonly fragment: ResolvedFragment;
+      /** The profile being resolved. */
+      readonly profile: string;
+      readonly fragment: CountedFragment;
       readonly transforms: readonly ProfileTransformName[] | undefined;
-    }): ResolvedFragment => ({
-      ...fragment,
-      implicitAskDecision:
-        transforms && transforms.length > 0
-          ? applyImplicitAskTransforms({
-              decision: fragment.implicitAskDecision,
-              transforms,
-            })
-          : fragment.implicitAskDecision,
-      policy:
-        transforms && transforms.length > 0
-          ? applyPolicyTransforms(fragment.policy, transforms)
-          : fragment.policy,
-    });
+    }): CountedFragment => {
+      if (transforms.length === 0) return fragment;
+      // Each transform copies every rule.
+      chargeCopy({
+        profile,
+        entries: fragment.entries,
+        copies: transforms.length,
+      });
+      return {
+        ...fragment,
+        implicitAskDecision: applyImplicitAskTransforms({
+          decision: fragment.implicitAskDecision,
+          transforms,
+        }),
+        policy: applyPolicyTransforms(fragment.policy, transforms),
+      };
+    };
 
     const resolveProfile = ({
       target,
@@ -824,7 +920,7 @@ export function loadProfileConfigSource({
     }: {
       readonly target: string;
       readonly referrer?: string;
-    }): ResolvedFragment => {
+    }): CountedFragment => {
       if (hasPolicyReferencePrefix({ name: target, kind: "transform" })) {
         throwProfileConfigError(
           configPath,
@@ -841,7 +937,10 @@ export function loadProfileConfigSource({
             `/profiles/${referrer}/extends`,
           );
         }
-        return fragmentFromResolved({ resolved: builtin });
+        return fragmentFromResolved({
+          resolved: builtin,
+          entries: policyEntries({ policy: builtin.policy }),
+        });
       }
       const shippedName = findRuleSetName({ value: target });
       if (shippedName) {
@@ -850,6 +949,7 @@ export function loadProfileConfigSource({
           name: shippedName,
         });
         return {
+          entries: policyEntries({ policy: definition.policy }),
           policy: definition.policy,
           implicitAskDecision: "ask",
           requirements: definition.runtimeRequirements,
@@ -886,12 +986,15 @@ export function loadProfileConfigSource({
             `/profiles/${referrer}/extends`,
           );
         }
-        return { policy: customRuleSet, ...emptyRuntime };
+        return {
+          entries: policyEntries({ policy: customRuleSet }),
+          policy: customRuleSet,
+          ...emptyRuntime,
+        };
       }
 
       const cachedProfile = resolvedUsers.get(target);
-      if (cachedProfile)
-        return fragmentFromResolved({ resolved: cachedProfile });
+      if (cachedProfile) return fragmentFromResolved(cachedProfile);
 
       const definition = Object.hasOwn(userDefinitions, target)
         ? userDefinitions[target]
@@ -927,20 +1030,31 @@ export function loadProfileConfigSource({
         ...override
       } = definition;
       void rawDirectoryGlobs;
-      let resolved: ResolvedFragment = {
+      let resolved: CountedFragment = {
+        entries: 0,
         policy: {},
         ...emptyRuntime,
       };
       for (const parent of parents) {
         resolved = mergeFragments({
+          profile: target,
           base: resolved,
           override: resolveProfile({ target: parent, referrer: target }),
         });
       }
-      resolved = applyTransforms({ fragment: resolved, transforms });
+      resolved = applyTransforms({
+        profile: target,
+        fragment: resolved,
+        transforms,
+      });
       resolved = mergeFragments({
+        profile: target,
         base: resolved,
-        override: { policy: override, ...emptyRuntime },
+        override: {
+          entries: policyEntries({ policy: override }),
+          policy: override,
+          ...emptyRuntime,
+        },
       });
 
       let policy: ReturnType<typeof parseProfilePolicy>;
@@ -948,13 +1062,10 @@ export function loadProfileConfigSource({
         policy = parseProfilePolicy({ unverifiedPolicy: resolved.policy });
       } catch (error) {
         if (!(error instanceof PolicySchemaValidationError)) throw error;
-        const profilePointer = target
-          .replaceAll("~", "~0")
-          .replaceAll("/", "~1");
         throwProfileConfigError(
           configPath,
           `Profile '${target}': ${error.message}`,
-          `/profiles/${profilePointer}${error.instancePath}`,
+          `/profiles/${pointerSegment({ key: target })}${error.instancePath}`,
         );
       }
       const finalized = finalizeResolvedProfile({
@@ -966,16 +1077,20 @@ export function loadProfileConfigSource({
           provenance: resolved.provenance,
         },
       });
-      resolvedUsers.set(target, finalized);
+      const kept = { resolved: finalized, entries: resolved.entries };
+      resolvedUsers.set(target, kept);
+      resolvedEntries += kept.entries;
       resolving.delete(target);
-      return fragmentFromResolved({ resolved: finalized });
+      return fragmentFromResolved(kept);
     };
 
     for (const name of Object.keys(userDefinitions)) {
       resolveProfile({ target: name });
     }
 
-    const resolvedUserProfiles = Object.fromEntries(resolvedUsers);
+    const resolvedUserProfiles = Object.fromEntries(
+      Array.from(resolvedUsers, ([name, { resolved }]) => [name, resolved]),
+    );
     const profiles: Record<string, ResolvedProfile> = {
       ...builtins,
       ...resolvedUserProfiles,
@@ -1207,17 +1322,7 @@ function readMutationSource({
     );
   }
   try {
-    const errors: ParseError[] = [];
-    const parsed: unknown = parse({
-      source,
-      errors,
-      options: { allowTrailingComma: true },
-    });
-    if (errors.length > 0)
-      throw new ProfileConfigMalformedError(
-        configPath,
-        `JSONC parse error: ${errors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
-      );
+    const { document: parsed } = parseProfileSource({ source, configPath });
     if (typeof parsed !== "object" || parsed === null)
       throw new ProfileConfigMalformedError(
         configPath,
@@ -1773,11 +1878,7 @@ function prepareAuthoringDeclarationCandidate({
           source: sourceOverride,
           revision: profileSourceRevision({ source: sourceOverride }),
         };
-  const parsed: unknown = parse({
-    source,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document: parsed } = parseProfileSource({ source, configPath });
   if (
     !isMutationDocument(parsed) ||
     !Object.hasOwn(parsed.profiles, options.profile)
@@ -1805,10 +1906,9 @@ function prepareAuthoringDeclarationCandidate({
       apply("sandbox", serialized);
       return;
     }
-    const currentDocument: unknown = parse({
+    const { document: currentDocument } = parseProfileSource({
       source: updated,
-      errors: [],
-      options: { allowTrailingComma: true },
+      configPath,
     });
     const currentProfile = isRecord(currentDocument)
       ? currentDocument.profiles
@@ -1851,10 +1951,9 @@ function prepareAuthoringDeclarationCandidate({
     });
     if (serialized === undefined) apply("directoryGlobs", undefined);
     else {
-      const current: unknown = parse({
+      const { document: current } = parseProfileSource({
         source: updated,
-        errors: [],
-        options: { allowTrailingComma: true },
+        configPath,
       });
       const profile = isRecord(current) ? current.profiles : undefined;
       const definition = isRecord(profile)
@@ -1885,10 +1984,9 @@ function prepareAuthoringDeclarationCandidate({
       options.edit.toolPathArguments.mode === "set"
         ? options.edit.toolPathArguments.value
         : undefined;
-    const current: unknown = parse({
+    const { document: current } = parseProfileSource({
       source: updated,
-      errors: [],
-      options: { allowTrailingComma: true },
+      configPath,
     });
     const profiles = isRecord(current) ? current.profiles : undefined;
     const definition = isRecord(profiles)
@@ -1904,10 +2002,9 @@ function prepareAuthoringDeclarationCandidate({
   const existingRuleArray = (
     location: readonly string[],
   ): readonly Record<string, unknown>[] => {
-    const current: unknown = parse({
+    const { document: current } = parseProfileSource({
       source: updated,
-      errors: [],
-      options: { allowTrailingComma: true },
+      configPath,
     });
     const value = location.reduce<unknown>(
       (parent, key) =>
@@ -1937,11 +2034,10 @@ function prepareAuthoringDeclarationCandidate({
     // an absent explicit-empty declaration directly, rather than silently
     // treating it as equivalent to omission. Walk only own data properties so
     // names such as "__proto__" cannot resolve through Object.prototype.
-    let current: unknown = parse({
+    let current: unknown = parseProfileSource({
       source: updated,
-      errors: [],
-      options: { allowTrailingComma: true },
-    });
+      configPath,
+    }).document;
     let declared = true;
     for (const key of destination) {
       if (!isRecord(current) || !Object.hasOwn(current, key)) {
@@ -1999,10 +2095,9 @@ function prepareAuthoringDeclarationCandidate({
         ([name]) => name !== "bash",
       ),
     );
-    const currentDocument: unknown = parse({
+    const { document: currentDocument } = parseProfileSource({
       source: updated,
-      errors: [],
-      options: { allowTrailingComma: true },
+      configPath,
     });
     const currentProfile = isRecord(currentDocument)
       ? currentDocument.profiles
@@ -2135,11 +2230,7 @@ function prepareAuthoringGeneralCandidate({
           source: sourceOverride,
           revision: profileSourceRevision({ source: sourceOverride }),
         };
-  const parsed: unknown = parse({
-    source,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document: parsed } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(parsed))
     throw new ProfileConfigLoadError(
       configPath,
@@ -2380,11 +2471,7 @@ function profileDefinitionFromDocument({
   readonly profile: string;
   readonly configPath: string;
 }): Record<string, unknown> {
-  const document: unknown = parse({
-    source,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(document))
     throw new ProfileConfigLoadError(
       configPath,
@@ -2563,11 +2650,7 @@ export function validateProfileAuthoringCommit({
     configPath: requestedConfigPath,
   });
   const { source, revision } = readMutationSource({ configPath });
-  const parsed: unknown = parse({
-    source,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document: parsed } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(parsed))
     throw new ProfileConfigLoadError(
       configPath,
@@ -2692,10 +2775,9 @@ export function validateProfileAuthoringCommit({
     }).updated;
   }
 
-  const candidateDocument: unknown = parse({
+  const { document: candidateDocument } = parseProfileSource({
     source: updated,
-    errors: [],
-    options: { allowTrailingComma: true },
+    configPath,
   });
   for (const error of Value.Errors(
     profileConfigFileSchema,
@@ -3063,11 +3145,7 @@ function prepareProfileRuleChanges(
           source: options.sourceOverride,
           revision: profileSourceRevision({ source: options.sourceOverride }),
         };
-  const parsed: unknown = parse({
-    source,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document: parsed } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(parsed))
     throw new ProfileConfigLoadError(
       configPath,
@@ -3081,11 +3159,7 @@ function prepareProfileRuleChanges(
     );
   const profilePath = ["profiles", options.target.profile];
   let updated = source;
-  const document: unknown = parse({
-    source: updated,
-    errors: [],
-    options: { allowTrailingComma: true },
-  });
+  const { document } = parseProfileSource({ source: updated, configPath });
   const locationFor = (kind: RuleKind): Array<string | number> =>
     kind === "bash"
       ? [...profilePath, "tools", "bash"]
@@ -3287,17 +3361,7 @@ function sourceWithCustomToolRules({
   AppendCustomToolRulesRequest,
   "configPath" | "profile" | "toolName" | "rules"
 > & { readonly source: string }): string {
-  const parseErrors: ParseError[] = [];
-  const parsed: unknown = parse({
-    source,
-    errors: parseErrors,
-    options: { allowTrailingComma: true },
-  });
-  if (parseErrors.length > 0)
-    throw new ProfileConfigMalformedError(
-      configPath,
-      `JSONC parse error: ${parseErrors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
-    );
+  const { document: parsed } = parseProfileSource({ source, configPath });
   // All mutation inputs cross the same TypeBox schema boundary as the
   // loader before individual JSON values are inspected below.
   let validatedConfig: ProfileConfigFile;

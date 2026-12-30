@@ -170,7 +170,7 @@
         "event": { "type": "string", "const": "approver.snapshot" },
         "data": {
           "type": "object",
-          "required": ["asks", "sessions"],
+          "required": ["asks", "sessions", "store"],
           "properties": {
             "asks": {
               "type": "array",
@@ -449,12 +449,91 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "store": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status", "revision"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" },
+                    "revision": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "manifest_invalid",
+                        "manifest_future_version",
+                        "source_unreadable",
+                        "source_unmanaged",
+                        "source_missing",
+                        "source_changed"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "additionalProperties": false
         }
       },
       "title": "approver.snapshot",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "store.changed" },
+        "data": {
+          "type": "object",
+          "required": ["store"],
+          "properties": {
+            "store": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status", "revision"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" },
+                    "revision": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "manifest_invalid",
+                        "manifest_future_version",
+                        "source_unreadable",
+                        "source_unmanaged",
+                        "source_missing",
+                        "source_changed"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.changed",
       "additionalProperties": false
     },
     {

@@ -1,22 +1,9 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  AuditLogError,
-  openAuditLog,
-  readAuditLog,
-  type AuditLog,
-} from "../daemon/auditLog";
-import { openGuardStore } from "../daemon/guardStore";
-import { defaultLimits } from "../daemon/limits";
-import { ensurePrivateDirectory } from "../daemon/runDirectory";
-import {
-  applyProfileRuleChanges,
-  profileSourceRevision,
-} from "../modules/core.lib";
-import { guardLayoutFor } from "../modules/guardLayout";
-import { piRuntimeInputs } from "../modules/piRuntimeInputs";
-import { newEpoch } from "../modules/protocol.lib";
-import { makeStateRoot } from "./support/devDaemon";
+import { AuditLogError, type AuditLog } from "../daemon/auditLog";
+import { profileSourceRevision } from "../modules/core.lib";
+import { auditedStore } from "./support/auditedStore";
+import { attestation, restoreInto } from "./support/storeReplacement";
 import { thrownBy } from "./support/thrownBy";
 
 // D21, D31: the store records its own transitions in the audit log. Real
@@ -32,61 +19,17 @@ const importedSource = `{
 }
 `;
 const externalEdit = `${importedSource}// edited outside Guard\n`;
-const runtimeInputs = piRuntimeInputs({});
 
-const stateRoots: string[] = [];
-const logs: AuditLog[] = [];
+const directories: string[] = [];
+const audits: AuditLog[] = [];
 
 afterEach(() => {
-  for (const log of logs.splice(0)) log.close();
-  for (const stateRoot of stateRoots.splice(0))
-    fs.rmSync(stateRoot, { recursive: true, force: true });
+  for (const audit of audits.splice(0)) audit.close();
+  for (const directory of directories.splice(0))
+    fs.rmSync(directory, { recursive: true, force: true });
 });
 
-function newStore() {
-  const stateRoot = makeStateRoot();
-  stateRoots.push(stateRoot);
-  const layout = guardLayoutFor({ stateRoot });
-  for (const directory of [
-    layout.storeDirectory,
-    layout.stateDirectory,
-    layout.auditDirectory,
-  ])
-    ensurePrivateDirectory({ directory });
-  const audit = openAuditLog({
-    directory: layout.auditDirectory,
-    epoch: newEpoch(),
-    segmentBytes: defaultLimits.auditSegmentBytes,
-    segmentCount: defaultLimits.auditSegments,
-  });
-  logs.push(audit);
-  const store = openGuardStore({ stateRoot, limits: defaultLimits, audit });
-  /** The records so far. */
-  const records = () => {
-    const read = readAuditLog({ directory: layout.auditDirectory });
-    expect(read.problems).toEqual([]);
-    return read.records;
-  };
-  const importSource = ({ source }: { readonly source: string }) =>
-    store.replaceFromImport({
-      source,
-      runtimeInputs,
-      expectedState: store.state(),
-    });
-  /** Commit a bash rule through the store's real commit path. */
-  const commitRule = ({ pattern }: { readonly pattern: string }) =>
-    store.commit({
-      apply: ({ configPath, writer }) =>
-        applyProfileRuleChanges({
-          writer,
-          runtimeInputs,
-          configPath,
-          target: { mode: "update", profile: builder },
-          changes: [{ kind: "bash", pattern, decision: "allow" }],
-        }),
-    });
-  return { layout, store, audit, records, importSource, commitRule };
-}
+const newStore = () => auditedStore({ directories, audits, profile: builder });
 
 type StoreFiles = ReturnType<typeof newStore>["layout"];
 
@@ -193,13 +136,12 @@ describe("store audit records", () => {
     const { store, importSource, records } = newStore();
     importSource({ source: importedSource });
     importSource({ source: externalEdit });
-    store.restoreBackup({
-      runtimeInputs,
-      expectedState: store.state(),
-    });
+    restoreInto({ store });
     expect(records().at(-1)).toMatchObject({
       kind: "store.restored",
       revision: profileSourceRevision({ source: importedSource }),
+      attestation: attestation.kind,
+      replacedRevision: profileSourceRevision({ source: externalEdit }),
     });
   });
 });

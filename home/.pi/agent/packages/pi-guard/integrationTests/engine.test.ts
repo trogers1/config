@@ -22,6 +22,7 @@ import {
   type Approver,
   type AskRequest,
   type OperationApprover,
+  type PromptFileFailurePolicy,
   type SandboxPort,
   type SessionEngine,
   type SessionHost,
@@ -118,12 +119,14 @@ function startEngine({
   hostOverrides = {},
   sessionRuntime = runtime,
   onSourceChange = "keep-active",
+  onPromptFileFailure = { kind: "fail" },
 }: {
   readonly shellExecutorOwned?: boolean;
   /** The session's runtime inputs; this file's fixture runtime by default. */
   readonly sessionRuntime?: RuntimeInputs;
   readonly subagentProfile?: string;
   readonly onSourceChange?: SourceChangePolicy;
+  readonly onPromptFileFailure?: PromptFileFailurePolicy;
   /** Replaces the no-op host members, e.g. to record publishes. */
   readonly hostOverrides?: Partial<SessionHost>;
   readonly readStartupProfileRequest?: Parameters<
@@ -149,6 +152,7 @@ function startEngine({
     initialPosture: undefined,
     readStartupProfileRequest,
     packageRoot: root,
+    onPromptFileFailure,
     host,
     sandbox,
   });
@@ -1130,6 +1134,25 @@ describe("session engine prompt section", () => {
     await expect(section).rejects.toThrow(
       `Profile '${promptedProfileName}' prompt file`,
     );
+  });
+
+  it("fails, reporting nothing, on an error before the prompt file is read, even for a host told of unavailable prompt files", async () => {
+    const failure = new Error("The sandbox port failed");
+    const reported: unknown[] = [];
+    const { engine } = startEngine({
+      sandbox: { ...sandboxPort, resolve: () => Promise.reject(failure) },
+      onPromptFileFailure: {
+        kind: "say-unavailable",
+        report: ({ error }) => {
+          reported.push(error);
+        },
+      },
+    });
+
+    await expect(engine.promptSection({ surface: surface() })).rejects.toBe(
+      failure,
+    );
+    expect(reported).toEqual([]);
   });
 });
 

@@ -35,14 +35,26 @@ export function fsyncDirectory({
   }
 }
 
-/** Replace `filePath` with `content`, durably and with a private mode. */
-export function writeFileDurably({
+/** New content for a file, flushed beside it and not yet in its place. */
+export type StagedFile = {
+  /** Rename it over its target, and flush the directory. */
+  readonly publish: () => void;
+  /** Remove it, if it was not published. */
+  readonly discard: () => void;
+};
+
+/**
+ * Write and flush `content` to an exclusive temporary file beside `filePath`,
+ * so a full disk fails here, before the target is touched. The caller
+ * publishes or discards it.
+ */
+export function stageFile({
   filePath,
   content,
 }: {
   readonly filePath: string;
   readonly content: string | Uint8Array;
-}): void {
+}): StagedFile {
   const temporaryPath = `${filePath}.${randomBytes(temporarySuffixBytes).toString("hex")}${temporarySuffix}`;
   // O_EXCL and O_NOFOLLOW: never write through something planted at the path.
   const descriptor = fs.openSync(
@@ -62,10 +74,40 @@ export function writeFileDurably({
     } finally {
       fs.closeSync(descriptor);
     }
-    fs.renameSync(temporaryPath, filePath);
   } catch (error) {
     fs.rmSync(temporaryPath, { force: true });
     throw error;
   }
-  fsyncDirectory({ directory: path.dirname(filePath) });
+  return {
+    publish: () => {
+      fs.renameSync(temporaryPath, filePath);
+      fsyncDirectory({ directory: path.dirname(filePath) });
+    },
+    discard: () => fs.rmSync(temporaryPath, { force: true }),
+  };
+}
+
+/** Put a staged file in its place, or remove it when that fails. */
+export function publishOrDiscard({
+  staged,
+}: {
+  readonly staged: StagedFile;
+}): void {
+  try {
+    staged.publish();
+  } catch (error) {
+    staged.discard();
+    throw error;
+  }
+}
+
+/** Replace `filePath` with `content`, durably and with a private mode. */
+export function writeFileDurably({
+  filePath,
+  content,
+}: {
+  readonly filePath: string;
+  readonly content: string | Uint8Array;
+}): void {
+  publishOrDiscard({ staged: stageFile({ filePath, content }) });
 }

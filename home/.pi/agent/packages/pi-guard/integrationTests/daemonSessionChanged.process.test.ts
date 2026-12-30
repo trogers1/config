@@ -7,6 +7,7 @@ import {
   type RequestMessage,
 } from "../modules/protocol.lib";
 import { parseOrThrow } from "../modules/policyHelpers";
+import { storeChanged, usableStatus } from "./support/auditedStore";
 import { nextMessage, type DaemonClient } from "./support/daemonClient";
 import {
   connect,
@@ -107,10 +108,9 @@ function approverFrame({ approver }: { readonly approver: DaemonClient }) {
 
 /** Import a store whose team profile is selected at the daemon's state root. */
 function teamAtStateRoot({ target }: { readonly target: DevDaemon }) {
-  importSource({
-    stateRoot: target.stateRoot,
-    source: teamPolicySource({ directory: target.stateRoot }),
-  });
+  const source = teamPolicySource({ directory: target.stateRoot });
+  importSource({ stateRoot: target.stateRoot, source });
+  return { source };
 }
 
 describe("a session's posture change", () => {
@@ -203,7 +203,7 @@ describe("a root session's profile change after a store change", () => {
       const { approver, adapter, sessionId } = await registeredWithApprover({
         target,
       });
-      teamAtStateRoot({ target });
+      const { source } = teamAtStateRoot({ target });
 
       const [changed, answer] = await sendAndRead({
         adapter,
@@ -217,6 +217,9 @@ describe("a root session's profile change after a store change", () => {
         data: { profile: teamProfile, posture: null },
       });
       expect(answer).toMatchObject({ type: "response", ok: true });
+      expect(await approverFrame({ approver })).toStrictEqual(
+        storeChanged({ store: usableStatus({ source }) }),
+      );
       expect(await approverFrame({ approver })).toMatchObject({
         event: "session.updated",
         data: { session: { sessionId, profile: teamProfile } },
@@ -236,7 +239,7 @@ describe("a root session's profile change after a store change", () => {
     const { approver, adapter, sessionId } = await registeredWithApprover({
       target,
     });
-    teamAtStateRoot({ target });
+    const { source } = teamAtStateRoot({ target });
 
     const [changed, answer] = await sendAndRead({
       adapter,
@@ -247,6 +250,9 @@ describe("a root session's profile change after a store change", () => {
       count: 2,
     });
 
+    expect(await approverFrame({ approver })).toStrictEqual(
+      storeChanged({ store: usableStatus({ source }) }),
+    );
     expect(await approverFrame({ approver })).toMatchObject({
       event: "session.updated",
       data: { session: { sessionId, profile: teamProfile } },

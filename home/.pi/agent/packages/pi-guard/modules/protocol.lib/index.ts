@@ -24,8 +24,14 @@ export {
   maxStartupCwdLength,
   protocolSockets,
   sessionPostureSchema,
+  storeFailureCodeSchema,
+  storeFailureCodes,
+  type Attestation,
   type ProtocolRole,
   type ProtocolSocket,
+  type ReplacedSource,
+  type StoreFailureCode,
+  type StoreStatus,
 } from "./values";
 export {
   methodNames,

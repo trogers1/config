@@ -6,3 +6,14 @@ export function isErrnoError(
     error instanceof Error && "code" in error && typeof error.code === "string"
   );
 }
+
+/** True for a system error that refused access, whatever refused it. */
+export function isPermissionError({
+  error,
+}: {
+  readonly error: unknown;
+}): boolean {
+  return (
+    isErrnoError(error) && (error.code === "EACCES" || error.code === "EPERM")
+  );
+}

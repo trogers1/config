@@ -1,4 +1,5 @@
 import { expandHome } from "./canonicalPath";
+import { isErrnoError } from "./errno";
 import fs from "node:fs";
 import path from "node:path";
 import type { RuntimeInputs } from "./runtimeInputs";
@@ -18,30 +19,44 @@ export type CreatedPromptFile = {
   readonly inode: number;
 };
 
+/**
+ * A profile's prompt file cannot be used: missing, not a regular file,
+ * oversized, not UTF-8 or unreadable. Any other error is not the file's.
+ */
+export class ProfilePromptFileError extends Error {
+  constructor({
+    message,
+    cause,
+  }: {
+    readonly message: string;
+    readonly cause?: unknown;
+  }) {
+    super(message, { cause });
+    this.name = "ProfilePromptFileError";
+  }
+}
+
 function promptFileError({
   profile,
   resolvedPath,
   detail,
+  cause,
 }: {
   readonly profile: string;
   readonly resolvedPath: string;
   readonly detail: string;
-}): Error {
-  return new Error(
-    `Profile '${profile}' prompt file '${resolvedPath}' ${detail}`,
-  );
+  readonly cause?: unknown;
+}): ProfilePromptFileError {
+  return new ProfilePromptFileError({
+    message: `Profile '${profile}' prompt file '${resolvedPath}' ${detail}`,
+    cause,
+  });
 }
 
-class MissingPromptFileError extends Error {}
+class MissingPromptFileError extends ProfilePromptFileError {}
 
 function errorDetail({ error }: { readonly error: unknown }): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function errorCode({ error }: { readonly error: unknown }): unknown {
-  return typeof error === "object" && error !== null && "code" in error
-    ? Reflect.get(error, "code")
-    : undefined;
 }
 
 export function resolveUserPromptFilePath({
@@ -73,16 +88,20 @@ function readVerifiedPromptFile({
       fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
     );
   } catch (error) {
+    const missing = isErrnoError(error) && error.code === "ENOENT";
     const failure = promptFileError({
       profile,
       resolvedPath,
-      detail:
-        errorCode({ error }) === "ENOENT"
-          ? "does not exist"
-          : `is not readable: ${errorDetail({ error })}`,
+      detail: missing
+        ? "does not exist"
+        : `is not readable: ${errorDetail({ error })}`,
+      cause: error,
     });
-    if (errorCode({ error }) === "ENOENT")
-      throw new MissingPromptFileError(failure.message);
+    if (missing)
+      throw new MissingPromptFileError({
+        message: failure.message,
+        cause: error,
+      });
     throw failure;
   }
   try {
@@ -131,11 +150,14 @@ function readVerifiedPromptFile({
       });
     }
   } catch (error) {
-    if (error instanceof Error) throw error;
+    if (error instanceof ProfilePromptFileError) throw error;
+    // Neither the file's nor a system error on it: a bug, thrown as it is.
+    if (error instanceof Error && !isErrnoError(error)) throw error;
     throw promptFileError({
       profile,
       resolvedPath,
       detail: `is not readable: ${errorDetail({ error })}`,
+      cause: error,
     });
   } finally {
     fs.closeSync(descriptor);
@@ -211,7 +233,7 @@ export function createMissingPromptFile({
       promptFileCreationMode,
     );
   } catch (error) {
-    if (errorCode({ error }) === "EEXIST") {
+    if (isErrnoError(error) && error.code === "EEXIST") {
       existingPromptFile({
         profile,
         declaredPath: validation.declaredPath,

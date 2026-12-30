@@ -2,9 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { promptFileUnavailableCode } from "../daemon/sessionEngine";
 import { searchToolBlockedReason, type Operation } from "../modules/core.lib";
 import { guardPromptLines } from "../modules/engine.lib";
 import { guardLayoutFor } from "../modules/guardLayout";
+import { maximumPromptFileBytes } from "../modules/profilePromptFile";
 import { type RequestMessage } from "../modules/protocol.lib";
 import { request, type DaemonClient } from "./support/daemonClient";
 import {
@@ -15,6 +17,7 @@ import {
   teamProfile,
   type DevDaemon,
 } from "./support/devDaemon";
+import { eventually } from "./support/eventually";
 import { requestMessage } from "./support/protocolSamples";
 
 // `session.prompt` and `session.explain` through the real daemon process,
@@ -25,7 +28,12 @@ import { requestMessage } from "./support/protocolSamples";
 type SentRequest =
   | RequestMessage<"session.register">
   | RequestMessage<"session.prompt">
-  | RequestMessage<"session.explain">;
+  | RequestMessage<"session.explain">
+  | RequestMessage<"call.request">;
+
+/** The profile's prompt file in a session's project, and its text. */
+const promptFileName = "team.md";
+const guidance = "The team's own guidance.";
 
 let daemon: DevDaemon;
 const directories: string[] = [];
@@ -54,13 +62,18 @@ const ask = ({
   readonly message: SentRequest;
 }) => request({ client, role: "adapter", message });
 
-/** A session registered on a fresh connection, in a project the team profile covers. */
-async function teamSession() {
+/**
+ * A session registered on a fresh connection, in a project the team profile
+ * covers; the profile declares `promptFile` when one is given.
+ */
+async function teamSession({
+  promptFile,
+}: { readonly promptFile?: string } = {}) {
   daemon = await startTestDaemon();
   const project = projectDirectory();
   importSource({
     stateRoot: daemon.stateRoot,
-    source: teamPolicySource({ directory: project }),
+    source: teamPolicySource({ directory: project, promptFile }),
   });
   const client = await adapter();
   const sample = requestMessage({ method: "session.register", requestId: 0 });
@@ -121,6 +134,104 @@ describe("session.prompt", () => {
     );
     expect(searchTool).toBe(guardPromptLines.searchTool);
     expect(sandbox).toContain("kernel sandbox (guard-exec)");
+  });
+
+  it.each<{
+    readonly problem: string;
+    readonly breakFile: (options: { readonly promptFile: string }) => void;
+  }>([
+    {
+      problem: "missing",
+      breakFile: ({ promptFile }) => fs.rmSync(promptFile),
+    },
+    {
+      problem: "oversized",
+      breakFile: ({ promptFile }) =>
+        fs.writeFileSync(promptFile, "x".repeat(maximumPromptFileBytes + 1)),
+    },
+    {
+      problem: "not UTF-8",
+      breakFile: ({ promptFile }) =>
+        fs.writeFileSync(promptFile, Buffer.from([0xff])),
+    },
+    {
+      problem: "unreadable",
+      breakFile: ({ promptFile }) => fs.chmodSync(promptFile, 0o000),
+    },
+  ])(
+    "says only that the prompt file is unavailable when it is $problem, logs why, and keeps the session",
+    async ({ breakFile }) => {
+      const promptFile = path.join(projectDirectory(), promptFileName);
+      fs.writeFileSync(promptFile, guidance);
+      const { client, project } = await teamSession({ promptFile });
+      const intact = answerText({ response: await prompt({ client }) });
+      expect(intact).toContain(guidance);
+      breakFile({ promptFile });
+
+      const section = answerText({ response: await prompt({ client }) });
+
+      // The rest of the section as it was, and nothing else about the file.
+      expect(section).toBe(
+        intact.replace(guidance, guardPromptLines.promptFileUnavailable),
+      );
+      const logged = await eventually({
+        description: "the prompt file failure's log line",
+        probe: () =>
+          Promise.resolve(
+            daemon
+              .lifecycleEvents()
+              .find(({ code }) => code === promptFileUnavailableCode),
+          ),
+      });
+      expect(logged.detail).toContain(promptFile);
+      expect(
+        await ask({
+          client,
+          message: {
+            ...requestMessage({ method: "call.request", requestId: 2 }),
+            params: {
+              callId: "c1",
+              operation: {
+                kind: "path",
+                context: "read",
+                path: path.join(project, "notes.txt"),
+              },
+              owner: "guard",
+            },
+          },
+        }),
+      ).toMatchObject({
+        ok: true,
+        result: { state: "decided", decision: "allow" },
+      });
+    },
+  );
+
+  it("logs an unavailable prompt file once until it is read again", async () => {
+    const promptFile = path.join(projectDirectory(), promptFileName);
+    const { client } = await teamSession({ promptFile });
+    const promptWhileMissing = async () =>
+      expect(answerText({ response: await prompt({ client }) })).toContain(
+        guardPromptLines.promptFileUnavailable,
+      );
+
+    await promptWhileMissing();
+    await promptWhileMissing();
+    fs.writeFileSync(promptFile, guidance);
+    expect(answerText({ response: await prompt({ client }) })).toContain(
+      guidance,
+    );
+    fs.rmSync(promptFile);
+    await promptWhileMissing();
+    await promptWhileMissing();
+
+    // Stopped, so everything it logged has been read.
+    await daemon.stop();
+    expect(
+      daemon
+        .lifecycleEvents()
+        .filter(({ code }) => code === promptFileUnavailableCode),
+    ).toHaveLength(2);
   });
 
   it("answers unknown_session on a connection that registered no session", async () => {

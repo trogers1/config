@@ -939,8 +939,8 @@ Recorded during Phase 4:
   approver snapshot's `sessions` with the `session.added` and `session.ended`
   events. M7 builds the remaining adapter, exec and approver methods
   (`call.*`, `session.status`/`explain`/`prompt`/`openUi`, `posture.set`,
-  `exec.redeem`, `ask.decide`) and fills `approver.snapshot`'s `asks`, which
-  stay empty until then. A handler that rejects with a method
+  `exec.redeem`, `ask.decide`) and fills `approver.snapshot`'s `asks` (done).
+  A handler that rejects with a method
   error code is reported to its connection as `internal_error`, not as a
   connection error, so M7 handlers must resolve with failed responses.
 - **M3 review (2026-12-12):** two independent reviewers (correctness and
@@ -1161,11 +1161,30 @@ Recorded during Phase 4:
 - **Closing connections (M5 review, for M7):** M5's handlers are
   synchronous, so a registration cannot race a close. M7's async handlers
   must refuse registration on a closing connection (`isClosing`).
+- **An unreadable prompt file no longer ends a daemon session (M7, done):**
+  `session.prompt` says in one fixed line that the file is unavailable, and
+  the reason is logged by the daemon. Each engine host states its policy
+  (`onPromptFileFailure`); Pi's still fails the section with the error. The
+  daemon still reads the declared path live: stored prompt copies come with
+  prompt-file import. Approvers are not told that a session has lost its
+  prompt guidance; only stderr shows it. Prompt-file import (slice 3) puts it
+  on the session view. Decided: a stored prompt copy changed outside the
+  daemon is ignored on its own and approvers are told; the store does not
+  fail, because prompts are guidance and the rules still apply.
 - **Prompt-file writes bypass the store (M5 review, for M7):** they are not
   durable, not audited and not in the manifest. M7 routes them through the
   store. The core's private-file readers (`workerProfileAuthority`,
   `profilePromptFile`) also need the daemon's checks then.
-- **Restore precondition (M5 review, for M6):** `store.restore` adds an
+- **Slow policy loading (M7 slice 2 review; before M8):** a load of Taylor's
+  own profile file takes over a second, so registering on a custom profile
+  does too. A file at every cap in `profileResolutionLimits` holds the
+  daemon's one thread for about 6 s a load. A review can load two such files
+  and then match globs: about 14 s, added up and not measured. Pi, which also
+  lints, took 48 s on one such file. Candidates: group rules by key in the
+  pairwise linter and protected-rule check, and parse each unsandboxed
+  pattern once per load. All of it is code Pi shares. Also check
+  `appendCustomToolRules`, which always lints.
+- **Restore precondition (M5 review, done in M7):** `store.restore` takes an
   `expectedBackupRevision`, so a `.bak` changed since review is refused.
 - **Store recovery and the backup (M5 review):** a source that cannot be read
   safely is renamed aside unread to `profiles.jsonc.unsafe-<time>-<id>` by an
@@ -1195,11 +1214,18 @@ Recorded during Phase 4:
   M7's call records must keep their free-text fields few and marked.
 - **What M6 and M7 consume from M5:**
   - _M6 (trusted UI):_ `approver.snapshot.sessions`, `session.added` and
-    `session.ended` are the view-model inputs. Not yet on the wire: the
-    store's status (usable or failed, with its code), import and restore, and
-    authoring. M6 and M7 add a `store.changed` event and `store.import`,
-    `store.restore` and authoring methods over `GuardStore`. The import
-    summary includes prompt files, which M5 does not import.
+    `session.ended` are the view-model inputs. The store's status (usable
+    with its revision, or failed with its code) is on the wire too, built in
+    M7: `approver.snapshot.store` and the `store.changed` event. So are
+    `store.review`, `store.reviewProfile`, `store.import` and
+    `store.restore` (M7 slice 2). Not yet: prompt-file import (slice 3; a
+    review only lists the declared paths) and the authoring methods
+    (slice 4).
+  - _Later, needs Taylor's decision:_ an edit outside the daemon that changes
+    the source and the manifest together keeps the store usable. Approvers
+    are sent the same `store.changed` as for the daemon's own commit, and no
+    audit record is written. Telling them apart needs the store to remember
+    the revision it last wrote, and a new audit kind or event field.
   - _M7 (session engine):_ `GuardStore.state()` and `verifiedSource()`; the
     engine builds each session's snapshot from the verified source with the
     session's own `RuntimeInputs`, and commits through

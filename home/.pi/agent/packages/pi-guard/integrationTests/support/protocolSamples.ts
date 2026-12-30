@@ -42,10 +42,11 @@ export const epoch = randomBytes(16).toString("hex");
 export const execTicket = randomBytes(32).toString("hex");
 const callId = "call-1";
 const askId = "ask-1";
+const policyRevision = "policy-revision-1";
 const sessionState = {
   profile: "builtin:default",
   posture: null,
-  revisions: { policy: "policy-revision-1", posture: "posture-revision-1" },
+  revisions: { policy: policyRevision, posture: "posture-revision-1" },
 } satisfies EventData<"session.changed">;
 export const sessionView = {
   sessionId: "session-1",
@@ -454,6 +455,23 @@ export const invalidExecSpecs = [
   },
 ];
 
+const reviewId = "review-1";
+const backupRevision = "policy-revision-0";
+const storeState = {
+  status: "usable",
+  revision: policyRevision,
+} satisfies EventData<"store.changed">["store"];
+const storeCommit = {
+  reviewId,
+  expectedState: storeState,
+  attestation: { kind: "localUiTouchId" },
+} satisfies MethodParams<"store.import">;
+const profileChange = {
+  profile: "team",
+  change: "added",
+  inheritedOnly: false,
+} satisfies Partial<MethodResult<"store.reviewProfile">>;
+
 type MethodSample<Method extends MethodName> = {
   readonly params: MethodParams<Method>;
   readonly result: MethodResult<Method>;
@@ -550,6 +568,85 @@ export const methodSamples: MethodSamples = {
     result: {},
     errorCode: "stale_view",
   },
+  "store.review": {
+    params: { change: { kind: "import", source: "{}" } },
+    result: {
+      reviewId,
+      state: storeState,
+      candidateRevision: "policy-revision-2",
+      backupRevision,
+      replaces: { kind: "readable", revision: policyRevision },
+      baseline: "current",
+      defaultProfile: {
+        before: sessionState.profile,
+        after: profileChange.profile,
+      },
+      directoryGlobs: {
+        before: [],
+        after: [
+          { profile: profileChange.profile, directoryGlobs: ["~/work/**"] },
+        ],
+      },
+      profiles: [
+        {
+          ...profileChange,
+          addedRules: 1,
+          removedRules: 0,
+          reorderedSections: 0,
+          unsandboxedRules: { added: 1, removed: 0 },
+          sandboxed: { before: null, after: true },
+          changedFields: ["description"],
+        },
+      ],
+      promptFiles: [
+        { profile: profileChange.profile, declaredPath: "./team.md" },
+      ],
+      sessions: [
+        {
+          sessionId: sessionView.sessionId,
+          before: sessionState.profile,
+          after: null,
+        },
+      ],
+      pendingAsks: 1,
+    },
+    errorCode: "source_refused",
+  },
+  "store.reviewProfile": {
+    params: { reviewId, profile: profileChange.profile },
+    result: {
+      ...profileChange,
+      rules: [
+        {
+          section: "tools.bash",
+          added: [
+            {
+              rule: {
+                pattern: shellOperation.command,
+                decision: "allow",
+                sandbox: "off",
+              },
+              index: 3,
+            },
+          ],
+          removed: [],
+          reordered: false,
+        },
+      ],
+      fields: [{ field: "description", before: null, after: "The team's" }],
+    },
+    errorCode: "unknown_review",
+  },
+  "store.import": {
+    params: storeCommit,
+    result: { revision: "policy-revision-2" },
+    errorCode: "stale_review",
+  },
+  "store.restore": {
+    params: { ...storeCommit, expectedBackupRevision: backupRevision },
+    result: { revision: backupRevision },
+    errorCode: "backup_unavailable",
+  },
 };
 
 type EventSamples = { readonly [Event in EventName]: EventData<Event> };
@@ -563,7 +660,12 @@ const eventSamples: EventSamples = {
     message: "Allowed once",
   },
   "session.changed": sessionState,
-  "approver.snapshot": { asks: [askView], sessions: [sessionView] },
+  "approver.snapshot": {
+    asks: [askView],
+    sessions: [sessionView],
+    store: storeState,
+  },
+  "store.changed": { store: { status: "failed", code: "source_changed" } },
   "ask.added": { ask: askView },
   "ask.resolved": { askId, decision: "deny" },
   "session.added": { session: sessionView },

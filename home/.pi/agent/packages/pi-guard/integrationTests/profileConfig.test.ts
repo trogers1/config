@@ -9,7 +9,12 @@ import {
   formatPolicyRuleConflictSummary,
   policyReferencePrefix,
   ProfileNameTooLongError,
+  type ProfileConfigFile,
 } from "../modules/policyHelpers";
+import {
+  charactersPerEntry,
+  profileResolutionLimits,
+} from "../modules/profileResolutionLimits";
 import {
   maxSoftwareFieldLength,
   protocolEvents,
@@ -23,6 +28,8 @@ import {
   ProfileConfigUnreadableError,
   loadDirectoryGlobDeclarations,
   loadProfileConfig,
+  loadProfileConfigSnapshot,
+  loadRawProfileConfig,
   loadRawProfileDeclarations,
 } from "../modules/profileConfig";
 import { createExtensionHarness } from "./support/extensionHarness";
@@ -505,6 +512,143 @@ describe("profile configuration", () => {
       }
     },
   );
+
+  it("refuses a file that repeats a key at any depth, naming it, in every loader", () => {
+    const configPath = writeConfig(`{
+      "profiles": {
+        "team": {
+          "description": "Repeats a key.",
+          "tools": {
+            "bash": [
+              { "pattern": "a", "decision": "allow" },
+              { "pattern": "b", "decision": "deny", "decision": "allow" }
+            ]
+          }
+        }
+      }
+    }`);
+
+    for (const load of [
+      () =>
+        loadProfileConfig({ runtimeInputs: piRuntimeInputs({}), configPath }),
+      () =>
+        loadProfileConfigSnapshot({
+          runtimeInputs: piRuntimeInputs({}),
+          configPath,
+        }),
+      () => loadRawProfileDeclarations({ configPath }),
+    ]) {
+      const error = thrownBy({ run: load });
+      expect(error).toBeInstanceOf(ProfileConfigMalformedError);
+      if (!(error instanceof ProfileConfigMalformedError)) throw error;
+      expect(error.details).toContain("'/profiles/team/tools/bash/1/decision'");
+    }
+    // By contract a malformed file is no raw configuration, not an error.
+    expect(loadRawProfileConfig({ configPath })).toBeUndefined();
+  });
+
+  describe("bounds what a file may resolve to", () => {
+    const { profileEntries, profileProtectedRules, directoryGlobCharacters } =
+      profileResolutionLimits;
+    const rule = { pattern: "*", decision: "deny" } as const;
+    const own = {
+      description: "Declares its own rules.",
+      tools: { bash: [rule] },
+      readPaths: [rule],
+      writePaths: [rule],
+    };
+    const load = ({ profiles }: Pick<ProfileConfigFile, "profiles">) =>
+      loadProfileConfigSnapshot({
+        runtimeInputs: piRuntimeInputs({}),
+        configPath: writeConfig(JSON.stringify({ profiles })),
+        lintConflicts: false,
+      });
+    /** The refusal, which must be a load error. */
+    const refusal = (input: Parameters<typeof load>[0]) => {
+      const error = thrownBy({ run: () => load(input) });
+      expect(error).toBeInstanceOf(ProfileConfigLoadError);
+      if (!(error instanceof ProfileConfigLoadError)) throw error;
+      return error;
+    };
+
+    describe("counting long text", () => {
+      // As many entries as one profile may hold: a tool name, one read and one
+      // write rule, and the rest Bash rules.
+      const full = {
+        ...own,
+        tools: { bash: Array.from({ length: profileEntries - 3 }, () => rule) },
+      };
+
+      it("does not count text of an ordinary length", () => {
+        expect(() =>
+          load({
+            profiles: {
+              team: {
+                ...full,
+                description: "x".repeat(charactersPerEntry),
+                emoji: "x",
+                promptFile: "/team.md",
+              },
+            },
+          }),
+        ).not.toThrow();
+      });
+
+      it.each(["description", "emoji", "promptFile"] as const)(
+        "counts a longer %s",
+        (field) => {
+          expect(
+            refusal({
+              profiles: {
+                team: {
+                  ...full,
+                  [field]: `/${"x".repeat(charactersPerEntry)}`,
+                },
+              },
+            }).details,
+          ).toContain(String(profileEntries));
+        },
+      );
+    });
+
+    it("points at the profile, which may inherit nothing", () => {
+      const { details, instancePath } = refusal({
+        profiles: {
+          "a/b": {
+            ...own,
+            protectedPathRules: Array.from(
+              { length: profileProtectedRules + 1 },
+              () => rule,
+            ),
+          },
+        },
+      });
+      expect(details).toContain(String(profileProtectedRules));
+      expect(instancePath).toBe("/profiles/a~1b");
+    });
+
+    it("limits the characters of all its directory globs together", () => {
+      const half = directoryGlobCharacters / 2;
+      /** Distinct globs of `characters` in all, none over the length of one. */
+      const globs = ({ characters }: { readonly characters: number }) =>
+        Array.from({ length: Math.ceil(characters / 1000) }, (_unused, index) =>
+          `/${index}`.padEnd(Math.min(1000, characters - index * 1000), "d"),
+        );
+      const profiles = ({ characters }: { readonly characters: number }) => ({
+        first: { ...own, directoryGlobs: globs({ characters: half }) },
+        second: { ...own, directoryGlobs: globs({ characters }) },
+      });
+
+      expect(() =>
+        load({ profiles: profiles({ characters: half }) }),
+      ).not.toThrow();
+      const { details, instancePath } = refusal({
+        profiles: profiles({ characters: half + 1 }),
+      });
+      expect(details).toContain(String(directoryGlobCharacters));
+      expect(instancePath).toBe("/profiles/second/directoryGlobs");
+    });
+  });
 
   it("distinguishes an unreadable strict-loader path", () => {
     const directory = fs.mkdtempSync(

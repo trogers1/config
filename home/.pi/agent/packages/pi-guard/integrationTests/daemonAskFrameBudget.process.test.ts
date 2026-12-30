@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultLimits } from "../daemon/limits";
 import { type Operation } from "../modules/core.lib";
 import { maxOperationTextLength } from "../modules/protocol.lib";
-import { nextMessage, request } from "./support/daemonClient";
+import { approverSnapshot, request } from "./support/daemonClient";
 import {
   connect,
   registeredAdapter,
@@ -79,11 +79,9 @@ async function approverConnectsAfterLargeAsks({
   ).length;
 
   const approver = await connect({ target, role: "approver" });
-  const snapshot = await nextMessage({ client: approver, role: "approver" });
+  const snapshot = await approverSnapshot({ approver });
 
-  if (snapshot.type !== "event" || snapshot.event !== "approver.snapshot")
-    throw new Error(`Not a snapshot: ${JSON.stringify(snapshot)}`);
-  expect(snapshot.data.asks).toHaveLength(pendingCount);
+  expect(snapshot.asks).toHaveLength(pendingCount);
   expect(pendingCount).toBeGreaterThan(0);
   expect(refusedCount).toBe(answers.length - pendingCount);
   expect(refusedCount).toBeGreaterThan(0);

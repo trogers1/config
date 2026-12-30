@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { usableStatus } from "./support/auditedStore";
 import { handshake, type DaemonClient } from "./support/daemonClient";
 import { startDevDaemon, type DevDaemon } from "./support/devDaemon";
 import { requestMessage } from "./support/protocolSamples";
@@ -112,6 +113,7 @@ describe("approver session events", () => {
             revisions: { policy: anyString, posture: "0" },
           },
         ],
+        store: usableStatus({ source: undefined }),
       },
     });
   });

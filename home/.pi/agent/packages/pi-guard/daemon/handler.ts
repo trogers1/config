@@ -12,6 +12,7 @@ import { type ApproverHub } from "./approverHub";
 import { type AskBroker } from "./askBroker";
 import { type AuditLog } from "./auditLog";
 import { type GuardStore } from "./guardStore";
+import { type ReviewSlot } from "./reviewSlot";
 import { type SessionRegistry } from "./sessions";
 import { type TicketStore } from "./tickets";
 
@@ -47,6 +48,8 @@ export type HandlerConnection = {
   readonly role: ProtocolRole;
   readonly peer: PeerIdentity;
   readonly services: DaemonServices;
+  /** The store change an approver has reviewed here; dropped on close. */
+  readonly review: ReviewSlot;
   /** Send an event to this connection; dropped once it is closing. */
   readonly sendEvent: ({ message }: { readonly message: EventMessage }) => void;
 };

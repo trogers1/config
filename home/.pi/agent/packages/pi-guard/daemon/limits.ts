@@ -1,12 +1,15 @@
 import { Type, type Static } from "typebox";
+import { profileSourceRevision } from "../modules/core.lib";
 import {
   maxFrameBytes,
   maxOperationTextLength,
   maxSoftwareFieldLength,
   maxStartupCwdLength,
   protocolEvents,
+  storeFailureCodes,
   type EventData,
   type EventMessage,
+  type StoreStatus,
 } from "../modules/protocol.lib";
 import { minAuditSegmentBytes } from "./auditLog";
 
@@ -70,13 +73,48 @@ export const limitOverridesSchema = Type.Partial(limitsSchema, {
   additionalProperties: false,
 });
 
-/** An empty `approver.snapshot`: the frame bytes no ASK or session uses. */
-const emptySnapshotBytes = Buffer.byteLength(
-  JSON.stringify({
-    type: "event",
-    event: "approver.snapshot",
-    data: { asks: [], sessions: [] },
-  } satisfies EventMessage<"approver.snapshot">),
+/**
+ * The most bytes a store review may take, and the detail of each profile in
+ * it: half the frame cap, so an answer is well clear of that cap, and leaves
+ * half the default `unsentOutputBytes` for what is already queued. Behind a
+ * nearly full snapshot that is not enough, and the connection ends as any
+ * slow reader's does.
+ */
+export const reviewResponseBytes = maxFrameBytes / 2;
+
+/**
+ * The longest failure text a store review or commit answers with, in UTF-16
+ * units. A profile file's error can quote the file (a name, a list of names),
+ * and an answer past the frame cap would end the connection.
+ */
+export const maxStoreErrorTextLength = 4096;
+
+/**
+ * A store status of every length a snapshot may carry: usable (a revision is
+ * a hash, always as long) and failed with each code.
+ */
+const storeStatuses: readonly StoreStatus[] = [
+  { status: "usable", revision: profileSourceRevision({ source: undefined }) },
+  ...storeFailureCodes.map((code): StoreStatus => ({
+    status: "failed",
+    code,
+  })),
+];
+
+/**
+ * An `approver.snapshot` with no ASK or session and the longest store
+ * status: the most frame bytes that no ASK or session uses.
+ */
+const emptySnapshotBytes = Math.max(
+  ...storeStatuses.map((store) =>
+    Buffer.byteLength(
+      JSON.stringify({
+        type: "event",
+        event: "approver.snapshot",
+        data: { asks: [], sessions: [], store },
+      } satisfies EventMessage<"approver.snapshot">),
+    ),
+  ),
 );
 
 /**

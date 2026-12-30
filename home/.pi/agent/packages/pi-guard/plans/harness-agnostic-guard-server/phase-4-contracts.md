@@ -27,7 +27,8 @@ added cdhash check.
 - `daemon/main.ts --config <absolute daemon.json path>` is the entry point.
   Once both sockets are bound it prints one JSON line on stdout,
   `{ "event": "ready", "epoch", "requestSocket", "adminSocket" }`; logs are
-  JSON lines on stderr (lifecycle codes, never frame contents). SIGTERM or
+  JSON lines on stderr (a code, and a detail that may hold an error's text
+  and paths, but never a frame's contents). SIGTERM or
   SIGINT removes the sockets and exits 0; a failed start prints a `fatal`
   line (`code` is the error class name) and exits 1. A client that half-closes
   has ended its session.
@@ -45,11 +46,11 @@ added cdhash check.
   after its peer is authorized, so refused peers never count, and frees it
   when it closes. A connection with no free slot gets `too_many_approvers`
   (admin) or `too_many_connections` (request), then close. After the welcome
-  an approver receives `approver.snapshot` with the live `sessions` (M5)
-  and the pending `asks`, which stay empty until M7 builds ASKs. Then it
-  receives `session.added`, `session.updated` and `session.ended` as they
-  happen; adapters on the
-  request socket never receive these events.
+  an approver receives `approver.snapshot` with the pending `asks`, the live
+  `sessions` and the profile `store`'s status. Then it receives `ask.added`,
+  `ask.resolved`, `session.added`, `session.updated`, `session.ended` and
+  `store.changed` as they happen; adapters on the request socket never
+  receive these events.
 - Output bound: when a connection's unsent output passes
   `limits.unsentOutputBytes`, the daemon destroys it without an error frame (a
   peer that does not read could not receive one) and logs
@@ -210,7 +211,14 @@ exhaustively.
   mismatch denies, with the reason.
 - `session.status {}`, `session.explain { operation }`, and
   `session.prompt {}` return the status line, the explanation, and the
-  rendered prompt section.
+  rendered prompt section. When the profile's prompt file is missing, too
+  large, not UTF-8 or unreadable, the section says in one fixed line that it
+  is unavailable and is otherwise complete. The request succeeds and the
+  session lives on; the path and the reason are logged on stderr as
+  `prompt_file_unavailable`, never sent to the adapter. A session logs a
+  failure once, however often it prompts, until a prompt file is read again
+  or the failure's message changes. (Pi's in-process engine still fails the section with the file's
+  error.)
 - `session.openUi { view }` asks the approvers to show a view (profile
   selection, authoring, posture, audit). It returns once the request is
   queued; a change the view makes to the session arrives as a
@@ -310,7 +318,30 @@ On connect, the daemon checks the peer's uid and executable path against
 `daemon.json`'s approver list (Phase 6 adds the pinned cdhash, D3, D29). Up to
 4 approvers may be connected at once. Each receives an `approver.snapshot`
 event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
-(see `session.changed` above), and `session.ended` events.
+(see `session.changed` above), `session.ended` and `store.changed` events.
+
+- **Store status.** The snapshot's `store`, and the `store` of each
+  `store.changed`, is `{ status: "usable", revision }` or
+  `{ status: "failed", code }`, with the codes listed under
+  [the daemon's store](#the-daemons-store-daemonguardstorets). A failure's
+  diagnostic names paths, so approvers are not sent it: it is in the audit
+  log (`store.failed`).
+  - `store.changed` is sent once per change: usable to failed or back,
+    another revision, or another failure code. A commit, import or restore
+    the daemon makes is sent at once; for an ASK's save that is before its
+    `ask.resolved`. One that replaced the source and then failed is
+    inspected, and sent, before its error is thrown.
+  - Nothing watches the files. A change made outside the daemon is sent when
+    something next reads the store: an approver connecting, a registration,
+    or a session's call, prompt or explanation.
+  - A connecting approver has the current status in its snapshot. If reading
+    it finds a change, only the approvers already connected are sent the
+    event.
+  - A failure or recovery that cannot be audited is not sent: whatever read
+    the store fails (a connecting approver gets `internal_error`). A failed
+    audit write fails the log until the daemon restarts, so every later use
+    of the store fails too. The restarted daemon reports the state it finds
+    in each approver's snapshot, with no `store.recovered` record.
 
 - `ask.decide { askId, choice, viewRevision, attestation }`, where `choice` is
   `deny`, `allowOnce`, or `save` with the reviewed rule edits. `viewRevision`
@@ -343,11 +374,70 @@ event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
   `ask.resolved` audit record of a save must carry `savedRevision`, the
   policy revision the save left the store at; the record of any other
   resolution must not.
+- **Changing the whole store.** An approver reviews an import or a restore,
+  then commits it:
+
+  | Method                | Params                                                              | Result                     |
+  | --------------------- | ------------------------------------------------------------------- | -------------------------- |
+  | `store.review`        | `{ change }`: `{ kind: "import", source }` or `{ kind: "restore" }` | the review, see below      |
+  | `store.reviewProfile` | `{ reviewId, profile }`                                             | that profile's full change |
+  | `store.import`        | `{ reviewId, expectedState, attestation }`                          | `{ revision }`             |
+  | `store.restore`       | the same and `expectedBackupRevision`                               | `{ revision }`             |
+  - The daemon holds the review, one per approver connection, and the commit
+    installs exactly the bytes it was made from. A new review drops the last
+    one, even if the new one is refused. So do a successful commit, a
+    `store_change_unrecorded` and the connection closing. A commit that wrote
+    nothing keeps it, with one exception: one that failed after an unreadable
+    source was set aside. The source is put back, but the move changed what
+    pins it, so the answer (`internal_error`) says to review again.
+  - The review is computed from the sources, for a Pi session's runtime inputs
+    at the daemon's home. It carries the store's `state`, what is replaced
+    (`replaces`), the candidate's and the backup's revision, the default
+    profile before and after, the directory globs when they changed, a summary
+    of each profile whose resolved policy changes, each declared prompt path
+    (not its content), every live session's profile before and after (`null`
+    where blocked), and how many ASKs are pending.
+  - `store.reviewProfile` lists each added and removed rule as
+    `{ rule, index }`, its place in the resolved section (the new one for an
+    added rule, the old one for a removed one). Between rules of equal
+    specificity the later one wins, so the UI must show where a rule lands.
+  - What an approver's UI must not hide: `baseline: "none"` means the store has
+    no source to trust, so every profile shows as `added` and removals are not
+    shown; `inheritedOnly` means the profile's own text did not change, only
+    what it extends; `unsandboxedRules` counts Bash rules that run outside the
+    sandbox, and `sandboxed: false` is a profile with no sandbox at all;
+    `reorderedSections` can change a decision with no rule added or removed.
+    Names, patterns and paths are sent as they are: the UI escapes them.
+  - Both commits need an attestation that proves user presence, as an
+    unsandboxed `save` does.
+  - A review over half a frame (`reviewResponseBytes`), or one in which any
+    profile's full change is, is `review_too_large`: nothing is held, so what
+    cannot be shown cannot be committed. The connection stays open.
+  - Refusals that wrote nothing: `unknown_review`, `stale_review` (the store,
+    the source it replaces or the backup is not as reviewed),
+    `source_refused`, `backup_unavailable`, `attestation_invalid` and
+    `internal_error`. `store_change_unrecorded` means the new source may be on
+    disk, but recording it did not finish. Every governed call is denied while
+    the store shows as failed, and the message says what to do then. After a
+    failed manifest, another import or restore recovers the store; but a
+    restore that got that far has made the source it replaced the backup, so
+    restoring again would reinstall that one. When only the recovery could not
+    be recorded, the audit log takes no more records and the daemon must be
+    restarted.
+  - While the state root, `store/` or `state/` is not private, or a directory
+    is in the manifest's place, a review and both commits are refused as
+    `internal_error`, naming the path, before anything is written. Guard does
+    not move it: that is done by hand.
+  - After a commit, a decision made before it is stale: `call.begin` and
+    `exec.redeem` refuse it. A root session selects its profile again on its
+    next call; a child whose pinned profile is gone is blocked until the store
+    defines it again. Pending ASKs stay queued, but an `allowOnce` ends in a
+    deny and a `save` is refused as `stale_revision`.
+
 - `ask.candidates { askId }`, `audit.list`, `audit.candidates`, the
-  authoring methods (open a draft, edit, validate, diff, commit), and
-  `session.selectProfile`, `posture.approve`, and `store.import` are added by
-  the milestones that build them. Each takes an attestation, and each commit
-  carries the expected store revision.
+  authoring methods, `session.selectProfile` and `posture.approve` are added
+  by the milestones that build them. Each that changes something takes an
+  attestation, and each commit carries the expected store state.
 
 ## Exec spec (D32)
 
@@ -518,9 +608,10 @@ store's source under `store/`. `daemon/durableFiles.ts` writes them and
 - **Reads fail closed.** The directory must be private (0700, owned by the
   daemon's uid, not a symlink) and the file a regular file, opened with
   `O_NOFOLLOW`, owned by the daemon's uid, mode 0600, and no larger than the
-  caller's `maxBytes`. Each violation is a `StateFileError` with its own
-  `problem` (`symlink`, `not_regular_file`, `wrong_owner`, `wrong_mode`,
-  `oversize`, `malformed`, `invalid_data`, `future_version`,
+  caller's `maxBytes`. An unsafe directory is an `UnsafeDirectoryError`. Each
+  violation by the file is a `StateFileError` with its own `problem`
+  (`symlink`, `not_regular_file`, `wrong_owner`, `wrong_mode`, `access` when
+  the open was refused, `oversize`, `malformed`, `invalid_data`, `future_version`,
   `unknown_version`). A missing file is `{ found: false }`, which callers
   must treat as "first run" only where that is meaningful.
 - **Private directories.** `ensurePrivateDirectory` creates a missing directory
@@ -533,8 +624,8 @@ store's source under `store/`. `daemon/durableFiles.ts` writes them and
 `{ v: 1, seq, time, epoch, kind, …fields }`. The typed, closed union lives in
 `daemon/auditRecords.ts`; M7 adds the call and decision kinds. M5's kinds are
 `daemon.started`, `daemon.stopped`, `session.registered`, `session.ended`,
-`store.committed`, `store.imported`, `store.restored`, `store.failed`,
-`store.recovered`, and the log's own `audit.truncated`, `audit.recovered`,
+`store.committed`, `store.imported`, `store.restored`, `store.change_undone`,
+`store.failed`, `store.recovered`, and the log's own `audit.truncated`, `audit.recovered`,
 `audit.closed` and `audit.unclean_end`. Version 1 is frozen at M7 with no
 bump: dev logs written before M7 lack `posture` on `session.registered`, and
 the reader reports those records as problems.
@@ -549,10 +640,18 @@ the reader reports those records as problems.
   a failure there is logged as `audit_failed` rather than thrown. The store
   records its own transitions: `store.committed`, `store.imported` and
   `store.restored` with the new revision, written ahead of the files: the
-  record states an intent, a failed audit write applies nothing, and if the
-  files then fail to write, the store's state reports what happened.
+  record states an intent, and a failed audit write applies nothing. If the
+  files then fail before the new source is on disk, the change is undone and
+  `store.change_undone { revision, complete }` follows, with the revision that
+  was not installed; `complete` is false when a step of the undoing failed
+  too. That record failing is logged as `audit_failed`. If the source may be
+  on disk, the store's state reports what happened.
   `store.failed` once when a failure is first seen, and `store.recovered` when a failed store is
   usable again, whether an import or an outside fix did it.
+  `store.imported` and `store.restored` also carry the `attestation` kind and
+  `replacedRevision`, `null` when there was no source or it could not be read.
+  Every writer sets both; they are optional to the reader, so a version 1 log
+  written before they existed still parses.
 
 - **What a call record names.** `call.decided` carries the `operationKind`,
   a shell call's full `command` (else `null`), and a `target`: what a
@@ -647,10 +746,10 @@ rejects an export nothing uses.
 
 ### The daemon's store (`daemon/guardStore.ts`)
 
-`openGuardStore({ stateRoot, limits })` serves and commits
-`store/profiles.jsonc`. The store and state directories must already exist
-and be private (the daemon creates them on start). Nothing is read until the
-store is used.
+`openGuardStore({ stateRoot, limits, reporting })` serves and commits
+`store/profiles.jsonc`. The state root and its store and state directories must
+already exist and be private (the daemon creates them on start), and are
+checked again on every use. Nothing is read until the store is used.
 
 - **Manifest.** `state/store.json` (a versioned state file, `{ revision }`)
   records the revision the daemon last committed or imported. The daemon is the
@@ -659,20 +758,24 @@ store is used.
 - **State.** `state()` re-reads the source and compares it with the manifest on
   every call, and nothing about a failure is kept in memory, so a running
   daemon and a restarted one agree. It is `{ status: "usable", revision }` or
-  `{ status: "failed", code, detail }`.
+  `{ status: "failed", code }`, the protocol's `StoreStatus`. The daemon
+  passes `reporting`: its audit log, and `onStateChange`, told of each change
+  after the first state seen, which goes out as `store.changed`. A store
+  opened by anything else has neither.
 
-  | Manifest                                               | Source                                                    | Result                                                   |
-  | ------------------------------------------------------ | --------------------------------------------------------- | -------------------------------------------------------- |
-  | none                                                   | none                                                      | usable, first run: no source, the shipped profiles serve |
-  | none                                                   | present (even empty)                                      | failed `source_unmanaged`: an import goes through the UI |
-  | present                                                | none                                                      | failed `source_missing`                                  |
-  | present                                                | other revision                                            | failed `source_changed`                                  |
-  | present                                                | its revision                                              | usable                                                   |
-  | unreadable, malformed, wrong mode, or an older version | any                                                       | failed `manifest_invalid`                                |
-  | a newer version (D22)                                  | any                                                       | failed `manifest_future_version`                         |
-  | any                                                    | a symlink, not a regular file, or over `storeSourceBytes` | failed `source_unreadable`                               |
+  | Manifest                                                                                                                                     | Source                                                                                                                                                  | Result                                                   |
+  | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+  | none                                                                                                                                         | none                                                                                                                                                    | usable, first run: no source, the shipped profiles serve |
+  | none                                                                                                                                         | present (even empty)                                                                                                                                    | failed `source_unmanaged`: an import goes through the UI |
+  | present                                                                                                                                      | none                                                                                                                                                    | failed `source_missing`                                  |
+  | present                                                                                                                                      | other revision                                                                                                                                          | failed `source_changed`                                  |
+  | present                                                                                                                                      | its revision                                                                                                                                            | usable                                                   |
+  | not a private regular file, malformed, an older version, or in a directory that is missing or not private, or under a state root that is not | any                                                                                                                                                     | failed `manifest_invalid`                                |
+  | a newer version (D22)                                                                                                                        | any                                                                                                                                                     | failed `manifest_future_version`                         |
+  | any                                                                                                                                          | a symlink, not a regular file, wrong owner or mode, no permission to read it, over `storeSourceBytes`, or in a directory that is missing or not private | failed `source_unreadable`                               |
 
-  An absent source and an empty one share a revision, so only the manifest
+  The manifest is checked first, so its failure is the one reported when both
+  files are bad. An absent source and an empty one share a revision, so only the manifest
   tells them apart: with a manifest, a missing source fails and an empty one
   does not. Putting an edited source back byte for byte matches the manifest
   again and clears the failure.
@@ -687,29 +790,71 @@ store is used.
   other path (`GuardStorePathError`) and a failed store. `write` verifies the
   source again, rejects a stale `expectedRevision` with
   `ProfileConfigConflictError`, refuses a source over `storeSourceBytes`, and
-  then, with `writeFileDurably` throughout, writes the previous source to
-  `store/profiles.jsonc.bak` (made before the rename, and not on the first
-  commit), replaces the source, and writes the manifest. A crash or a failed
+  then makes the change in the order under "Write order" below. A crash or a failed
   manifest write after the rename leaves a source the manifest does not
   vouch for: a failed store (`source_changed`, or `source_unmanaged` on a
   first commit), never one adopted silently. The commits are
   synchronous, so the daemon's one thread serializes them without a lock.
-- **Recovery.** `replaceFromImport({ source, runtimeInputs, expectedState })`
-  and `restoreBackup({ runtimeInputs, expectedState })` replace the source from
-  any state, including a failed one. `expectedState` is the `state()` the
-  caller reviewed (`GuardStoreStateChangedError` otherwise). The new source
+- **Write order.** Commits, imports and restores share it:
+  1. The new source, backup and manifest are written and flushed beside their
+     targets, so a full disk changes and records nothing.
+  2. The audit record is appended; a failure applies nothing.
+  3. The previous source becomes `store/profiles.jsonc.bak` (not when there is
+     none, or when it is the same as the new one). The old backup keeps a
+     second name, `profiles.jsonc.bak.kept-<time>-<id>`, until the change is
+     done. A crash can leave that file behind, and it may be the only copy.
+     Anything but a file at the backup's path, such as a directory, is renamed
+     aside to `profiles.jsonc.bak.unsafe-<time>-<id>`.
+  4. A source that cannot be read is renamed aside. If there is no manifest,
+     the new one is put in place first, so the store cannot read as a first run.
+  5. The new source is renamed into place, then the manifest.
+
+  A failure after step 2 and before step 5's first rename puts the backup and
+  source back and records `store.change_undone`; if the source had been set
+  aside it is a `GuardStoreSourceMovedError`. One after that rename is a
+  `ProfileSourceReplacedError`.
+
+- **Recovery.**
+  `replaceFromImport({ source, runtimeInputs, reviewed, attestation })` and
+  `restoreBackup({ runtimeInputs, reviewed, attestation, expectedBackupRevision })`
+  replace the source from any state, including a failed one. `reviewed` is what
+  `reviewed()` returned: the state and the source to be replaced
+  (`GuardStoreStateChangedError` if either, or the backup, differs). A
+  readable source is pinned by its content. An unreadable one is pinned by its
+  file identity (inode, owner, mode, size and times) and, for a symlink, its
+  target's name; what the target holds is neither read nor pinned. Source text
+  that is not well-formed Unicode is refused
+  (`GuardStoreSourceNotWellFormedError`), since what is stored would differ
+  from what was checked. The new source
   must load as a profile file for `runtimeInputs`, so a malformed one, or one
   from a newer Guard (D22), is refused with `ProfileConfigLoadError` and the
-  store is untouched. A readable source becomes the backup, so an external edit
+  store is untouched. So is it while the state root, `store/` or `state/` is not private
+  (`UnsafeDirectoryError`): Guard never repairs a directory, so that is done
+  by hand before any recovery. A readable source becomes the backup, so an external edit
   is kept, not lost, and a second restore undoes the first. A source that
   cannot be read safely (a symlink, a FIFO, over the size cap, not private) is
-  renamed aside unread to `profiles.jsonc.unsafe-<time>-<id>`, so the store
-  can always be recovered; the backup is then left as it is, and so is a stale
+  renamed aside unread to `profiles.jsonc.unsafe-<time>-<id>`, so a bad file
+  never prevents recovery; the backup is then left as it is, and so is a stale
   backup when no source exists, because it may be the only copy. If the
-  manifest cannot be written after the source was replaced, the commit throws
+  manifest cannot be put in place after the source was replaced, the commit throws
   `ProfileSourceReplacedError`, the store is failed (`source_changed`), and a
   prompt file the commit created is kept because the source references it.
-  There is no wire method yet (M6/M7 add them).
+  Its subclass `GuardStoreRecoveryUnrecordedError` is thrown when the recovery
+  itself cannot be audited: the source and manifest are then complete, and a restarted daemon finds the
+  store usable. Approvers reach these through `store.import` and
+  `store.restore`.
+- **What does not load.** Two rules of the shared loader, so they hold for Pi
+  too. A profile file that repeats a key in any object, at any depth, is
+  refused as malformed (`ProfileConfigMalformedError`, naming the key's path):
+  readers of a repeated key can disagree on which one counts. And resolving a
+  file is bounded, before each copy is made, by `profileResolutionLimits`
+  (`modules/profileResolutionLimits.ts`): 8,000 entries and 500 protected
+  rules in one profile, 100,000 entries in all, and 500,000 copied while
+  merging. An entry is a rule, tool name, annotated argument or sandbox path,
+  counted again for each 1,000 characters; a `description`, `emoji` or
+  `promptFile` counts the same way, but only when longer than that. The same
+  limits hold a file's directory globs to 2,000 characters together, checked
+  before any is matched.
 - **Limits.** The store reads `stateFileBytes` and `storeSourceBytes` from the
   daemon's limits.
 - **Not covered.** Two daemons on one store are excluded by the live-socket

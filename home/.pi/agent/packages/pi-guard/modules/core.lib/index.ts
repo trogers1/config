@@ -99,8 +99,9 @@ export {
 export { resolveToolPaths } from "../shell/toolPath";
 export { injectRipgrepProtectedPathGlobs } from "../shell/searchPolicy";
 export { extractShellCommands, splitShellCommands } from "../shell/parse";
-// Directory-glob profile selection: the daemon picks a session's profile.
-export { matchDirectoryGlobs } from "../directoryGlobs";
+// Directory-glob profile selection: the daemon picks a session's profile, and
+// a store review carries the globs.
+export { directoryGlobsSchema, matchDirectoryGlobs } from "../directoryGlobs";
 // The D23 floor every adopted profile's protected-path rules receive.
 export {
   applyGuardFloor,
@@ -142,6 +143,8 @@ export {
 export {
   BeforeSourceUnresolvableError,
   effectiveProfileDiff,
+  profileSourceDiff,
+  type ProfileSourceDiff,
 } from "./authoring";
 // Candidate rules derived from a recorded custom-tool request.
 export {

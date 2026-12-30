@@ -776,7 +776,7 @@ export type PathRule = ReadPathRule | WritePathRule;
 export type ProtectedPathRule = Static<typeof protectedPathRuleSchema>;
 export type SandboxConfig = Static<typeof sandboxConfigSchema>;
 export type SandboxConfigOverride = Static<typeof sandboxConfigOverrideSchema>;
-type SandboxPathArrayName = Static<typeof sandboxPathArrayNameSchema>;
+export type SandboxPathArrayName = Static<typeof sandboxPathArrayNameSchema>;
 export type ProfilePolicy = Static<typeof profileSchema>;
 export type CustomRuleSetPolicy = Static<typeof customRuleSetPolicySchema>;
 

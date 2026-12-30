@@ -21,6 +21,7 @@ import {
   type MethodErrorCode,
   type MethodParams,
 } from "../modules/protocol.lib";
+import { storeChanged, usableStatus } from "./support/auditedStore";
 import {
   nextMessage,
   request,
@@ -488,6 +489,11 @@ describe(
         });
 
         expect(await approver.nextResponse()).toMatchObject({ ok: true });
+        expect(await approver.nextFrame()).toStrictEqual(
+          storeChanged({
+            store: usableStatus({ source: profilesSource({ target }) }),
+          }),
+        );
         expect(await approver.nextFrame()).toStrictEqual({
           type: "event",
           event: "ask.resolved",
@@ -548,6 +554,11 @@ describe(
       });
 
       expect(await approver.nextResponse()).toMatchObject({ ok: true });
+      expect(await approver.nextFrame()).toStrictEqual(
+        storeChanged({
+          store: usableStatus({ source: profilesSource({ target }) }),
+        }),
+      );
       // The ASK reports what the rules say; the call is decided by the rule
       // that matches it, not by the deny saved beside it.
       expect(await approver.nextFrame()).toStrictEqual({

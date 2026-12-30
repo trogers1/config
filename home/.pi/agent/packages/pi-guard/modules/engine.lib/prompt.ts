@@ -1,6 +1,9 @@
 import type { RuntimeInputs } from "../core.lib/index";
 import type { ProfilePolicy } from "../policyHelpers";
-import { readRuntimePromptFile } from "../profilePromptFile";
+import {
+  ProfilePromptFileError,
+  readRuntimePromptFile,
+} from "../profilePromptFile";
 import { guardPromptLines } from "./constants";
 import type { createProfileAdoption, createProfileRefresh } from "./profiles";
 import type {
@@ -9,7 +12,11 @@ import type {
   SandboxResolution,
 } from "./sandbox";
 import type { SessionState } from "./state";
-import type { ProfileName, SessionSurface } from "./types";
+import type {
+  ProfileName,
+  PromptFileFailurePolicy,
+  SessionSurface,
+} from "./types";
 
 /**
  * Guard's system-prompt section for the next turn: refresh the
@@ -30,6 +37,7 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
   sandbox,
   sessionRoot,
   packageRoot,
+  onPromptFileFailure,
   home,
 }: {
   readonly state: SessionState;
@@ -47,8 +55,15 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
   >;
   readonly sessionRoot: string;
   readonly packageRoot: string;
+  /** See `SessionEngineOptions.onPromptFileFailure`. */
+  readonly onPromptFileFailure: PromptFileFailurePolicy;
   readonly home: RuntimeInputs["home"];
 }) {
+  const promptFileSection = createPromptFileSection({
+    packageRoot,
+    onPromptFileFailure,
+    home,
+  });
   return async function promptSection({
     surface,
   }: {
@@ -65,9 +80,57 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
       headerProfile,
       policy,
       resolution,
-      packageRoot,
-      home,
+      promptFileSection,
     });
+  };
+}
+
+type PromptFileSection = ({
+  profile,
+  declaredPath,
+}: Pick<
+  Parameters<typeof readRuntimePromptFile>[0],
+  "profile" | "declaredPath"
+>) => string;
+
+/**
+ * One session's reader of prompt files: the file's text, or what the host's
+ * policy makes of a failure. A failure is reported once, however many prompts
+ * meet it, until a prompt file is read again or the failure's message
+ * changes. A turn under a profile with no prompt file reads none, so it does
+ * not end the episode.
+ */
+function createPromptFileSection({
+  packageRoot,
+  onPromptFileFailure,
+  home,
+}: {
+  readonly packageRoot: string;
+  readonly onPromptFileFailure: PromptFileFailurePolicy;
+  readonly home: RuntimeInputs["home"];
+}): PromptFileSection {
+  let lastReported: string | undefined;
+  return ({ profile, declaredPath }) => {
+    try {
+      const text = readRuntimePromptFile({
+        profile,
+        declaredPath,
+        allowPackageRelative: true,
+        packageRoot,
+        home,
+      });
+      lastReported = undefined;
+      return text;
+    } catch (error) {
+      if (
+        onPromptFileFailure.kind === "fail" ||
+        !(error instanceof ProfilePromptFileError)
+      )
+        throw error;
+      if (error.message !== lastReported) onPromptFileFailure.report({ error });
+      lastReported = error.message;
+      return guardPromptLines.promptFileUnavailable;
+    }
   };
 }
 
@@ -75,14 +138,12 @@ function composePromptSection<TPrepared extends PreparedSandboxSummary>({
   headerProfile,
   policy,
   resolution,
-  packageRoot,
-  home,
+  promptFileSection,
 }: {
   readonly headerProfile: ProfileName;
   readonly policy: ProfilePolicy;
   readonly resolution: SandboxResolution<TPrepared>;
-  readonly packageRoot: string;
-  readonly home: RuntimeInputs["home"];
+  readonly promptFileSection: PromptFileSection;
 }): string {
   const promptSections = [
     guardPromptLines.activeProfile({ profile: headerProfile }),
@@ -108,12 +169,9 @@ function composePromptSection<TPrepared extends PreparedSandboxSummary>({
 
   if (policy.promptFile) {
     promptSections.push(
-      readRuntimePromptFile({
+      promptFileSection({
         profile: headerProfile,
         declaredPath: policy.promptFile,
-        allowPackageRelative: true,
-        packageRoot,
-        home,
       }),
     );
   }

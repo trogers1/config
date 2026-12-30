@@ -1,4 +1,8 @@
-import { type RuntimeInputs } from "../modules/core.lib";
+import {
+  matchDirectoryGlobs,
+  type ProfileConfigSnapshot,
+  type RuntimeInputs,
+} from "../modules/core.lib";
 import {
   type PeerIdentity,
   type ProcessIdentity,
@@ -136,6 +140,60 @@ export function sessionProfile({
   readonly session: Pick<Session, "engine">;
 }): SessionView["profile"] {
   return session.engine.engine.view.activeProfile;
+}
+
+/**
+ * The profile `snapshot` selects for a root session: its root's directory
+ * globs, then the default. The engine selects the same way on a store change.
+ */
+export function rootSessionProfile({
+  runtimeInputs: { home, sessionRoot },
+  snapshot,
+}: {
+  readonly runtimeInputs: RuntimeInputs;
+  readonly snapshot: ProfileConfigSnapshot;
+}): string {
+  return (
+    matchDirectoryGlobs({
+      cwd: sessionRoot,
+      declarations: snapshot.directoryGlobDeclarations,
+      home,
+    })?.profile ?? snapshot.config.defaultProfile
+  );
+}
+
+/**
+ * Tells the profile a live session is under once its engine adopts `snapshot`:
+ * a root's is selected again; a child keeps the one it inherited, and its
+ * calls are blocked (`undefined`) while `snapshot` does not define it. Glob
+ * matching is slow, so sessions with the same home and root share one.
+ */
+export function profilesUnderSnapshot({
+  snapshot,
+}: {
+  readonly snapshot: ProfileConfigSnapshot;
+}): ({
+  session,
+}: {
+  readonly session: Pick<Session, "engine" | "runtimeInputs">;
+}) => string | undefined {
+  const selected = new Map<string, string>();
+  return ({
+    session: {
+      engine: { pinnedProfile },
+      runtimeInputs,
+    },
+  }) => {
+    if (pinnedProfile !== undefined)
+      return Object.hasOwn(snapshot.config.profiles, pinnedProfile)
+        ? pinnedProfile
+        : undefined;
+    const key = JSON.stringify([runtimeInputs.home, runtimeInputs.sessionRoot]);
+    const profile =
+      selected.get(key) ?? rootSessionProfile({ runtimeInputs, snapshot });
+    selected.set(key, profile);
+    return profile;
+  };
 }
 
 /**

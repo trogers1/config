@@ -20,6 +20,7 @@ import { dispatch } from "./dispatch";
 import { type DaemonServices, type HandlerConnection } from "./handler";
 import { type AuditEvent } from "./auditRecords";
 import { appendOrLog, logLifecycle } from "./log";
+import { createReviewSlot } from "./reviewSlot";
 import { sessionView } from "./sessions";
 import { authorizePeer } from "./peerPolicy";
 import { type ConnectionSlots } from "./slots";
@@ -118,8 +119,10 @@ export function serveConnection({
     clearTimeout(handshakeTimer);
     clearTimeout(graceTimer);
     leaveApprovers?.();
-    // A session lives exactly as long as its connection (D18).
+    // A session, and a held review, live exactly as long as their connection
+    // (D18).
     if (established === undefined) return;
+    established.review.drop();
     const ended = context.services.registry.end({ owner: established });
     if (ended === undefined) return;
     // Its pending ASKs are denied before approvers hear it ended (D19).
@@ -193,6 +196,7 @@ export function serveConnection({
       role: hello.role,
       peer: acceptedPeer,
       services: context.services,
+      review: createReviewSlot(),
       sendEvent: ({ message }) => {
         if (!isClosing() && socket.writable) send({ message });
       },
@@ -201,7 +205,8 @@ export function serveConnection({
     // `send` closes a connection whose unsent output passes the limit.
     if (hello.role !== "approver" || isClosing()) return;
     // Snapshot and subscription happen in one step, so no event falls
-    // between them.
+    // between them. Reading the store may itself find a change, which goes
+    // to the approvers before this one: this one has it in its snapshot.
     send({
       message: {
         type: "event",
@@ -211,6 +216,7 @@ export function serveConnection({
           sessions: context.services.registry
             .list()
             .map((session) => sessionView({ session })),
+          store: context.services.store.state(),
         },
       } satisfies EventMessage<"approver.snapshot">,
     });

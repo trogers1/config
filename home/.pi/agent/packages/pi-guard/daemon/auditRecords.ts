@@ -9,6 +9,7 @@ import {
   finalDecisionSchema,
   protocolMethods,
   sessionPostureSchema,
+  storeFailureCodeSchema,
 } from "../modules/protocol.lib";
 
 // D21, D31: the audit log's records. Every record is one JSON line with the
@@ -42,6 +43,21 @@ function recordKind<Kind extends string, Fields extends TProperties>({
 }
 
 const revisionField = { revision: Type.String({ minLength: 1 }) };
+
+/**
+ * What an import or a restore records besides its revision. Both are absent
+ * only on a record written before the fields existed: version 1 reads those
+ * still. Every writer sets them.
+ */
+const storeReplacementFields = {
+  ...revisionField,
+  /** How the approver proved presence. */
+  attestation: Type.Optional(Type.Index(attestationSchema, ["kind"])),
+  /** The source it replaced; `null` when there was none it could read. */
+  replacedRevision: Type.Optional(
+    Type.Union([revisionField.revision, Type.Null()]),
+  ),
+};
 
 /** The session and call a call record is about. */
 const callFields = {
@@ -90,13 +106,23 @@ export const auditRecordSchema = Type.Union([
     fields: { sessionId: Type.String({ minLength: 1 }) },
   }),
   recordKind({ kind: "store.committed", fields: revisionField }),
-  recordKind({ kind: "store.imported", fields: revisionField }),
-  recordKind({ kind: "store.restored", fields: revisionField }),
+  recordKind({ kind: "store.imported", fields: storeReplacementFields }),
+  recordKind({ kind: "store.restored", fields: storeReplacementFields }),
+  /**
+   * The change recorded just before, which was to install `revision`, failed
+   * before its source was on disk and was undone. `complete` is false when a
+   * step of the undoing failed too: what is on disk is then what the store's
+   * next records say.
+   */
+  recordKind({
+    kind: "store.change_undone",
+    fields: { ...revisionField, complete: Type.Boolean() },
+  }),
   recordKind({
     kind: "store.failed",
     fields: {
-      /** The store's diagnostic code. */
-      code: Type.String({ minLength: 1 }),
+      code: storeFailureCodeSchema,
+      /** The diagnostic, which may name paths: approvers get the code only. */
       message: Type.String(),
     },
   }),

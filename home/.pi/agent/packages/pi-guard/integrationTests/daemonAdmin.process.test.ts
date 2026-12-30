@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultLimits } from "../daemon/limits";
 import { type ProtocolErrorCode } from "../modules/protocol.lib";
+import { usableStatus } from "./support/auditedStore";
 import {
   connectClient,
   handshake,
@@ -81,7 +82,11 @@ describe("daemon admin socket", () => {
     expect(await client.nextFrame()).toEqual({
       type: "event",
       event: "approver.snapshot",
-      data: { asks: [], sessions: [] },
+      data: {
+        asks: [],
+        sessions: [],
+        store: usableStatus({ source: undefined }),
+      },
     });
   });
 

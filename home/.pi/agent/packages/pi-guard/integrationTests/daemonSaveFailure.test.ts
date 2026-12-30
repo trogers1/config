@@ -6,13 +6,17 @@ import { type AuditEvent } from "../daemon/auditRecords";
 import { handleCallRequest } from "../daemon/calls";
 import { CallStateError } from "../daemon/callTable";
 import { handleAskDecide, saveWrittenMessages } from "../daemon/decideAsk";
-import { openGuardStore } from "../daemon/guardStore";
 import { type HandlerConnection } from "../daemon/handler";
 import { defaultLimits } from "../daemon/limits";
 import { registerSession } from "../daemon/registerSession";
 import { type Operation } from "../modules/core.lib";
 import { type guardLayoutFor } from "../modules/guardLayout";
 import { type EventMessage } from "../modules/protocol.lib";
+import {
+  auditLogFullMessage,
+  breakManifest,
+  interceptedStore,
+} from "./support/auditedStore";
 import { importSource, teamPolicySource } from "./support/devDaemon";
 import { eventually } from "./support/eventually";
 import { inProcessAdapterConnection } from "./support/inProcessConnection";
@@ -63,14 +67,13 @@ async function askedCall({
     stateRoot,
     source: teamPolicySource({ directory: stateRoot }),
   });
-  const audit: HandlerConnection["services"]["audit"] = {
-    append: ({ event }) => {
-      beforeAppend({ event, layout });
-      return real.audit.append({ event });
-    },
-  };
   const { approvers } = real.connection.services;
-  const store = openGuardStore({ stateRoot, limits: defaultLimits, audit });
+  const { audit, store, interceptAppend } = interceptedStore({
+    stateRoot,
+    log: real.audit,
+    approvers,
+  });
+  interceptAppend(({ event }) => beforeAppend({ event, layout }));
   const asks = createAskBroker({
     approvers,
     audit,
@@ -157,8 +160,7 @@ describe("a save that fails after its rules were written", () => {
   it("withdraws the ASK, denies the call and says the rules were saved when its resolution cannot be recorded", async () => {
     const asked = await askedCall({
       beforeAppend: ({ event }) => {
-        if (event.kind === "ask.resolved")
-          throw new Error("The audit log is full");
+        if (event.kind === "ask.resolved") throw new Error(auditLogFullMessage);
       },
     });
 
@@ -185,11 +187,7 @@ describe("a save that fails after its rules were written", () => {
   it("withdraws the ASK, denies the call and says the rules may be saved when the store cannot record the new source", async () => {
     const asked = await askedCall({
       beforeAppend: ({ event, layout }) => {
-        if (event.kind !== "store.committed") return;
-        // A directory in the manifest's place: the source is replaced, then
-        // the manifest's own write fails, for real.
-        fs.rmSync(layout.storeManifest);
-        fs.mkdirSync(layout.storeManifest);
+        if (event.kind === "store.committed") breakManifest({ layout });
       },
     });
 
@@ -214,7 +212,7 @@ describe("a save that fails after its rules were written", () => {
 
 describe("a save that fails before its rules are written", () => {
   it("writes nothing and keeps the ASK pending when the commit cannot be recorded", async () => {
-    const failure = new Error("The audit log is full");
+    const failure = new Error(auditLogFullMessage);
     const asked = await askedCall({
       beforeAppend: ({ event }) => {
         if (event.kind === "store.committed") throw failure;

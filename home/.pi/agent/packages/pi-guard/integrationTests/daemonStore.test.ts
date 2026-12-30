@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { permissionBits, privateFileMode } from "../daemon/durableFiles";
 import {
   GuardStoreBackupMissingError,
@@ -12,17 +12,11 @@ import {
   storeManifestSchema,
   storeManifestVersion,
   unsafeSourceSuffix,
-  type GuardStoreFailureCode,
-  type GuardStoreState,
 } from "../daemon/guardStore";
 import { defaultLimits } from "../daemon/limits";
 import { PrivateFileError } from "../daemon/privateFile";
 import { ensurePrivateDirectory } from "../daemon/runDirectory";
-import {
-  StateFileError,
-  readStateFile,
-  writeStateFile,
-} from "../daemon/stateFiles";
+import { readStateFile, writeStateFile } from "../daemon/stateFiles";
 import {
   ProfileConfigConflictError,
   ProfileConfigLoadError,
@@ -37,16 +31,20 @@ import { guardLayoutFor } from "../modules/guardLayout";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { currentProfileConfigVersion } from "../modules/policyHelpers";
 import { loadProfileConfig } from "../modules/profileConfig";
+import { type StoreFailureCode } from "../modules/protocol.lib";
 import { makeStateRoot } from "./support/devDaemon";
+import { failRenameTo, renameError } from "./support/failingFiles";
 import { groupReadableMode } from "./support/fileModes";
 import { plantFifo, refusedBeforeWriter } from "./support/fifo";
+import { importInto, restoreInto } from "./support/storeReplacement";
 import { thrownBy } from "./support/thrownBy";
 
 // D21, D22, D31: the daemon's profile store, on a real filesystem, with the
-// core's real commit functions and the daemon's real durable writer. Nothing is
-// substituted. Durability against power loss (APFS drive caches) is not
-// observable here, and two daemons on one store are excluded by the live-socket
-// refusal, not by the store.
+// core's real commit functions and the daemon's real durable writer. Test
+// double: `fs.renameSync` fails for one file in three tests, as a failing disk
+// would make it, which cannot be arranged from outside. Durability against
+// power loss (APFS drive caches) is not observable here, and two daemons on one
+// store are excluded by the live-socket refusal, not by the store.
 
 const builder = "builder";
 const importedSource = `// Team profiles, edited by hand
@@ -72,12 +70,13 @@ const code = {
   unreadable: "source_unreadable",
   futureManifest: "manifest_future_version",
   invalidManifest: "manifest_invalid",
-} as const satisfies Record<string, GuardStoreFailureCode>;
+} as const satisfies Record<string, StoreFailureCode>;
 const runtimeInputs = piRuntimeInputs({});
 
 const stateRoots: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const stateRoot of stateRoots.splice(0))
     fs.rmSync(stateRoot, { recursive: true, force: true });
 });
@@ -169,11 +168,7 @@ function failedState({ store }: { readonly store: Store }) {
 /** A store holding `importedSource`, as an import leaves it. */
 function importedStore({ layout }: { readonly layout: Layout }): Store {
   const store = openStore({ layout });
-  store.replaceFromImport({
-    source: importedSource,
-    runtimeInputs,
-    expectedState: store.state(),
-  });
+  importInto({ store, source: importedSource });
   return store;
 }
 
@@ -340,9 +335,9 @@ describe("a commit", () => {
 
   it("leaves a source with no manifest behind when the manifest cannot be written", () => {
     const layout = newLayout();
-    // A manifest is about 90 bytes: this limit fails the write, for real.
-    const store = openStore({ layout, limits: { stateFileBytes: 10 } });
+    const store = openStore({ layout });
     const draft = firstProfileDraft();
+    failRenameTo({ filePath: layout.storeManifest });
 
     const error = thrownBy({
       run: () =>
@@ -362,7 +357,7 @@ describe("a commit", () => {
       throw new Error(
         "Expected the commit to throw ProfileSourceReplacedError",
       );
-    expect(error.cause).toBeInstanceOf(StateFileError);
+    expect(error.cause).toBe(renameError);
     // The source is there but the daemon cannot vouch for it: fail closed.
     expect(failedState({ store }).code).toBe(code.unmanaged);
   });
@@ -372,12 +367,15 @@ describe("a commit", () => {
     const store = openGuardStore({
       stateRoot: layout.stateRoot,
       limits: defaultLimits,
-      audit: {
-        // Runs just before the write: the directory then refuses both it and
-        // the read that would tell what is on disk, for real.
-        append: () => {
-          fs.chmodSync(layout.storeDirectory, 0);
+      reporting: {
+        audit: {
+          // Runs just before the write: the directory then refuses both it
+          // and the read that would tell what is on disk, for real.
+          append: () => {
+            fs.chmodSync(layout.storeDirectory, 0);
+          },
         },
+        onStateChange: () => undefined,
       },
     });
 
@@ -405,7 +403,8 @@ describe("a commit", () => {
 
   it("keeps the prompt file the replaced source references when the manifest cannot be written", () => {
     const layout = newLayout();
-    const store = openStore({ layout, limits: { stateFileBytes: 10 } });
+    const store = openStore({ layout });
+    failRenameTo({ filePath: layout.storeManifest });
     const promptPath = path.join(layout.storeDirectory, "first-prompt.md");
     const created = firstProfileDraft();
     const draft = {
@@ -441,8 +440,8 @@ describe("a commit", () => {
       name: "second",
       definition: { ...created.definition, promptFile: promptPath },
     };
-    // The backup cannot be written: the source is untouched.
-    fs.mkdirSync(layout.profilesBackup);
+    // The source cannot be put in place, so the old one is untouched.
+    failRenameTo({ filePath: layout.profilesFile });
 
     const error = thrownBy({
       run: () =>
@@ -457,8 +456,7 @@ describe("a commit", () => {
         }),
     });
 
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(ProfileSourceReplacedError);
+    expect(error).toBe(renameError);
     expect(fs.existsSync(promptPath)).toBe(false);
   });
 });
@@ -678,12 +676,7 @@ describe("a source the store cannot read safely", () => {
     });
 
     const error = thrownBy({
-      run: () =>
-        store.replaceFromImport({
-          source: importedSource,
-          runtimeInputs,
-          expectedState: store.state(),
-        }),
+      run: () => importInto({ store, source: importedSource }),
     });
 
     expect(error).toBeInstanceOf(GuardStoreSourceTooLargeError);
@@ -697,13 +690,9 @@ describe("replacing the source from an import", () => {
     const layout = newLayout();
     const store = importedStore({ layout });
     fs.writeFileSync(layout.profilesFile, externalEdit);
-    const failed = failedState({ store });
+    failedState({ store });
 
-    store.replaceFromImport({
-      source: otherSource,
-      runtimeInputs,
-      expectedState: failed,
-    });
+    importInto({ store, source: otherSource });
 
     expect(readText({ filePath: layout.profilesFile })).toBe(otherSource);
     expect(readText({ filePath: layout.profilesBackup })).toBe(externalEdit);
@@ -728,12 +717,7 @@ describe("replacing the source from an import", () => {
     const before = store.state();
 
     const error = thrownBy({
-      run: () =>
-        store.replaceFromImport({
-          source,
-          runtimeInputs,
-          expectedState: before,
-        }),
+      run: () => importInto({ store, source }),
     });
 
     expect(error).toBeInstanceOf(ProfileConfigLoadError);
@@ -744,17 +728,12 @@ describe("replacing the source from an import", () => {
   it("refuses when the store is not in the state that was reviewed", () => {
     const layout = newLayout();
     const store = importedStore({ layout });
-    const reviewed: GuardStoreState = store.state();
+    const reviewed = store.reviewed();
     addBashRule({ store });
     const committed = readText({ filePath: layout.profilesFile });
 
     const error = thrownBy({
-      run: () =>
-        store.replaceFromImport({
-          source: otherSource,
-          runtimeInputs,
-          expectedState: reviewed,
-        }),
+      run: () => importInto({ store, source: otherSource, reviewed }),
     });
 
     expect(error).toBeInstanceOf(GuardStoreStateChangedError);
@@ -771,11 +750,7 @@ describe("replacing the source from an import", () => {
     const failed = failedState({ store });
     expect(failed.code).toBe(code.unreadable);
 
-    store.replaceFromImport({
-      source: otherSource,
-      runtimeInputs,
-      expectedState: failed,
-    });
+    importInto({ store, source: otherSource });
 
     expect(readText({ filePath: layout.profilesFile })).toBe(otherSource);
     expect(usableState({ store }).revision).toBe(
@@ -794,16 +769,11 @@ describe("replacing the source from an import", () => {
     const store = importedStore({ layout });
     fs.rmSync(layout.profilesFile);
     plantFifo({ filePath: layout.profilesFile });
-    const failed = failedState({ store });
+    failedState({ store });
 
     const { beforeWriter } = refusedBeforeWriter({
       filePath: layout.profilesFile,
-      run: () =>
-        store.replaceFromImport({
-          source: otherSource,
-          runtimeInputs,
-          expectedState: failed,
-        }),
+      run: () => importInto({ store, source: otherSource }),
     });
 
     expect(beforeWriter).toBe(true);
@@ -819,11 +789,7 @@ describe("replacing the source from an import", () => {
     fs.rmSync(layout.profilesFile);
     fs.symlinkSync(layout.profilesBackup, layout.profilesFile);
 
-    store.replaceFromImport({
-      source: otherSource,
-      runtimeInputs,
-      expectedState: store.state(),
-    });
+    importInto({ store, source: otherSource });
 
     expect(readText({ filePath: layout.profilesBackup })).toBe(backup);
   });
@@ -837,11 +803,7 @@ describe("replacing the source from an import", () => {
     const failed = failedState({ store });
     expect(failed.code).toBe(code.missing);
 
-    store.replaceFromImport({
-      source: otherSource,
-      runtimeInputs,
-      expectedState: failed,
-    });
+    importInto({ store, source: otherSource });
 
     expect(readText({ filePath: layout.profilesBackup })).toBe(backup);
     expect(readText({ filePath: layout.profilesFile })).toBe(otherSource);
@@ -855,7 +817,7 @@ describe("restoring the backup", () => {
     addBashRule({ store });
     const committed = readText({ filePath: layout.profilesFile });
 
-    store.restoreBackup({ runtimeInputs, expectedState: store.state() });
+    restoreInto({ store });
 
     expect(readText({ filePath: layout.profilesFile })).toBe(importedSource);
     expect(readText({ filePath: layout.profilesBackup })).toBe(committed);
@@ -871,9 +833,9 @@ describe("restoring the backup", () => {
     addBashRule({ store });
     const committed = readText({ filePath: layout.profilesFile });
     fs.writeFileSync(layout.profilesFile, externalEdit);
-    const failed = failedState({ store });
+    failedState({ store });
 
-    store.restoreBackup({ runtimeInputs, expectedState: failed });
+    restoreInto({ store });
 
     expect(readText({ filePath: layout.profilesFile })).toBe(importedSource);
     expect(readText({ filePath: layout.profilesBackup })).toBe(externalEdit);
@@ -886,8 +848,8 @@ describe("restoring the backup", () => {
     const store = importedStore({ layout });
 
     const error = thrownBy({
-      run: () =>
-        store.restoreBackup({ runtimeInputs, expectedState: store.state() }),
+      // Not the default, which reads the backup this store does not have.
+      run: () => restoreInto({ store, backupRevision: "reviewed" }),
     });
 
     expect(error).toBeInstanceOf(GuardStoreBackupMissingError);

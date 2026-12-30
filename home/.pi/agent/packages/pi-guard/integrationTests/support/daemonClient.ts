@@ -194,6 +194,18 @@ export async function nextMessage({
   });
 }
 
+/** What a newly connected approver's first frame, its snapshot, holds. */
+export async function approverSnapshot({
+  approver,
+}: {
+  readonly approver: DaemonClient;
+}) {
+  const snapshot = await nextMessage({ client: approver, role: "approver" });
+  if (snapshot.type !== "event" || snapshot.event !== "approver.snapshot")
+    throw new Error(`Not a snapshot: ${JSON.stringify(snapshot)}`);
+  return snapshot.data;
+}
+
 /**
  * Send one request and read its response, parsed: the next response or
  * error frame. Events sent before it stay queued for `nextFrame`.

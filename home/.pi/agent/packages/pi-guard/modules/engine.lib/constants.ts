@@ -27,6 +27,8 @@ export const guardPromptLines = {
     "Bash sandboxing is unavailable; this profile explicitly permits a visible unsandboxed fallback.",
   sandboxUnavailableBlocked:
     "Bash sandboxing is unavailable, so Bash commands are blocked.",
+  /** Fixed: neither the file's path nor why it failed reaches the model. */
+  promptFileUnavailable: "This profile's prompt file is unavailable.",
 } as const;
 
 /** The block reason when a configuration failed without saying why. */

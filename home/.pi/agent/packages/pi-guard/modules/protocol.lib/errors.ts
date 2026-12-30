@@ -96,6 +96,40 @@ const protocolErrorCodes = [
    */
   "save_refused",
   /**
+   * The connection does not hold this review: a newer one replaced it, it was
+   * committed, it belongs to another connection, it is of another kind of
+   * change, or it lists no change to the profile asked for. Nothing was
+   * written.
+   */
+  "unknown_review",
+  /**
+   * The store, the source it would replace, or the backup it would restore is
+   * not as it was reviewed. Nothing was written; review the change again.
+   */
+  "stale_review",
+  /**
+   * The source cannot be installed: it does not load as a profile file, is
+   * over the store's size cap, or is not well-formed Unicode. Nothing was
+   * written.
+   */
+  "source_refused",
+  /** There is no backup, or it cannot be read safely. Nothing was written. */
+  "backup_unavailable",
+  /**
+   * The review, or the detail of one profile in it, would be over its byte
+   * budget. Nothing is held to commit, and nothing was written.
+   */
+  "review_too_large",
+  /**
+   * The new source may be on disk, but the daemon could not finish recording
+   * it. Every governed call is denied while the store shows as failed; if it
+   * does, import or restore again. When only the store's recovery could not be
+   * recorded, calls are denied until the daemon restarts. The message says
+   * which, and when a restore has made the source it replaced the backup, so
+   * that restoring again would reinstall that one.
+   */
+  "store_change_unrecorded",
+  /**
    * The daemon failed unexpectedly; the request was not applied. The one
    * exception is an `ask.decide` save that failed once its rules were, or may
    * have been, written: the message says which, and the ASK is withdrawn.

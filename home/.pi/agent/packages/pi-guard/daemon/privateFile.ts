@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { isErrnoError } from "../modules/errno";
+import { isErrnoError, isPermissionError } from "../modules/errno";
 import { permissionBits, privateFileMode } from "./durableFiles";
 import { effectiveUid } from "./uid";
 
@@ -11,7 +11,12 @@ import { effectiveUid } from "./uid";
 
 /** Why a private file was refused; stable enough for callers to switch on. */
 export type PrivateFileProblem =
-  "symlink" | "not_regular_file" | "wrong_owner" | "wrong_mode" | "oversize";
+  | "symlink"
+  | "not_regular_file"
+  | "wrong_owner"
+  | "wrong_mode"
+  | "access"
+  | "oversize";
 
 /** A file the daemon trusts is not safe to read. */
 export class PrivateFileError extends Error {
@@ -42,7 +47,25 @@ type PrivateFileRead =
   | { readonly found: false }
   | { readonly found: true; readonly content: Buffer };
 
-/** Open without following a symlink or blocking; `undefined` if absent. */
+/**
+ * True when something other than a regular file is at the path. Asked of the
+ * path itself because the open's own error does not say so dependably: Node
+ * has no name for the one macOS gives for a socket.
+ */
+function isNotRegularFile({
+  filePath,
+}: {
+  readonly filePath: string;
+}): boolean {
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  return stat !== undefined && !stat.isFile();
+}
+
+/**
+ * Open without following a symlink or blocking; `undefined` if absent. What
+ * is wrong with the path itself is a `PrivateFileError`; a fault of the
+ * system's (no descriptors left, a failing disk) is thrown as it is.
+ */
 function openPrivateFile({ filePath }: { readonly filePath: string }) {
   try {
     return fs.openSync(
@@ -57,6 +80,22 @@ function openPrivateFile({ filePath }: { readonly filePath: string }) {
         filePath,
         problem: "symlink",
         detail: "the path is a symlink",
+        cause: error,
+      });
+    // By a mode or an owner, of the file or a directory above it, or by the
+    // system.
+    if (isPermissionError({ error }))
+      throw new PrivateFileError({
+        filePath,
+        problem: "access",
+        detail: "the daemon has no permission to read it",
+        cause: error,
+      });
+    if (error.code === "ENOTDIR" || isNotRegularFile({ filePath }))
+      throw new PrivateFileError({
+        filePath,
+        problem: "not_regular_file",
+        detail: "the path does not lead to a regular file",
         cause: error,
       });
     throw error;

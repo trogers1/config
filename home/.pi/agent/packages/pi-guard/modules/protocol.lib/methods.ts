@@ -23,9 +23,14 @@ import {
   maxAgentDirLength,
   maxStartupCwdLength,
   openUiViewSchema,
+  profileChangeSchema,
   requestedOperationSchema,
+  revisionSchema,
   sessionIdentityProperties,
   sessionStateSchema,
+  storeChangeSchema,
+  storeReviewSchema,
+  storeStatusSchema,
   viewRevisionSchema,
   type ProtocolRole,
 } from "./values";
@@ -49,6 +54,26 @@ const requestedPostureSchema = Type.Union([
   ...postureSchema.anyOf,
   Type.Literal(postureOff),
 ]);
+
+/** What committing a reviewed import or restore takes. */
+const storeCommitProperties = {
+  reviewId: identifierSchema,
+  /** The `state` the approver was shown. */
+  expectedState: storeStatusSchema,
+  attestation: attestationSchema,
+};
+/** The revision the store is now at. */
+const storeCommitResultSchema = Type.Object(
+  { revision: revisionSchema },
+  { additionalProperties: false },
+);
+const storeCommitErrorCodes = [
+  "attestation_invalid",
+  "unknown_review",
+  "stale_review",
+  "source_refused",
+  "store_change_unrecorded",
+] as const satisfies readonly ProtocolErrorCode[];
 
 /**
  * Every request method: who may call it, its params and result, and the
@@ -288,6 +313,55 @@ export const protocolMethods = {
       "stale_revision",
       "save_refused",
     ],
+  },
+  /**
+   * Review a change to the whole profile source, before `store.import` or
+   * `store.restore` commits it. The connection holds one review: a new one,
+   * even one that is refused, drops the last, and so does closing. Changes
+   * nothing.
+   */
+  "store.review": {
+    role: "approver",
+    params: Type.Object(
+      { change: storeChangeSchema },
+      { additionalProperties: false },
+    ),
+    result: storeReviewSchema,
+    errorCodes: ["source_refused", "backup_unavailable", "review_too_large"],
+  },
+  /** One profile the held review lists as changed, in full. */
+  "store.reviewProfile": {
+    role: "approver",
+    params: Type.Object(
+      { reviewId: identifierSchema, profile: identifierSchema },
+      { additionalProperties: false },
+    ),
+    result: profileChangeSchema,
+    errorCodes: ["unknown_review"],
+  },
+  /**
+   * Install exactly the source the held import review was given. A readable
+   * source it replaces becomes the backup. A refusal that wrote nothing
+   * keeps the review.
+   */
+  "store.import": {
+    role: "approver",
+    params: Type.Object(storeCommitProperties, { additionalProperties: false }),
+    result: storeCommitResultSchema,
+    errorCodes: storeCommitErrorCodes,
+  },
+  /**
+   * Install the backup the held restore review showed. A readable source it
+   * replaces becomes the backup, so a second restore undoes the first.
+   */
+  "store.restore": {
+    role: "approver",
+    params: Type.Object(
+      { ...storeCommitProperties, expectedBackupRevision: revisionSchema },
+      { additionalProperties: false },
+    ),
+    result: storeCommitResultSchema,
+    errorCodes: [...storeCommitErrorCodes, "backup_unavailable"],
   },
 } as const satisfies Record<string, MethodDefinition>;
 

@@ -42,8 +42,8 @@ const newlineByte = 0x0a;
 
 /**
  * The private-file problems a segment check can report. No size cap is passed
- * and the path is never opened there, so a symlink or an oversize refusal
- * cannot happen.
+ * and the path is never opened there, so a symlink, an access or an oversize
+ * refusal cannot happen.
  */
 const segmentFileProblems = [
   "not_regular_file",

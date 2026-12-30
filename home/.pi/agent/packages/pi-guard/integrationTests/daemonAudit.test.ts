@@ -94,7 +94,7 @@ function registered({
 }
 
 function storeFailed({ message }: { readonly message: string }): AuditEvent {
-  return { kind: "store.failed", code: "external_edit", message };
+  return { kind: "store.failed", code: "source_changed", message };
 }
 
 function segmentNames({ directory }: { readonly directory: string }) {

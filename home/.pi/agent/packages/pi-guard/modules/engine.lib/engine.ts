@@ -39,6 +39,7 @@ import {
 import type {
   Approver,
   GuardOperationObserver,
+  PromptFileFailurePolicy,
   RecordGateDecision,
   SessionHost,
   SessionSurface,
@@ -77,6 +78,12 @@ export type SessionEngineOptions<TPrepared extends PreparedSandboxSummary> = {
   readonly readStartupProfileRequest: () => StartupProfileRequest;
   /** The package directory the profile prompt files resolve against. */
   readonly packageRoot: string;
+  /**
+   * Pi fails the section, and shows the error to its own user; the daemon
+   * says the file is unavailable, because a failed request would end the
+   * session, and keeps the error out of the answer.
+   */
+  readonly onPromptFileFailure: PromptFileFailurePolicy;
   readonly host: SessionHost;
   readonly sandbox: SandboxPort<TPrepared>;
   /**
@@ -104,6 +111,7 @@ export function createSessionEngine<TPrepared extends PreparedSandboxSummary>({
   initialPosture,
   readStartupProfileRequest,
   packageRoot,
+  onPromptFileFailure,
   host,
   sandbox,
   observer = {},
@@ -233,6 +241,7 @@ export function createSessionEngine<TPrepared extends PreparedSandboxSummary>({
     sandbox: sandboxSession,
     sessionRoot: runtime.sessionRoot,
     packageRoot,
+    onPromptFileFailure,
     home: runtime.home,
   });
 

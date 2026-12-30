@@ -11,6 +11,7 @@ import {
   childLaunchOperationSchema,
   componentLoadOperationSchema,
   customToolOperationSchema,
+  directoryGlobsSchema,
   networkFetchOperationSchema,
   normalizedAbsolutePathSchema,
   operationKinds,
@@ -22,10 +23,15 @@ import {
   toolOwnerSchema,
 } from "../core.lib/index";
 import {
+  customToolRuleSchema,
   durableDecisionSchema,
   maxCustomProfileNameLength,
   parseOrThrow,
   profileRuleEditSchema,
+  protectedPathRuleSchema,
+  readPathRuleSchema,
+  ruleSchema,
+  writePathRuleSchema,
 } from "../policyHelpers";
 
 /**
@@ -215,7 +221,7 @@ export const identifierSchema = Type.String({
 });
 
 /** An opaque revision; equal strings mean unchanged state. */
-const revisionSchema = Type.String({ minLength: 1 });
+export const revisionSchema = Type.String({ minLength: 1 });
 
 /** 128 random bits, hex: one per daemon start (D21, D25). */
 export const epochSchema = Type.String({ pattern: "^[0-9a-f]{32}$" });
@@ -279,6 +285,263 @@ export const sessionViewSchema = Type.Object(
     harness: Type.String({ minLength: 1 }),
     harnessVersion: Type.String({ minLength: 1 }),
     ...sessionStateSchema.properties,
+  },
+  { additionalProperties: false },
+);
+
+/** Why the profile store is failed; stable enough for clients to switch on. */
+export const storeFailureCodes = [
+  /**
+   * The manifest cannot be read, is malformed, or has too old a version, or
+   * its directory or the state root is not private.
+   */
+  "manifest_invalid",
+  /** The manifest was written by a newer Guard (D22). */
+  "manifest_future_version",
+  /**
+   * The source is a symlink, not a regular file, over the size cap, not
+   * owned by the daemon's uid with mode 0600, or not the daemon's to read;
+   * or its directory is not private.
+   */
+  "source_unreadable",
+  /** A source exists but the daemon never committed or imported one. */
+  "source_unmanaged",
+  /** The daemon committed a source, and it is gone. */
+  "source_missing",
+  /** The source is not the one the daemon last wrote. */
+  "source_changed",
+] as const;
+export const storeFailureCodeSchema = Type.Enum(storeFailureCodes);
+export type StoreFailureCode = Static<typeof storeFailureCodeSchema>;
+
+/**
+ * The profile store as approvers see it. A failure is its code only: the
+ * diagnostic names paths, and is in the audit log.
+ */
+export const storeStatusSchema = Type.Union([
+  Type.Object(
+    { status: Type.Literal("usable"), revision: revisionSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { status: Type.Literal("failed"), code: storeFailureCodeSchema },
+    { additionalProperties: false },
+  ),
+]);
+export type StoreStatus = Static<typeof storeStatusSchema>;
+
+/**
+ * The source an import or a restore replaces. An `unreadable` one (a
+ * symlink, a FIFO, over the size cap, not private) is never read, so nothing
+ * can be said of its content: it is set aside, not made the backup.
+ */
+const replacedSourceSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("none") }, { additionalProperties: false }),
+  Type.Object(
+    { kind: Type.Literal("readable"), revision: revisionSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { kind: Type.Literal("unreadable") },
+    { additionalProperties: false },
+  ),
+]);
+export type ReplacedSource = Static<typeof replacedSourceSchema>;
+
+/** A change to the whole profile source, as an approver asks to review it. */
+export const storeChangeSchema = Type.Union([
+  Type.Object(
+    { kind: Type.Literal("import"), source: Type.String() },
+    { additionalProperties: false },
+  ),
+  /** Installs the store's own backup, so no source crosses the wire. */
+  Type.Object(
+    { kind: Type.Literal("restore") },
+    { additionalProperties: false },
+  ),
+]);
+
+const countSchema = Type.Integer({ minimum: 0 });
+
+/** What a review says of each profile whose resolved policy changes. */
+const profileChangeProperties = {
+  profile: identifierSchema,
+  change: Type.Union([
+    Type.Literal("added"),
+    Type.Literal("removed"),
+    Type.Literal("changed"),
+  ]),
+  /**
+   * The profile's own declaration is the same: the change comes only through
+   * `extends`, from another profile or a custom rule set.
+   */
+  inheritedOnly: Type.Boolean(),
+};
+
+/** One changed profile in a review's summary; `store.reviewProfile` has it all. */
+const profileChangeSummarySchema = Type.Object(
+  {
+    ...profileChangeProperties,
+    /** Rules in every section, those inherited included. */
+    addedRules: countSchema,
+    removedRules: countSchema,
+    /** Sections whose kept rules come in another order, which can decide. */
+    reorderedSections: countSchema,
+    /** Of those rules, the ones that run Bash outside the sandbox. */
+    unsandboxedRules: Type.Object(
+      { added: countSchema, removed: countSchema },
+      { additionalProperties: false },
+    ),
+    /**
+     * Whether the profile runs Bash in a sandbox at all, on each side; `null`
+     * where it does not exist.
+     */
+    sandboxed: Type.Object(
+      {
+        before: Type.Union([Type.Boolean(), Type.Null()]),
+        after: Type.Union([Type.Boolean(), Type.Null()]),
+      },
+      { additionalProperties: false },
+    ),
+    /** The settings, other than rules, whose resolved value changes. */
+    changedFields: Type.Array(Type.String({ minLength: 1 })),
+  },
+  { additionalProperties: false },
+);
+
+const directoryGlobDeclarationsSchema = Type.Array(
+  Type.Object(
+    { profile: identifierSchema, directoryGlobs: directoryGlobsSchema },
+    { additionalProperties: false },
+  ),
+);
+
+/** What an approver is shown of a change to the whole source. */
+export const storeReviewSchema = Type.Object(
+  {
+    reviewId: identifierSchema,
+    /** The store as it was reviewed, which the commit must name and find. */
+    state: storeStatusSchema,
+    /** The revision the store will be at once the change is committed. */
+    candidateRevision: revisionSchema,
+    /**
+     * The backup now; `null` when there is none that can be read. A restore
+     * installs it, and an import over a readable source replaces it.
+     */
+    backupRevision: Type.Union([revisionSchema, Type.Null()]),
+    replaces: replacedSourceSchema,
+    /**
+     * What the changes below are against. `none` means there is no source to
+     * trust (the store is failed, or its source no longer loads), so every
+     * profile is shown as added whatever was there.
+     */
+    baseline: Type.Union([Type.Literal("current"), Type.Literal("none")]),
+    defaultProfile: Type.Object(
+      {
+        /** `null` without a baseline. */
+        before: Type.Union([identifierSchema, Type.Null()]),
+        after: identifierSchema,
+      },
+      { additionalProperties: false },
+    ),
+    /**
+     * Every directory-glob declaration on each side, in source order, which
+     * breaks ties between matches; `null` when they are the same.
+     */
+    directoryGlobs: Type.Union([
+      Type.Object(
+        {
+          before: directoryGlobDeclarationsSchema,
+          after: directoryGlobDeclarationsSchema,
+        },
+        { additionalProperties: false },
+      ),
+      Type.Null(),
+    ]),
+    /** Every profile whose resolved policy changes, and no other. */
+    profiles: Type.Array(profileChangeSummarySchema),
+    /** The prompt file each profile declares itself. Only the path. */
+    promptFiles: Type.Array(
+      Type.Object(
+        { profile: identifierSchema, declaredPath: Type.String() },
+        { additionalProperties: false },
+      ),
+    ),
+    /**
+     * Every live session's profile under the current store and under the
+     * change; `null` where its calls are blocked.
+     */
+    sessions: Type.Array(
+      Type.Object(
+        {
+          sessionId: identifierSchema,
+          before: Type.Union([identifierSchema, Type.Null()]),
+          after: Type.Union([identifierSchema, Type.Null()]),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    /**
+     * ASKs pending now. A commit leaves them pending but stale: an
+     * `allowOnce` then ends in a deny and a save is refused.
+     */
+    pendingAsks: countSchema,
+  },
+  { additionalProperties: false },
+);
+
+const changedRulesSchema = Type.Array(
+  Type.Object(
+    {
+      rule: Type.Union([
+        readPathRuleSchema,
+        writePathRuleSchema,
+        protectedPathRuleSchema,
+        ruleSchema,
+        customToolRuleSchema,
+      ]),
+      /**
+       * Its place in the resolved section: the new one's for an added rule,
+       * the old one's for a removed one. Between rules of equal specificity
+       * the later one wins.
+       */
+      index: countSchema,
+    },
+    { additionalProperties: false },
+  ),
+);
+
+/** One changed profile in full: its resolved policy, inherited rules too. */
+export const profileChangeSchema = Type.Object(
+  {
+    ...profileChangeProperties,
+    rules: Type.Array(
+      Type.Object(
+        {
+          /** `readPaths`, `writePaths`, `protectedPathRules`, `tools.<name>`. */
+          section: Type.String({ minLength: 1 }),
+          added: changedRulesSchema,
+          removed: changedRulesSchema,
+          /**
+           * The rules on both sides come in another order. Between rules of
+           * equal specificity the later one wins.
+           */
+          reordered: Type.Boolean(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    /** Each side is the setting's resolved value, or `null` when unset. */
+    fields: Type.Array(
+      Type.Object(
+        {
+          field: Type.String({ minLength: 1 }),
+          before: Type.Unknown(),
+          after: Type.Unknown(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -365,6 +628,7 @@ export const attestationSchema = Type.Union([
     { additionalProperties: false },
   ),
 ]);
+export type Attestation = Static<typeof attestationSchema>;
 
 /** An empty params or result object. */
 export const emptyObjectSchema = Type.Object(

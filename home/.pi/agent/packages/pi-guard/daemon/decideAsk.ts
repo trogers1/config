@@ -5,14 +5,14 @@ import {
 } from "../modules/protocol.lib";
 import {
   AskAlreadyResolvedError,
-  type DecideParams,
   type SaveChoice,
   StaleViewError,
   UnknownAskError,
 } from "./askBroker";
 import { failed, succeeded, type HandlerInput } from "./handler";
-import { logLifecycle } from "./log";
+import { errorDetail, logLifecycle } from "./log";
 import { SaveRefusedError, saveRules } from "./saveRules";
+import { provesUserPresence } from "./userPresence";
 
 // `ask.decide`: an approver's decision on a pending ASK. The first valid
 // decision wins; the broker checks and applies it in one tick. A save commits
@@ -27,23 +27,6 @@ export const saveWrittenMessages = {
     `The rules were saved at revision ${revision}`,
   maybeSaved: "The rules may have been saved",
 } as const;
-
-/**
- * Whether the attestation proves a user was present (D29). Every kind
- * defined today does: `localUiTouchId` is trusted because only a verified
- * approver peer can send `ask.decide` (D3; real Touch ID is M6). A new kind
- * must be decided here.
- */
-function provesUserPresence({
-  attestation,
-}: {
-  readonly attestation: DecideParams["attestation"];
-}): boolean {
-  switch (attestation.kind) {
-    case "localUiTouchId":
-      return true;
-  }
-}
 
 /**
  * The failed answer to a broker or save refusal. Anything else (a failed audit
@@ -88,14 +71,9 @@ function withdrawnSave({
 }): ResponseMessage<"ask.decide"> {
   // Answered here, not rethrown, so the connection does not log it.
   const { askId } = request.params;
-  const cause = error instanceof Error ? error.cause : undefined;
-  const reason =
-    cause instanceof Error
-      ? `${String(error)}: ${String(cause)}`
-      : String(error);
   logLifecycle({
     code: saveUnresolvedCode,
-    detail: `ASK ${askId}: ${written}: ${reason}`,
+    detail: `ASK ${askId}: ${written}: ${errorDetail({ error })}`,
   });
   try {
     connection.services.asks.withdraw({ askId });

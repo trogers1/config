@@ -1,4 +1,5 @@
 import type { Posture } from "../posture";
+import type { ProfilePromptFileError } from "../profilePromptFile";
 import type {
   AskRuleCandidate,
   BashPathReferenceTrace,
@@ -47,6 +48,21 @@ export type Freshness = "unchanged" | "changed" | "failed";
  * still defines it: keep it, or select again as at session start.
  */
 export type SourceChangePolicy = "keep-active" | "re-select";
+
+/**
+ * What the prompt section does when the profile's prompt file cannot be
+ * used: fail with the file's error, or say so in one fixed line and give the
+ * error to `report`, once until a prompt file is read again or the failure's
+ * message changes. Any other error fails the section either way.
+ */
+export type PromptFileFailurePolicy =
+  | { readonly kind: "fail" }
+  | {
+      readonly kind: "say-unavailable";
+      readonly report: (failure: {
+        readonly error: ProfilePromptFileError;
+      }) => void;
+    };
 
 export type RefreshAfterUiAwait = () => Promise<Freshness>;
 

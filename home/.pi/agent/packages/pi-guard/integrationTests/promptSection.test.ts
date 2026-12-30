@@ -10,6 +10,7 @@ import {
   parseOrThrow,
   profileConfigFileSchema,
 } from "../modules/policyHelpers";
+import { ProfilePromptFileError } from "../modules/profilePromptFile";
 import { guardPromptLines } from "../extensions/guard";
 import {
   createExtensionHarness,
@@ -199,6 +200,25 @@ describe("the pi_guard prompt section", () => {
     const editedGuidance = "Edited guidance.";
     fs.writeFileSync(promptPath, `${editedGuidance}\n`);
     expect(await guardSection({ harness })).toContain(editedGuidance);
+  });
+
+  // Pi shows a handler's error to the user; the daemon's engine says the file
+  // is unavailable instead (daemonSessionQueries.process.test.ts).
+  it("omits the section and reports the error when the profile's prompt file is missing", async () => {
+    setSandboxBackendForTesting(availableBackend());
+    const harness = await startedHarness();
+    await harness.runCommand({
+      name: "profile-select",
+      args: profileNames.unsandboxed,
+    });
+    fs.rmSync(promptPath);
+
+    expect(await guardSection({ harness })).toBeUndefined();
+    const promptFileError: unknown = expect.any(ProfilePromptFileError);
+    expect(harness.errors).toEqual([
+      { event: "before_agent_start", error: promptFileError },
+    ]);
+    expect(String(harness.errors[0]?.error)).toContain(promptPath);
   });
 
   it("follows /sandbox-off and /sandbox-on within the session", async () => {

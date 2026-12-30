@@ -9,6 +9,7 @@ import { createApproverHub } from "./approverHub";
 import { createAskBroker } from "./askBroker";
 import { type DaemonServices } from "./handler";
 import { createSessionRegistry } from "./sessions";
+import { storeChangeReporter } from "./storeChangeReporter";
 import { createTicketStore } from "./tickets";
 import { logLifecycle } from "./log";
 import { ensurePrivateDirectory, prepareRunDirectory } from "./runDirectory";
@@ -134,7 +135,7 @@ export async function startDaemon({
     store: openGuardStore({
       stateRoot: layout.stateRoot,
       limits: config.limits,
-      audit,
+      reporting: { audit, onStateChange: storeChangeReporter({ approvers }) },
     }),
     audit,
     registry,

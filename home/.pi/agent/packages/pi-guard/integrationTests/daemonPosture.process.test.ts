@@ -16,7 +16,11 @@ import {
   type RequestMessage,
 } from "../modules/protocol.lib";
 import { parseOrThrow } from "../modules/policyHelpers";
-import { request, type DaemonClient } from "./support/daemonClient";
+import {
+  approverSnapshot,
+  request,
+  type DaemonClient,
+} from "./support/daemonClient";
 import {
   connect,
   startApprovingDaemon as start,
@@ -126,16 +130,9 @@ function setPosture({
 /** The sessions and ASKs the daemon holds, as a new approver's snapshot shows them. */
 async function held({ target }: { readonly target: DevDaemon }) {
   const approver = await connect({ target, role: "approver" });
-  const snapshot = parseMessage({
-    direction: "fromDaemon",
-    role: "approver",
-    unverifiedMessage: await approver.nextFrame(),
-    outstandingRequests: new Map(),
-  });
-  if (snapshot.type !== "event" || snapshot.event !== "approver.snapshot")
-    throw new Error(`Not a snapshot: ${JSON.stringify(snapshot)}`);
+  const snapshot = await approverSnapshot({ approver });
   approver.destroy();
-  return snapshot.data;
+  return snapshot;
 }
 
 /** The status line the session's engine renders. */

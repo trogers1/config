@@ -1,7 +1,7 @@
 import path from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { parseOrThrow } from "../modules/policyHelpers";
-import { writeFileDurably } from "./durableFiles";
+import { publishOrDiscard, stageFile, type StagedFile } from "./durableFiles";
 import {
   PrivateFileError,
   readPrivateRegularFile,
@@ -127,7 +127,9 @@ function parseData<Schema extends TSchema>({
 /**
  * Read a state file of exactly `version`. The directory must be private and
  * the file a private regular file no larger than `maxBytes`. A missing file
- * is `{ found: false }`; anything else wrong throws a `StateFileError`.
+ * is `{ found: false }`. A directory that is not private throws an
+ * `UnsafeDirectoryError`; anything else wrong with the file throws a
+ * `StateFileError`.
  */
 export function readStateFile<Schema extends TSchema>({
   filePath,
@@ -167,24 +169,27 @@ export function readStateFile<Schema extends TSchema>({
   };
 }
 
-/**
- * Validate `data` against its schema and replace the state file with it,
- * durably, mode 0600. The directory must be private. Refuses content over
- * `maxBytes`, so a file this writes can always be read back.
- */
-export function writeStateFile<Schema extends TSchema>({
-  filePath,
-  version,
-  schema,
-  data,
-  maxBytes,
-}: {
+type StateFileWrite<Schema extends TSchema> = {
   readonly filePath: string;
   readonly version: number;
   readonly schema: Schema;
   readonly data: Static<Schema>;
   readonly maxBytes: number;
-}): void {
+};
+
+/**
+ * Validate `data` against its schema and write it beside the state file,
+ * mode 0600, for the caller to publish or discard. The directory must be
+ * private. Refuses content over `maxBytes`, so a file this writes can always
+ * be read back.
+ */
+export function stageStateFile<Schema extends TSchema>({
+  filePath,
+  version,
+  schema,
+  data,
+  maxBytes,
+}: StateFileWrite<Schema>): StagedFile {
   assertPrivateDirectory({ directory: path.dirname(filePath) });
   const content = JSON.stringify({
     version,
@@ -197,5 +202,12 @@ export function writeStateFile<Schema extends TSchema>({
       problem: "oversize",
       detail: `it would be ${bytes} bytes, over the ${maxBytes} byte limit`,
     });
-  writeFileDurably({ filePath, content });
+  return stageFile({ filePath, content });
+}
+
+/** Replace the state file durably with what `stageStateFile` writes. */
+export function writeStateFile<Schema extends TSchema>(
+  file: StateFileWrite<Schema>,
+): void {
+  publishOrDiscard({ staged: stageStateFile(file) });
 }

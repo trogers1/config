@@ -2,13 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type GuardStoreFailureCode } from "../daemon/guardStore";
 import { parentProfileUnavailableReasons } from "../daemon/registerSession";
 import { missingProfileMessage } from "../modules/engine.lib";
 import { guardLayoutFor } from "../modules/guardLayout";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { builtinPolicyConfig } from "../modules/profiles.lib";
-import { type RequestMessage } from "../modules/protocol.lib";
+import {
+  type RequestMessage,
+  type StoreFailureCode,
+} from "../modules/protocol.lib";
 import {
   importSource,
   startTestDaemon,
@@ -34,7 +36,7 @@ const probeCommand = "probe-team run";
 const { defaultProfile } = builtinPolicyConfig({
   runtime: piRuntimeInputs({}),
 });
-const sourceChanged = "source_changed" satisfies GuardStoreFailureCode;
+const sourceChanged = "source_changed" satisfies StoreFailureCode;
 /**
  * Each test starts a daemon and two or three session processes, each a
  * `node --import tsx` process that transpiles on start, and makes several

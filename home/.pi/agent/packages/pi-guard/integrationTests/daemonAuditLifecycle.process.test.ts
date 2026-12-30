@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { minAuditSegmentBytes, readAuditLog } from "../daemon/auditLog";
 import { openGuardStore } from "../daemon/guardStore";
 import { defaultLimits } from "../daemon/limits";
-import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 import { guardLayoutFor } from "../modules/guardLayout";
 import type { RequestMessage } from "../modules/protocol.lib";
 import { handshake, type DaemonClient } from "./support/daemonClient";
@@ -17,6 +16,7 @@ import {
   startSessionProcessTree,
   type SessionProcessTree,
 } from "./support/sessionProcess";
+import { importInto } from "./support/storeReplacement";
 
 // D21, D31: what the daemon records at startup, shutdown, and as sessions
 // come and go. The daemon, its sockets, the audit log and the session
@@ -201,11 +201,7 @@ describe("daemon lifecycle records", () => {
     const source = `{ "defaultProfile": "builtin:default", "profiles": {} }\n`;
     // An operator's import, from outside the daemon: not the daemon's record.
     const operator = openGuardStore({ stateRoot, limits: defaultLimits });
-    operator.replaceFromImport({
-      source,
-      runtimeInputs: piRuntimeInputs({}),
-      expectedState: operator.state(),
-    });
+    importInto({ store: operator, source });
     fs.writeFileSync(layout.profilesFile, `${source}// edited\n`);
     const refused = await registerHere({ startupCwd: projectDirectory() });
     expect(refused.reply).toMatchObject({

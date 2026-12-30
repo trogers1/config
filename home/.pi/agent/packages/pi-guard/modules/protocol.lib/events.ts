@@ -7,6 +7,7 @@ import {
   identifierSchema,
   sessionStateSchema,
   sessionViewSchema,
+  storeStatusSchema,
   type ProtocolRole,
 } from "./values";
 
@@ -38,14 +39,29 @@ export const protocolEvents = {
     role: "adapter",
     data: sessionStateSchema,
   },
-  /** Everything pending, sent once when an approver connects. */
+  /**
+   * Everything pending, every live session and the profile store's status,
+   * sent once when an approver connects.
+   */
   "approver.snapshot": {
     role: "approver",
     data: Type.Object(
       {
         asks: Type.Array(askViewSchema),
         sessions: Type.Array(sessionViewSchema),
+        store: storeStatusSchema,
       },
+      { additionalProperties: false },
+    ),
+  },
+  /**
+   * The profile store became usable or failed, or holds another revision or
+   * failure than approvers were last told.
+   */
+  "store.changed": {
+    role: "approver",
+    data: Type.Object(
+      { store: storeStatusSchema },
       { additionalProperties: false },
     ),
   },

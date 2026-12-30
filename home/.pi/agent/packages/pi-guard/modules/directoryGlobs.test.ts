@@ -11,6 +11,22 @@ import { Value } from "typebox/value";
 
 const testHome = "/Users/test";
 
+/** Every list of 1 to `most` of `items`, repeats allowed. */
+function sequences({
+  items,
+  most,
+}: {
+  readonly items: readonly string[];
+  readonly most: number;
+}): readonly (readonly string[])[] {
+  if (most === 0) return [];
+  const shorter = sequences({ items, most: most - 1 });
+  return [
+    ...items.map((item) => [item]),
+    ...shorter.flatMap((sequence) => items.map((item) => [...sequence, item])),
+  ];
+}
+
 describe("directory glob declarations", () => {
   it("strips declaration-only metadata while composing runtime policy", () => {
     const base: ProfilePolicyFragment = {
@@ -269,6 +285,108 @@ describe("directory glob declarations", () => {
       })?.glob,
     ).toBe("/work/app");
   });
+
+  it("selects by the deepest ancestor that matches on its own, for every small pattern and path", () => {
+    const pathOf = (segments: readonly string[]) => `/${segments.join("/")}`;
+    // The meaning of a glob, for one path: a globstar is any run of segments.
+    const meaningOf = (segments: readonly string[]) =>
+      new RegExp(
+        `^${segments
+          .map((segment) =>
+            segment === "**"
+              ? "(?:/[^/]*)*"
+              : `/${segment.replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}`,
+          )
+          .join("")}$`,
+        "u",
+      );
+    const wildcards = ["**", "*", "?", "*b", "?b*", "*a*b"];
+    // Each starts with a wildcard, so all have an equally long literal prefix
+    // and the matched depth decides.
+    const patterns = [
+      ...wildcards.map((wildcard) => [wildcard]),
+      ...sequences({ items: [...wildcards, "a", "ab"], most: 2 }).flatMap(
+        (rest) => wildcards.map((wildcard) => [wildcard, ...rest]),
+      ),
+    ];
+    const paths = [
+      [],
+      ...sequences({ items: ["a", "b", "ab", "aab"], most: 3 }),
+    ];
+
+    const wrong: string[] = [];
+    for (const pattern of patterns) {
+      const meaning = meaningOf(pattern);
+      for (const path of paths) {
+        const depths = Array.from(
+          { length: path.length + 1 },
+          (_unused, depth) => depth,
+        );
+        const deepest = depths
+          .filter((depth) => meaning.test(pathOf(path.slice(0, depth))))
+          .at(-1);
+        for (const depth of depths) {
+          // Matches at exactly `depth`, and loses a tie to the later pattern.
+          const probe = pathOf(Array.from({ length: depth }, () => "?*"));
+          const selected = matchDirectoryGlobs({
+            cwd: pathOf(path),
+            declarations: [
+              ["probe", [probe]],
+              ["pattern", [pathOf(pattern)]],
+            ],
+            home: testHome,
+          })?.profile;
+          const expected =
+            deepest !== undefined && deepest >= depth ? "pattern" : "probe";
+          if (selected !== expected)
+            wrong.push(
+              `${pathOf(pattern)} in ${pathOf(path)} at ${depth}: ${selected}`,
+            );
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: "one long segment after a globstar, in a deep path",
+      glob: `/**/${"a".repeat(1000)}`,
+      cwd: "/a".repeat(500),
+    },
+    {
+      label: "many short segments after a globstar, in a deep path",
+      glob: `/**${"/a".repeat(500)}/b`,
+      cwd: "/a".repeat(1000),
+    },
+  ])("matches at once: $label", ({ glob, cwd }) => {
+    const started = performance.now();
+    expect(
+      matchDirectoryGlobs({
+        cwd,
+        declarations: [["slow", [glob]]],
+        home: testHome,
+      }),
+    ).toBeUndefined();
+    // It took over 2 s when each ancestor was matched afresh.
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it.each([
+    { label: "written in it", glob: "/work/\u{1f600}", home: testHome },
+    { label: "from the home it names", glob: "~/**", home: "/work/\u{1f600}" },
+  ])(
+    "never matches a glob holding a character outside the Basic Multilingual Plane: $label",
+    ({ glob, home }) => {
+      expect(
+        matchDirectoryGlobs({
+          cwd: "/work/\u{1f600}",
+          declarations: [["emoji", [glob]]],
+          home,
+        }),
+      ).toBeUndefined();
+    },
+  );
 
   it("skips malformed declarations and bounds oversized matcher input", () => {
     const declarations: DirectoryGlobDeclaration[] = [

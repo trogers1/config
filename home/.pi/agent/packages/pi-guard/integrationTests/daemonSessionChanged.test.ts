@@ -9,6 +9,7 @@ import { ownSession } from "../daemon/ownSession";
 import { registerSession } from "../daemon/registerSession";
 import { currentRevisions, revisionsInForce } from "../daemon/sessions";
 import { type EventMessage } from "../modules/protocol.lib";
+import { storeChanged, usableStatus } from "./support/auditedStore";
 import {
   importSource,
   teamPolicySource,
@@ -67,10 +68,8 @@ async function sessionAboutToChange({
     connection,
   });
   if (!registered.ok) throw new Error(JSON.stringify(registered));
-  importSource({
-    stateRoot: adapter.stateRoot,
-    source: teamPolicySource({ directory: project }),
-  });
+  const source = teamPolicySource({ directory: project });
+  importSource({ stateRoot: adapter.stateRoot, source });
   const call = requestMessage({ method: "call.request", requestId: 1 });
   const requestListing = () =>
     handleCallRequest({
@@ -88,7 +87,9 @@ async function sessionAboutToChange({
     readAuditLog({ directory: adapter.layout.auditDirectory }).records.filter(
       ({ kind }) => kind === "call.decided",
     );
-  return { ...adapter, connection, requestListing, decisions };
+  /** What approvers are told of the import, once the call finds it. */
+  const storeUpdated = storeChanged({ store: usableStatus({ source }) });
+  return { ...adapter, connection, requestListing, decisions, storeUpdated };
 }
 
 const decidedAllow = {
@@ -106,7 +107,7 @@ const updatedToTeam = {
 
 describe("a session's change whose send fails", () => {
   it("leaves the call's decision, the owner's event and the other approvers' events as they would be", async () => {
-    const { connection, events, requestListing, decisions } =
+    const { connection, events, requestListing, decisions, storeUpdated } =
       await sessionAboutToChange();
     const failures: unknown[] = [];
     connection.services.approvers.connect({
@@ -120,14 +121,18 @@ describe("a session's change whose send fails", () => {
 
     expect(await requestListing()).toMatchObject(decidedAllow);
 
-    expect(failures).toStrictEqual([new SendFailedError()]);
-    expect(heard).toMatchObject([updatedToTeam]);
+    // One for each event: the store's change, then the session's.
+    expect(failures).toStrictEqual([
+      new SendFailedError(),
+      new SendFailedError(),
+    ]);
+    expect(heard).toMatchObject([storeUpdated, updatedToTeam]);
     expect(events).toMatchObject([changedToTeam]);
     expect(decisions()).toMatchObject([{ callId: "c1", decision: "allow" }]);
   });
 
   it("to the owner, leaves the call's decision and the approvers' events as they would be", async () => {
-    const { connection, requestListing, decisions } =
+    const { connection, requestListing, decisions, storeUpdated } =
       await sessionAboutToChange({
         withConnection: (connection) => ({
           ...connection,
@@ -141,14 +146,14 @@ describe("a session's change whose send fails", () => {
 
     expect(await requestListing()).toMatchObject(decidedAllow);
 
-    expect(heard).toMatchObject([updatedToTeam]);
+    expect(heard).toMatchObject([storeUpdated, updatedToTeam]);
     expect(decisions()).toMatchObject([{ callId: "c1", decision: "allow" }]);
   });
 });
 
 describe("a session that ends while its engine adopts a change", () => {
-  it("reports nothing", async () => {
-    const { connection, registry, events, requestListing } =
+  it("reports nothing of the session", async () => {
+    const { connection, registry, events, requestListing, storeUpdated } =
       await sessionAboutToChange();
     const heard: EventMessage[] = [];
     connection.services.approvers.connect(recordingApprover({ events: heard }));
@@ -166,6 +171,6 @@ describe("a session that ends while its engine adopts a change", () => {
 
     expect(currentRevisions({ session }).policy).toBe(adopted);
     expect(events).toStrictEqual([]);
-    expect(heard).toStrictEqual([]);
+    expect(heard).toStrictEqual([storeUpdated]);
   });
 });

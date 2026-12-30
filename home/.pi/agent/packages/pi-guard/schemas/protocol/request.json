@@ -857,6 +857,211 @@
       },
       "title": "ask.decide",
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "store.review" },
+        "params": {
+          "type": "object",
+          "required": ["change"],
+          "properties": {
+            "change": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["kind", "source"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "import" },
+                    "source": { "type": "string" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "restore" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.review",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "store.reviewProfile" },
+        "params": {
+          "type": "object",
+          "required": ["reviewId", "profile"],
+          "properties": {
+            "reviewId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "profile": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.reviewProfile",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "store.import" },
+        "params": {
+          "type": "object",
+          "required": ["reviewId", "expectedState", "attestation"],
+          "properties": {
+            "reviewId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "expectedState": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status", "revision"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" },
+                    "revision": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "manifest_invalid",
+                        "manifest_future_version",
+                        "source_unreadable",
+                        "source_unmanaged",
+                        "source_missing",
+                        "source_changed"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "attestation": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "localUiTouchId" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.import",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "store.restore" },
+        "params": {
+          "type": "object",
+          "required": [
+            "reviewId",
+            "expectedState",
+            "attestation",
+            "expectedBackupRevision"
+          ],
+          "properties": {
+            "reviewId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "expectedState": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status", "revision"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" },
+                    "revision": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "manifest_invalid",
+                        "manifest_future_version",
+                        "source_unreadable",
+                        "source_unmanaged",
+                        "source_missing",
+                        "source_changed"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "attestation": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "localUiTouchId" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "expectedBackupRevision": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.restore",
+      "additionalProperties": false
     }
   ],
   "title": "Guard daemon request"

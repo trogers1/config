@@ -212,80 +212,84 @@ function expandedGlob({
   return expandHome({ value: glob, home });
 }
 
-function segmentMatch(pattern: string, candidate: string): boolean {
-  const columns = candidate.length + 1;
-  let previous = new Uint8Array(columns);
-  previous[0] = 1;
-  for (const character of pattern) {
-    const current = new Uint8Array(columns);
-    if (character === "*") {
-      for (let index = 0; index < columns; index++)
-        current[index] =
-          previous[index] === 1 || (index > 0 && current[index - 1] === 1)
-            ? 1
-            : 0;
-    } else {
-      for (let index = 1; index < columns; index++)
-        current[index] =
-          previous[index - 1] === 1 &&
-          (character === "?" || character === candidate[index - 1])
-            ? 1
-            : 0;
+/** Whether a pattern with no globstar matches one whole path segment. */
+function segmentMatches({
+  pattern,
+  segment,
+}: {
+  readonly pattern: string;
+  readonly segment: string;
+}): boolean {
+  let patternIndex = 0;
+  let segmentIndex = 0;
+  // The last `*`, and where what it matches ends so far. An earlier one never
+  // needs to match more.
+  let star: number | undefined;
+  let starEnd = 0;
+  while (segmentIndex < segment.length) {
+    const token = pattern[patternIndex];
+    if (token === "*") {
+      star = patternIndex++;
+      starEnd = segmentIndex;
+    } else if (token === "?" || token === segment[segmentIndex]) {
+      patternIndex++;
+      segmentIndex++;
+    } else if (star === undefined) return false;
+    else {
+      patternIndex = star + 1;
+      segmentIndex = ++starEnd;
     }
-    previous = current;
   }
-  return previous[columns - 1] === 1;
+  while (pattern[patternIndex] === "*") patternIndex++;
+  return patternIndex === pattern.length;
 }
 
-function wildcardMatch(pattern: string, candidate: string): boolean {
-  if (
-    pattern.length > maxCandidateLength ||
-    candidate.length > maxCandidateLength
-  )
-    return false;
-  const patternSegments = pattern.slice(1).split("/");
-  const candidateSegments = candidate.slice(1).split("/");
-  const memo = new Map<string, boolean>();
-  const match = (patternIndex: number, candidateIndex: number): boolean => {
-    const key = `${patternIndex}:${candidateIndex}`;
-    const cached = memo.get(key);
-    if (cached !== undefined) return cached;
-    let result: boolean;
-    if (patternIndex === patternSegments.length)
-      result = candidateIndex === candidateSegments.length;
-    else if (patternSegments[patternIndex] === "**")
-      result =
-        match(patternIndex + 1, candidateIndex) ||
-        (candidateIndex < candidateSegments.length &&
-          match(patternIndex, candidateIndex + 1));
-    else
-      result =
-        candidateIndex < candidateSegments.length &&
-        segmentMatch(
-          patternSegments[patternIndex],
-          candidateSegments[candidateIndex],
-        ) &&
-        match(patternIndex + 1, candidateIndex + 1);
-    memo.set(key, result);
-    return result;
-  };
-  return match(0, 0);
+/**
+ * The depth of the deepest directory on `path`, itself included, that
+ * `pattern` matches; `undefined` if none. One pass over the pattern finds
+ * them all, so a deep path costs no more than its length.
+ */
+function deepestMatch({
+  pattern,
+  path,
+}: {
+  readonly pattern: string;
+  readonly path: string;
+}): number | undefined {
+  if (pattern.length > maxCandidateLength) return undefined;
+  // A character outside the Basic Multilingual Plane has never matched, not
+  // even itself. Matching it now would move sessions to other profiles.
+  if (/[\u{10000}-\u{10ffff}]/u.test(pattern)) return undefined;
+  if (pattern === "/") return 0;
+  const segments = path.slice(1).split("/");
+  // How many leading path segments the pattern so far can match, ascending.
+  let matched = [0];
+  for (const part of pattern.slice(1).split("/")) {
+    const [fewest] = matched;
+    if (fewest === undefined) return undefined;
+    matched =
+      part === "**"
+        ? Array.from(
+            { length: segments.length - fewest + 1 },
+            (_unused, index) => fewest + index,
+          )
+        : matched.flatMap((count) => {
+            const segment = segments[count];
+            return segment !== undefined &&
+              segmentMatches({ pattern: part, segment })
+              ? [count + 1]
+              : [];
+          });
+  }
+  const deepest = matched.at(-1);
+  if (deepest === undefined) return undefined;
+  // The root splits into one empty segment, and is at depth 0.
+  return path === "/" ? 0 : deepest;
 }
 
 function literalPrefix(glob: string): number {
   const firstWildcard = glob.search(/[?*]/u);
   return (firstWildcard === -1 ? glob : glob.slice(0, firstWildcard)).length;
-}
-
-function lexicalAncestors(cwd: string): string[] {
-  const ancestors: string[] = [];
-  let current = cwd;
-  while (true) {
-    ancestors.push(current);
-    if (current === "/") return ancestors;
-    const separator = current.lastIndexOf("/");
-    current = separator === 0 ? "/" : current.slice(0, separator);
-  }
 }
 
 type DirectoryGlobMatch = {
@@ -295,10 +299,6 @@ type DirectoryGlobMatch = {
   readonly globIndex: number;
   readonly literalPrefixCharacters: number;
 };
-
-function pathDepth(path: string): number {
-  return path === "/" ? 0 : path.split("/").length - 1;
-}
 
 /** Select the most specific profile whose glob root lexically contains the CWD. */
 export function matchDirectoryGlobs({
@@ -314,7 +314,6 @@ export function matchDirectoryGlobs({
   const home = canonicalAbsolutePath(sessionHome);
   const normalizedCwd = canonicalAbsolutePath(cwd);
   if (home === undefined || normalizedCwd === undefined) return undefined;
-  const candidates = lexicalAncestors(normalizedCwd);
   let best: DirectoryGlobMatch | undefined;
   let bestRootDepth = -1;
   for (const [declarationIndex, [profile, globs]] of declarations.entries()) {
@@ -322,10 +321,8 @@ export function matchDirectoryGlobs({
       const validation = validateDirectoryGlob(glob);
       if (!validation.valid) continue;
       const root = expandedGlob({ glob: validation.value, home });
-      const rootCandidate = candidates.find((candidate) =>
-        wildcardMatch(root, candidate),
-      );
-      if (rootCandidate === undefined) continue;
+      const rootDepth = deepestMatch({ pattern: root, path: normalizedCwd });
+      if (rootDepth === undefined) continue;
       const prefixCharacters = literalPrefix(root);
       const match: DirectoryGlobMatch = {
         profile,
@@ -338,12 +335,12 @@ export function matchDirectoryGlobs({
         best === undefined ||
         prefixCharacters > best.literalPrefixCharacters ||
         (prefixCharacters === best.literalPrefixCharacters &&
-          (pathDepth(rootCandidate) > bestRootDepth ||
-            (pathDepth(rootCandidate) === bestRootDepth &&
+          (rootDepth > bestRootDepth ||
+            (rootDepth === bestRootDepth &&
               declarationIndex > best.declarationIndex)))
       ) {
         best = match;
-        bestRootDepth = pathDepth(rootCandidate);
+        bestRootDepth = rootDepth;
       }
     }
   }

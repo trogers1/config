@@ -7,6 +7,7 @@
 import {
   loadProfileConfigSource,
   type PreparedProfileAuthoringCommit,
+  type ProfileConfigSnapshot,
 } from "../profileConfig";
 import type { ProfileAuthoringDraft } from "../profileAuthoringModel";
 import type { ResolvedProfile } from "../policyHelpers";
@@ -20,12 +21,25 @@ type DiffedRule =
   | NonNullable<RuleSections[keyof RuleSections]>[number]
   | NonNullable<ResolvedProfile["policy"]["tools"][string]>[number];
 
+/**
+ * A rule and its index in its resolved section: of the new policy when it was
+ * added, of the old one when it was removed. Between rules of equal
+ * specificity the later one wins, so where it is can decide.
+ */
+type PlacedRule = { readonly rule: DiffedRule; readonly index: number };
+
 /** Rules a section gained or lost, compared as values. */
 type RuleSectionChange = {
   /** `readPaths`, `writePaths`, `protectedPathRules`, or `tools.<name>`. */
   readonly section: string;
-  readonly added: readonly DiffedRule[];
-  readonly removed: readonly DiffedRule[];
+  readonly added: readonly PlacedRule[];
+  readonly removed: readonly PlacedRule[];
+  /**
+   * Set when the rules both sides hold come in another order. Between rules
+   * of equal specificity the later one wins, so an order change can change a
+   * decision with nothing added or removed.
+   */
+  readonly reordered?: true;
 };
 
 /** A non-rule setting whose resolved value changed. */
@@ -57,32 +71,76 @@ export type EffectiveProfileDiff = ResolvedProfileChange & {
   readonly extendingProfiles: readonly ResolvedProfileChange[];
 };
 
+/**
+ * How one user profile changes between two sources. An `added` one has no
+ * before, and a `removed` one no after.
+ */
+type ProfileSourceChange = ResolvedProfileChange & {
+  readonly change: "added" | "removed" | "changed";
+  /**
+   * The profile's own declaration is the same on both sides: the change comes
+   * only through `extends`, from another profile or a custom rule set.
+   */
+  readonly inheritedOnly: boolean;
+};
+
+/**
+ * Everything that differs between two whole profile sources in what sessions
+ * get: resolved policies, and how a session's profile is chosen.
+ */
+export type ProfileSourceDiff = {
+  readonly defaultProfile: {
+    readonly before: string | undefined;
+    readonly after: string;
+  };
+  /**
+   * Every directory-glob declaration on each side, in source order, which
+   * breaks ties between matches; `undefined` when neither changed.
+   */
+  readonly directoryGlobs:
+    | {
+        readonly before: ProfileConfigSnapshot["directoryGlobDeclarations"];
+        readonly after: ProfileConfigSnapshot["directoryGlobDeclarations"];
+      }
+    | undefined;
+  /** The user profiles whose resolved policy differs; no others. */
+  readonly profiles: readonly ProfileSourceChange[];
+};
+
 const ruleSectionNames = [
   "readPaths",
   "writePaths",
   "protectedPathRules",
 ] as const satisfies ReadonlyArray<keyof RuleSections>;
 
-/** Each value's multiset difference, keyed by its JSON form. */
-function ruleDifference({
+/**
+ * `from` as a multiset, split by whether `other` holds each value too, keyed
+ * by its JSON form.
+ */
+function splitRules({
   from,
-  without,
+  other,
 }: {
   readonly from: readonly DiffedRule[];
-  readonly without: readonly DiffedRule[];
-}): DiffedRule[] {
+  readonly other: readonly DiffedRule[];
+}): { readonly only: PlacedRule[]; readonly shared: string[] } {
   const remaining = new Map<string, number>();
-  for (const rule of without) {
+  for (const rule of other) {
     const key = JSON.stringify(rule);
     remaining.set(key, (remaining.get(key) ?? 0) + 1);
   }
-  return from.filter((rule) => {
+  const only: PlacedRule[] = [];
+  const shared: string[] = [];
+  for (const [index, rule] of from.entries()) {
     const key = JSON.stringify(rule);
     const count = remaining.get(key) ?? 0;
-    if (count === 0) return true;
-    remaining.set(key, count - 1);
-    return false;
-  });
+    if (count === 0) only.push({ rule, index });
+    else {
+      remaining.set(key, count - 1);
+      shared.push(key);
+    }
+  }
+  return { only, shared };
 }
 
 function sectionChange({
@@ -94,26 +152,51 @@ function sectionChange({
   readonly before: readonly DiffedRule[];
   readonly after: readonly DiffedRule[];
 }): RuleSectionChange[] {
-  const added = ruleDifference({ from: after, without: before });
-  const removed = ruleDifference({ from: before, without: after });
-  return added.length + removed.length === 0
+  const { only: added, shared: sharedAfter } = splitRules({
+    from: after,
+    other: before,
+  });
+  const { only: removed, shared: sharedBefore } = splitRules({
+    from: before,
+    other: after,
+  });
+  const reordered = sharedAfter.some(
+    (rule, index) => rule !== sharedBefore[index],
+  );
+  return added.length + removed.length === 0 && !reordered
     ? []
-    : [{ section, added, removed }];
+    : [{ section, added, removed, ...(reordered && { reordered }) }];
 }
 
-/** Compare two resolved profiles; `before` is absent for a new profile. */
+function toolRules({
+  policy,
+  toolName,
+}: {
+  readonly policy: ResolvedProfile["policy"] | undefined;
+  readonly toolName: string;
+}): readonly DiffedRule[] {
+  return policy !== undefined && Object.hasOwn(policy.tools, toolName)
+    ? (policy.tools[toolName] ?? [])
+    : [];
+}
+
+/**
+ * Compare two resolved profiles; `before` is absent for a new profile, and
+ * `after` for a removed one.
+ */
 function diffResolvedProfiles({
   before,
   after,
 }: {
   readonly before: ResolvedProfile | undefined;
-  readonly after: ResolvedProfile;
-}): Pick<EffectiveProfileDiff, "rules" | "fields"> {
+  readonly after: ResolvedProfile | undefined;
+}): Pick<ResolvedProfileChange, "rules" | "fields"> {
   const beforePolicy = before?.policy;
+  const afterPolicy = after?.policy;
   const toolNames = [
     ...new Set([
       ...Object.keys(beforePolicy?.tools ?? {}),
-      ...Object.keys(after.policy.tools),
+      ...Object.keys(afterPolicy?.tools ?? {}),
     ]),
   ].sort();
   const rules = [
@@ -121,33 +204,28 @@ function diffResolvedProfiles({
       sectionChange({
         section,
         before: beforePolicy?.[section] ?? [],
-        after: after.policy[section] ?? [],
+        after: afterPolicy?.[section] ?? [],
       }),
     ),
     ...toolNames.flatMap((toolName) =>
       sectionChange({
         section: `tools.${toolName}`,
-        before:
-          beforePolicy && Object.hasOwn(beforePolicy.tools, toolName)
-            ? (beforePolicy.tools[toolName] ?? [])
-            : [],
-        after: Object.hasOwn(after.policy.tools, toolName)
-          ? (after.policy.tools[toolName] ?? [])
-          : [],
+        before: toolRules({ policy: beforePolicy, toolName }),
+        after: toolRules({ policy: afterPolicy, toolName }),
       }),
     ),
   ];
   // Keyed by type: a new policy or runtime field fails to compile until the
   // diff reports it. Provenance only explains requirements, so it is left out.
   const policySettings = {
-    description: [beforePolicy?.description, after.policy.description],
-    color: [beforePolicy?.color, after.policy.color],
-    emoji: [beforePolicy?.emoji, after.policy.emoji],
-    promptFile: [beforePolicy?.promptFile, after.policy.promptFile],
-    sandbox: [beforePolicy?.sandbox, after.policy.sandbox],
+    description: [beforePolicy?.description, afterPolicy?.description],
+    color: [beforePolicy?.color, afterPolicy?.color],
+    emoji: [beforePolicy?.emoji, afterPolicy?.emoji],
+    promptFile: [beforePolicy?.promptFile, afterPolicy?.promptFile],
+    sandbox: [beforePolicy?.sandbox, afterPolicy?.sandbox],
     toolPathArguments: [
       beforePolicy?.toolPathArguments,
-      after.policy.toolPathArguments,
+      afterPolicy?.toolPathArguments,
     ],
   } satisfies Record<
     Exclude<
@@ -159,12 +237,12 @@ function diffResolvedProfiles({
   const runtimeSettings = {
     implicitAskDecision: [
       before?.runtime.implicitAskDecision,
-      after.runtime.implicitAskDecision,
+      after?.runtime.implicitAskDecision,
     ],
     // A runtime rule set's requirement adds writable sandbox roots.
-    requirements: [before?.runtime.requirements, after.runtime.requirements],
+    requirements: [before?.runtime.requirements, after?.runtime.requirements],
     // The shipped rule sets selected, which also choose sandbox-denial hints.
-    ruleSets: [before?.runtime.ruleSets, after.runtime.ruleSets],
+    ruleSets: [before?.runtime.ruleSets, after?.runtime.ruleSets],
   } satisfies Record<
     Exclude<keyof ResolvedProfile["runtime"], "provenance">,
     readonly [unknown, unknown]
@@ -181,6 +259,86 @@ function diffResolvedProfiles({
       after: next,
     }));
   return { rules, fields };
+}
+
+function isUnchanged({
+  change,
+}: {
+  readonly change: Pick<ResolvedProfileChange, "rules" | "fields">;
+}): boolean {
+  return change.rules.length + change.fields.length === 0;
+}
+
+/** A snapshot's user profiles by name: how each is declared and what it gives. */
+function userProfiles({
+  snapshot,
+}: {
+  readonly snapshot: ProfileConfigSnapshot | undefined;
+}) {
+  return new Map(
+    snapshot?.declarations.map(({ profile, definition }) => [
+      profile,
+      { definition, resolved: snapshot.config.profiles[profile] },
+    ]),
+  );
+}
+
+/**
+ * Everything a new whole source changes. `before` is absent when there is no
+ * trusted source to compare with: every user profile is then `added`. Both
+ * snapshots must be loaded for the same runtime inputs; the shipped profiles
+ * are then the same on both sides and are not listed.
+ */
+export function profileSourceDiff({
+  before,
+  after,
+}: {
+  readonly before: ProfileConfigSnapshot | undefined;
+  readonly after: ProfileConfigSnapshot;
+}): ProfileSourceDiff {
+  const previousProfiles = userProfiles({ snapshot: before });
+  const nextProfiles = userProfiles({ snapshot: after });
+  const names = new Set([...nextProfiles.keys(), ...previousProfiles.keys()]);
+  const profiles = [...names].flatMap((profile): ProfileSourceChange[] => {
+    const previous = previousProfiles.get(profile);
+    const next = nextProfiles.get(profile);
+    const change = diffResolvedProfiles({
+      before: previous?.resolved,
+      after: next?.resolved,
+    });
+    if (previous !== undefined && next !== undefined && isUnchanged({ change }))
+      return [];
+    return [
+      {
+        profile,
+        change:
+          previous === undefined
+            ? "added"
+            : next === undefined
+              ? "removed"
+              : "changed",
+        inheritedOnly:
+          JSON.stringify(previous?.definition) ===
+          JSON.stringify(next?.definition),
+        ...change,
+      },
+    ];
+  });
+  const globs = {
+    before: before?.directoryGlobDeclarations ?? [],
+    after: after.directoryGlobDeclarations,
+  };
+  return {
+    defaultProfile: {
+      before: before?.config.defaultProfile,
+      after: after.config.defaultProfile,
+    },
+    directoryGlobs:
+      JSON.stringify(globs.before) === JSON.stringify(globs.after)
+        ? undefined
+        : globs,
+    profiles,
+  };
 }
 
 /**
@@ -277,9 +435,7 @@ export function effectiveProfileDiff({
         before: unchanged,
         after: resolved,
       });
-      return change.rules.length + change.fields.length === 0
-        ? []
-        : [{ profile, ...change }];
+      return isUnchanged({ change }) ? [] : [{ profile, ...change }];
     });
   return {
     profile: prepared.profile,

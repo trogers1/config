@@ -2,15 +2,13 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
   ProfileConfigLoadError,
-  loadProfileConfigSnapshot,
-  matchDirectoryGlobs,
   parseRuntimeInputs,
   postureOff,
   stricterPosture,
   type ProfileConfigSnapshot,
 } from "../modules/core.lib";
 import { isErrnoError } from "../modules/errno";
-import { guardLayoutFor, guardProtectedPaths } from "../modules/guardLayout";
+import { guardProtectedPaths } from "../modules/guardLayout";
 import {
   type RequestMessage,
   type ResponseMessage,
@@ -24,6 +22,7 @@ import { startSessionEngine } from "./sessionEngine";
 import { stateOfView } from "./sessionReports";
 import {
   initialPostureRevision,
+  rootSessionProfile,
   sessionProfile,
   sessionView,
   type Session,
@@ -231,12 +230,7 @@ export function registerSession({
   let snapshot: ProfileConfigSnapshot;
   try {
     const { source } = store.verifiedSource();
-    snapshot = loadProfileConfigSnapshot({
-      runtimeInputs,
-      configPath: guardLayoutFor({ stateRoot }).profilesFile,
-      runtime: { readSource: () => source },
-      lintConflicts: false,
-    });
+    snapshot = store.loadSource({ source, runtimeInputs });
   } catch (error) {
     if (error instanceof GuardStoreFailedError)
       return failed({
@@ -281,14 +275,7 @@ export function registerSession({
       message: error.message,
     });
   }
-  const profile =
-    inherited ??
-    matchDirectoryGlobs({
-      cwd: root,
-      declarations: snapshot.directoryGlobDeclarations,
-      home,
-    })?.profile ??
-    snapshot.config.defaultProfile;
+  const profile = inherited ?? rootSessionProfile({ runtimeInputs, snapshot });
   const state = {
     // Without a request the child inherits; with one it never loosens.
     posture:

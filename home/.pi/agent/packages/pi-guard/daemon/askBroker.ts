@@ -23,7 +23,7 @@ import { lineageRootOf, type SessionRegistry } from "./sessions";
 // audit log.
 
 export type AskView = EventData<"ask.added">["ask"];
-export type DecideParams = MethodParams<"ask.decide">;
+type DecideParams = MethodParams<"ask.decide">;
 export type SaveChoice = Extract<DecideParams["choice"], { kind: "save" }>;
 /**
  * A choice as the broker applies it. A `save` reaches it only once its rules

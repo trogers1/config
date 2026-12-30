@@ -5,7 +5,8 @@ import { type AuditEvent } from "./auditRecords";
 
 // The daemon's two output streams. Stdout carries exactly one line, the
 // `ready` event, for whoever launched it (a test, launchd's wrapper). Stderr
-// carries JSON log lines: lifecycle codes only, never frame contents.
+// carries JSON log lines, `lifecycle` and `fatal`: a code, and a detail that
+// may hold an error's text and paths, but never a frame's contents.
 
 export const readyEventSchema = Type.Object(
   {
@@ -31,12 +32,37 @@ export const fatalEventSchema = Type.Object(
 export type FatalEvent = Static<typeof fatalEventSchema>;
 
 /**
+ * A line on stderr about the running daemon: a connection that ended, or
+ * something that failed without stopping it (a session's prompt file, an
+ * audit record).
+ */
+export const lifecycleEventSchema = Type.Object(
+  {
+    event: Type.Literal("lifecycle"),
+    /** What happened, stable enough to search for. */
+    code: Type.String({ minLength: 1 }),
+    /** Why, for whoever reads the log; may name paths. Never sent to a peer. */
+    detail: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+export type LifecycleEvent = Static<typeof lifecycleEventSchema>;
+
+/**
  * The lifecycle code logged when a record could not be written to the audit
  * log and the state change it records applies anyway (an end, a deny).
  */
 const auditFailedCode = "audit_failed";
 
-/** One connection-lifecycle line on stderr; `code` names what happened. */
+/** An error's text for a log line's detail, with its cause's. */
+export function errorDetail({ error }: { readonly error: unknown }): string {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof Error
+    ? `${String(error)}: ${String(cause)}`
+    : String(error);
+}
+
+/** Write one `lifecycleEventSchema` line on stderr. */
 export function logLifecycle({
   code,
   detail,
@@ -44,9 +70,12 @@ export function logLifecycle({
   readonly code: string;
   readonly detail?: string;
 }): void {
-  process.stderr.write(
-    `${JSON.stringify({ event: "lifecycle", code, ...(detail === undefined ? {} : { detail }) })}\n`,
-  );
+  const event: LifecycleEvent = {
+    event: "lifecycle",
+    code,
+    ...(detail === undefined ? {} : { detail }),
+  };
+  process.stderr.write(`${JSON.stringify(event)}\n`);
 }
 
 /**

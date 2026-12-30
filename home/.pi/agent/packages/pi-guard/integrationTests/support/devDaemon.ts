@@ -9,8 +9,10 @@ import { openGuardStore } from "../../daemon/guardStore";
 import { defaultLimits } from "../../daemon/limits";
 import {
   fatalEventSchema,
+  lifecycleEventSchema,
   readyEventSchema,
   type FatalEvent,
+  type LifecycleEvent,
   type ReadyEvent,
 } from "../../daemon/log";
 import { guardLayoutFor } from "../../modules/guardLayout";
@@ -20,6 +22,7 @@ import { builtinPolicyConfig } from "../../modules/profiles.lib";
 import { protocolMethods, type ProtocolRole } from "../../modules/protocol.lib";
 import { handshake, request, type DaemonClient } from "./daemonClient";
 import { requestMessage } from "./protocolSamples";
+import { importInto } from "./storeReplacement";
 
 // A disposable dev daemon (D17, D33): the real `daemon/main.ts` in a real
 // process, serving a temporary state root in `dev` mode. Its environment is an
@@ -46,6 +49,8 @@ export type LaunchedDaemon = {
   readonly exit: Promise<ExitStatus>;
   /** The `fatal` event the daemon wrote to stderr; throws if it wrote none. */
   readonly fatalEvent: () => FatalEvent;
+  /** The lifecycle lines the daemon has written to stderr so far. */
+  readonly lifecycleEvents: () => readonly LifecycleEvent[];
   /** Ask the daemon to stop (SIGTERM) and wait for it to exit. */
   readonly stop: () => Promise<ExitStatus>;
   /** SIGKILL the daemon, leaving its sockets behind. */
@@ -93,12 +98,14 @@ export const teamProfile = "team";
 
 /**
  * A profile file that adds `teamProfile`, extending the catalog's default;
- * selected for `directory` when one is given.
+ * selected for `directory`, and declaring `promptFile`, when one is given.
  */
 export function teamPolicySource({
   directory,
+  promptFile,
 }: {
   readonly directory?: string;
+  readonly promptFile?: string;
 } = {}): string {
   const { defaultProfile } = builtinPolicyConfig({
     runtime: piRuntimeInputs({}),
@@ -110,6 +117,7 @@ export function teamPolicySource({
         description: "The team's profile",
         extends: [defaultProfile],
         ...(directory === undefined ? {} : { directoryGlobs: [directory] }),
+        ...(promptFile === undefined ? {} : { promptFile }),
       },
     },
   });
@@ -128,11 +136,7 @@ export function importSource({
   readonly source: string;
 }): void {
   const store = openGuardStore({ stateRoot, limits: defaultLimits });
-  store.replaceFromImport({
-    source,
-    runtimeInputs: piRuntimeInputs({}),
-    expectedState: store.state(),
-  });
+  importInto({ store, source });
 }
 
 /** Import `teamPolicySource` into the store under `stateRoot`. */
@@ -223,6 +227,20 @@ export function launchDaemon({
     });
   };
 
+  const lifecycleEvents = () =>
+    stderr
+      .split("\n")
+      // The last piece is empty, or a line not yet fully read.
+      .slice(0, -1)
+      .filter((line) => line.includes('"event":"lifecycle"'))
+      .map((line) =>
+        parseOrThrow({
+          unverifiedData: JSON.parse(line),
+          schema: lifecycleEventSchema,
+          message: "daemon lifecycle event",
+        }),
+      );
+
   const signalAndWait = (signal: NodeJS.Signals) => {
     child.kill(signal);
     return exit;
@@ -231,6 +249,7 @@ export function launchDaemon({
     ready,
     exit,
     fatalEvent,
+    lifecycleEvents,
     stop: () => signalAndWait("SIGTERM"),
     kill: () => signalAndWait("SIGKILL"),
   };

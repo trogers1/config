@@ -1,17 +1,17 @@
 import net from "node:net";
 import path from "node:path";
-import { openAuditLog } from "../../daemon/auditLog";
 import { createApproverHub } from "../../daemon/approverHub";
 import { createAskBroker } from "../../daemon/askBroker";
 import { defaultLimits } from "../../daemon/limits";
 import { openGuardStore } from "../../daemon/guardStore";
 import { type HandlerConnection } from "../../daemon/handler";
-import { ensurePrivateDirectory } from "../../daemon/runDirectory";
+import { createReviewSlot } from "../../daemon/reviewSlot";
 import { createSessionRegistry } from "../../daemon/sessions";
+import { storeChangeReporter } from "../../daemon/storeChangeReporter";
 import { createTicketStore } from "../../daemon/tickets";
-import { guardLayoutFor } from "../../modules/guardLayout";
 import { peerIdentity } from "../../modules/peerIdentity";
-import { newEpoch, type EventMessage } from "../../modules/protocol.lib";
+import { type EventMessage } from "../../modules/protocol.lib";
+import { auditedStateRoot } from "./auditedStore";
 import { makeStateRoot } from "./devDaemon";
 
 /** The identity of this test process as a real daemon socket would read it. */
@@ -50,23 +50,8 @@ export async function inProcessAdapterConnection({
 }: {
   readonly directories: string[];
 }) {
-  const stateRoot = makeStateRoot();
-  directories.push(stateRoot);
-  const layout = guardLayoutFor({ stateRoot });
-  for (const directory of [
-    layout.storeDirectory,
-    layout.stateDirectory,
-    layout.auditDirectory,
-  ])
-    ensurePrivateDirectory({ directory });
+  const { stateRoot, layout, epoch, audit } = auditedStateRoot({ directories });
   const registry = createSessionRegistry();
-  const epoch = newEpoch();
-  const audit = openAuditLog({
-    directory: layout.auditDirectory,
-    epoch,
-    segmentBytes: defaultLimits.auditSegmentBytes,
-    segmentCount: defaultLimits.auditSegments,
-  });
   const approvers = createApproverHub();
   /** The events the daemon sent this connection, oldest first. */
   const events: EventMessage[] = [];
@@ -74,7 +59,11 @@ export async function inProcessAdapterConnection({
     role: "adapter",
     peer: await acceptedPeer({ directories }),
     services: {
-      store: openGuardStore({ stateRoot, limits: defaultLimits }),
+      store: openGuardStore({
+        stateRoot,
+        limits: defaultLimits,
+        reporting: { audit, onStateChange: storeChangeReporter({ approvers }) },
+      }),
       audit,
       registry,
       approvers,
@@ -93,6 +82,7 @@ export async function inProcessAdapterConnection({
         now: () => performance.now(),
       }),
     },
+    review: createReviewSlot(),
     sendEvent: ({ message }) => {
       events.push(message);
     },

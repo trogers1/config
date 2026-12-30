@@ -384,6 +384,7 @@ export default function (pi: GuardExtensionAPI) {
     initialPosture: process.env[postureEnvironmentVariable],
     readStartupProfileRequest: () => pi.getFlag(startupProfileFlag.name),
     packageRoot: path.resolve(moduleDir, ".."),
+    onPromptFileFailure: { kind: "fail" },
     host,
     sandbox: { resolve: resolveSandbox, clearCaches: clearSandboxCaches },
     // Dynamic: the test seam swaps the module-level observer at any time.

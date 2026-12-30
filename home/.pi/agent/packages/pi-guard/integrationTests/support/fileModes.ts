@@ -1,3 +1,5 @@
+/** No access for anyone, its owner included. */
+export const noAccessMode = 0;
 /** A file readable by its group and others: what a private file must refuse. */
 export const groupReadableMode = 0o644;
 /** A directory searchable by its group and others: what a private one must refuse. */
