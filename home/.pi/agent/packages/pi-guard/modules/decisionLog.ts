@@ -20,14 +20,13 @@ import {
   readPrivateFile,
   writePrivateFile,
 } from "./privateState";
-import { decisionLogDirectoryEnvironmentVariable } from "./sessionLineage";
 
 /**
  * Every permission decision the gate makes in a Pi session, kept so
  * `/posture-audit` can suggest profile rules (the daemon keeps its own audit
- * log instead). See plans/posture-audit.md. Records hold raw
- * requests (no redaction); protection is the private directory and the
- * default protected-path rule.
+ * log instead). See plans/posture-audit.md. Records hold raw requests (no
+ * redaction); protection is the private directory and the default
+ * protected-path rule.
  */
 
 export const decisionLogRetentionDays = 30;
@@ -64,24 +63,33 @@ export function decisionLogDefaultDirectory({
   return path.join(home, ".pi", "agent", decisionLogDirectoryName);
 }
 
+let directoryForTesting: string | undefined;
+
+/**
+ * Keeps tests out of the user's log. In-process only: an environment variable
+ * would let whatever starts a session point its log at an unprotected
+ * directory with planted records.
+ */
+export function setDecisionLogDirectoryForTesting({
+  directory,
+}: {
+  /** Absolute; undefined restores the real location. */
+  readonly directory: string | undefined;
+}): void {
+  directoryForTesting = directory;
+}
+
 /** The directory in use and the trusted ancestor its checks start from. */
 function decisionLogLocation(): {
   readonly directory: string;
   readonly root: string;
 } {
-  const override = process.env[decisionLogDirectoryEnvironmentVariable];
-  if (override === undefined || override === "")
-    return {
-      directory: decisionLogDefaultDirectory({ home: os.homedir() }),
-      root: os.homedir(),
-    };
-  if (!path.isAbsolute(override))
-    throw new Error(
-      `${decisionLogDirectoryEnvironmentVariable} must be an absolute path: ${override}`,
-    );
-  // Test-only. The override is trusted as its own root: its parent may be
-  // a shared temporary directory.
-  return { directory: override, root: override };
+  // A test's directory is trusted as its own root: its parent may be a shared
+  // temporary directory.
+  if (directoryForTesting !== undefined)
+    return { directory: directoryForTesting, root: directoryForTesting };
+  const home = os.homedir();
+  return { directory: decisionLogDefaultDirectory({ home }), root: home };
 }
 
 /** Outcomes that refused the request, including a saved deny rule. */
@@ -292,6 +300,14 @@ type DecisionLogRead = {
   readonly truncatedFiles: readonly string[];
 };
 
+export function unexpectedFileProblem({
+  file,
+}: {
+  readonly file: string;
+}): string {
+  return `${file}: unexpected file`;
+}
+
 /** Read every record from the last `days` days. */
 export function readDecisionLog({
   now,
@@ -313,7 +329,9 @@ export function readDecisionLog({
     if (name === dismissedFileName) continue;
     const day = recordFilePattern.exec(name)?.[1];
     if (day === undefined) {
-      problems.push(`${path.join(directory, name)}: unexpected file`);
+      problems.push(
+        unexpectedFileProblem({ file: path.join(directory, name) }),
+      );
       continue;
     }
     if (day < firstDay) continue;

@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   decisionLogMessages,
   postureAuditActions,
@@ -15,6 +23,9 @@ import {
   decisionLogMaxFileBytes,
   decisionLogRetentionDays,
   postureAuditDefaultDays,
+  readDecisionLog,
+  setDecisionLogDirectoryForTesting,
+  unexpectedFileProblem,
 } from "../modules/decisionLog";
 import type { DecisionRecord } from "../modules/decisionLog";
 import { policyConfig } from "../modules/policy";
@@ -23,16 +34,14 @@ import { postureEnvironmentVariable, postureNames } from "../modules/posture";
 import { unsafePrivateStatePathMessage } from "../modules/privateState";
 import { defaultProtectedPathRules } from "../modules/protectedPaths";
 import { parseRuntimeInputs } from "../modules/runtimeInputs";
-import { translatePolicy } from "../modules/core.lib";
-import {
-  decisionLogDirectoryEnvironmentVariable,
-  parentSessionEnvironmentVariable,
-} from "../modules/sessionLineage";
+import { terminalSafeText, translatePolicy } from "../modules/core.lib";
+import { parentSessionEnvironmentVariable } from "../modules/sessionLineage";
 import {
   createExtensionHarness,
   harnessSessionId,
   lastCallArgument,
 } from "./support/extensionHarness";
+import { plantFifo, refusedBeforeWriter } from "./support/fifo";
 import { otherExtensionTools } from "./support/otherExtensionTools";
 import {
   allowOnceChoice,
@@ -85,7 +94,7 @@ beforeEach(() => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-audit-"));
   trackTemporaryDirectory({ directory: parent });
   logDirectory = path.join(parent, "decisions");
-  vi.stubEnv(decisionLogDirectoryEnvironmentVariable, logDirectory);
+  setDecisionLogDirectoryForTesting({ directory: logDirectory });
   process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
     config: fixtureConfig(),
   });
@@ -359,6 +368,60 @@ describe("decision log", () => {
     );
   });
 
+  it("records under the home directory, whatever the environment says", async () => {
+    const home = path.join(path.dirname(logDirectory), "home");
+    const elsewhere = path.join(path.dirname(logDirectory), "elsewhere");
+    fs.mkdirSync(path.join(home, ".pi", "agent"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    vi.stubEnv("HOME", home);
+    // The variable that once moved the log.
+    vi.stubEnv("PI_GUARD_DECISION_LOG_DIR", elsewhere);
+    const testDirectory = logDirectory;
+    onTestFinished(() =>
+      setDecisionLogDirectoryForTesting({ directory: testDirectory }),
+    );
+    setDecisionLogDirectoryForTesting({ directory: undefined });
+    logDirectory = decisionLogDefaultDirectory({ home });
+
+    const harness = await startHarness({ posture: "deny" });
+    await harness.callToolDecisivelyWithoutPrompt({
+      toolName: "bash",
+      input: { command: askedCommand },
+    });
+
+    expect(loggedLines()).toEqual([
+      expect.objectContaining({ request: askedCommand }),
+    ]);
+    expect(fs.existsSync(elsewhere)).toBe(false);
+  });
+
+  it("refuses a FIFO planted as a log file without waiting for its writer", () => {
+    fs.mkdirSync(logDirectory, { mode: 0o700 });
+    plantFifo({ filePath: todayFile() });
+    // Read directly: a blocked read would stop the harness's event loop.
+    const { beforeWriter, result } = refusedBeforeWriter({
+      filePath: todayFile(),
+      run: () => {
+        try {
+          return readDecisionLog({ now: new Date(), days: 1 });
+        } catch (error) {
+          return error;
+        }
+      },
+    });
+    expect(result).toEqual(
+      expect.objectContaining({
+        message: unsafePrivateStatePathMessage({
+          label: decisionLogLabel,
+          file: todayFile(),
+        }),
+      }),
+    );
+    expect(beforeWriter).toBe(true);
+  });
+
   it("ends a full session file with one truncation marker", async () => {
     fs.mkdirSync(logDirectory, { mode: 0o700 });
     // Blank lines carry no records, so the reader ignores the padding.
@@ -493,6 +556,25 @@ describe("/posture-audit", () => {
         String(message).includes(`${todayFile()}:3:`),
       ),
     ).toBe(true);
+  });
+
+  it("lists each unreadable entry on its own line, escaped", async () => {
+    fs.mkdirSync(logDirectory, { mode: 0o700 });
+    const names = ["planted-1\u001b[2J", "planted-2"];
+    for (const name of names)
+      fs.writeFileSync(path.join(logDirectory, name), "", { mode: 0o600 });
+    const harness = await startHarness();
+    await harness.runCommand({ name: "posture-audit" });
+    const lines = harness.ui.notify.mock.calls.flatMap(([message]) =>
+      String(message).split("\n"),
+    );
+    for (const name of names)
+      expect(lines).toContain(
+        terminalSafeText({
+          text: unexpectedFileProblem({ file: path.join(logDirectory, name) }),
+        }),
+      );
+    expect(lines.join("")).not.toContain("\u001b");
   });
 
   /**
@@ -855,6 +937,39 @@ describe("/posture-audit", () => {
         profile: fixtureProfile,
       }),
     );
+    afterBlockedSave.press("Escape");
+    (await harness.ui.waitForCustomModal()).press("Escape");
+    await audit;
+  });
+
+  it("escapes a recorded profile name before showing it", async () => {
+    await recordDecisions({ postures: ["allow"] });
+    // The log accepts any profile name; this one would clear the screen.
+    const profile = "planted\u001b[2J";
+    fs.writeFileSync(
+      todayFile(),
+      fs
+        .readFileSync(todayFile(), "utf8")
+        .replace(
+          `"profile":${JSON.stringify(fixtureProfile)}`,
+          `"profile":${JSON.stringify(profile)}`,
+        ),
+    );
+    expect(loggedLines()).toEqual([expect.objectContaining({ profile })]);
+
+    const harness = await startHarness();
+    const audit = harness.runCommand({ name: "posture-audit" });
+    (await harness.ui.waitForCustomModal()).press("Enter");
+    const actions = await harness.ui.waitForCustomModal();
+    expect(actions.render().join("\n")).not.toContain(profile);
+    actions.type(postureAuditActions.save);
+    actions.press("Enter");
+    const afterBlockedSave = await harness.ui.waitForCustomModal();
+    const notice = String(
+      lastCallArgument({ mock: harness.ui.notify, index: 0 }),
+    );
+    expect(notice).toContain(terminalSafeText({ text: profile }));
+    expect(notice).not.toContain("\u001b");
     afterBlockedSave.press("Escape");
     (await harness.ui.waitForCustomModal()).press("Escape");
     await audit;

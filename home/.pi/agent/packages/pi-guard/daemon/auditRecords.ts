@@ -49,6 +49,21 @@ const callFields = {
   callId: Type.String({ minLength: 1 }),
 };
 
+/** What every `ask.resolved` record holds, however the ASK ended. */
+const askResolvedFields = {
+  askId: Type.String({ minLength: 1 }),
+  sessionId: Type.String({ minLength: 1 }),
+  /** The call it decided; `null` for a posture or openUi ASK. */
+  callId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  attestation: Type.Union([
+    Type.Index(attestationSchema, ["kind"]),
+    Type.Null(),
+  ]),
+};
+const saveResolutionSchema = Type.Literal(
+  "save" satisfies Static<typeof askChoiceSchema>["kind"],
+);
+
 /** The peer that tried to redeem a ticket, from the kernel (D24). */
 const redeemingPeerField = { peer: processIdentitySchema };
 
@@ -175,23 +190,29 @@ export const auditRecordSchema = Type.Union([
   }),
   /**
    * An ASK left the queue: an approver's choice under its attestation, or
-   * `withdrawn` (cancelled, or its session ended) with no attestation.
+   * `withdrawn` (cancelled, its session ended, or its save could not be
+   * resolved) with no attestation.
    */
   recordKind({
     kind: "ask.resolved",
     fields: {
-      askId: Type.String({ minLength: 1 }),
-      sessionId: Type.String({ minLength: 1 }),
-      /** The call it decided; `null` for a posture or openUi ASK. */
-      callId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+      ...askResolvedFields,
       resolution: Type.Union([
-        Type.Index(askChoiceSchema, ["kind"]),
+        Type.Exclude(
+          Type.Index(askChoiceSchema, ["kind"]),
+          saveResolutionSchema,
+        ),
         Type.Literal("withdrawn"),
       ]),
-      attestation: Type.Union([
-        Type.Index(attestationSchema, ["kind"]),
-        Type.Null(),
-      ]),
+    },
+  }),
+  /** An ASK answered by saving rules, with the policy revision they made. */
+  recordKind({
+    kind: "ask.resolved",
+    fields: {
+      ...askResolvedFields,
+      resolution: saveResolutionSchema,
+      savedRevision: revisionField.revision,
     },
   }),
   /**

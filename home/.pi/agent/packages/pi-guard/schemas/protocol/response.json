@@ -99,7 +99,6 @@
                     "store_unavailable",
                     "lineage_unavailable",
                     "posture_not_permitted",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -290,7 +289,6 @@
                     "unknown_session",
                     "call_already_exists",
                     "too_many_pending",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -349,12 +347,7 @@
               "required": ["code", "message"],
               "properties": {
                 "code": {
-                  "enum": [
-                    "unknown_session",
-                    "unknown_call",
-                    "not_implemented",
-                    "internal_error"
-                  ]
+                  "enum": ["unknown_session", "unknown_call", "internal_error"]
                 },
                 "message": { "type": "string" }
               },
@@ -413,7 +406,6 @@
                     "call_already_begun",
                     "operation_mismatch",
                     "stale_revision",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -464,13 +456,7 @@
               "type": "object",
               "required": ["code", "message"],
               "properties": {
-                "code": {
-                  "enum": [
-                    "unknown_session",
-                    "not_implemented",
-                    "internal_error"
-                  ]
-                },
+                "code": { "enum": ["unknown_session", "internal_error"] },
                 "message": { "type": "string" }
               },
               "additionalProperties": false
@@ -518,13 +504,7 @@
               "type": "object",
               "required": ["code", "message"],
               "properties": {
-                "code": {
-                  "enum": [
-                    "unknown_session",
-                    "not_implemented",
-                    "internal_error"
-                  ]
-                },
+                "code": { "enum": ["unknown_session", "internal_error"] },
                 "message": { "type": "string" }
               },
               "additionalProperties": false
@@ -572,13 +552,7 @@
               "type": "object",
               "required": ["code", "message"],
               "properties": {
-                "code": {
-                  "enum": [
-                    "unknown_session",
-                    "not_implemented",
-                    "internal_error"
-                  ]
-                },
+                "code": { "enum": ["unknown_session", "internal_error"] },
                 "message": { "type": "string" }
               },
               "additionalProperties": false
@@ -629,7 +603,6 @@
                   "enum": [
                     "unknown_session",
                     "too_many_pending",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -734,7 +707,6 @@
                     "unknown_session",
                     "too_many_pending",
                     "posture_exceeds_parent",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -1070,7 +1042,6 @@
                     "call_cancelled",
                     "stale_revision",
                     "unknown_session",
-                    "not_implemented",
                     "internal_error"
                   ]
                 },
@@ -1127,7 +1098,8 @@
                     "stale_view",
                     "attestation_invalid",
                     "unsandboxed_rule_requires_user_presence",
-                    "not_implemented",
+                    "stale_revision",
+                    "save_refused",
                     "internal_error"
                   ]
                 },

@@ -920,27 +920,30 @@ describe("ask.decide over the admin socket", () => {
     },
   );
 
-  it("fails a valid save closed until the session engine applies it, keeping the ASK pending", async () => {
-    const { view, received, connectApprover, services } =
-      await pendingAskWithApprover();
+  it("answers a save after another decision already_resolved", async () => {
+    const { view, received, connectApprover } = await pendingAskWithApprover();
     const approver = await connectApprover();
+    const params = { askId: view.askId, viewRevision: 0, attestation };
+    expect(
+      await decideOverWire({
+        approver,
+        requestId: 0,
+        params: { ...params, choice: allowOnce },
+      }),
+    ).toMatchObject({ ok: true });
 
-    const response = await decideOverWire({
+    const late = await decideOverWire({
       approver,
-      requestId: 0,
-      params: {
-        askId: view.askId,
-        viewRevision: 0,
-        choice: unsandboxedSave,
-        attestation,
-      },
+      requestId: 1,
+      params: { ...params, choice: unsandboxedSave },
     });
 
-    expect(response).toMatchObject({
+    expect(late).toMatchObject({
       ok: false,
-      error: { code: "not_implemented" },
+      error: { code: "already_resolved" },
     });
-    expect(received).toStrictEqual([]);
-    expect(services.asks.pending()).toStrictEqual([view]);
+    expect(received).toStrictEqual([
+      { kind: "decided", choice: allowOnce, attestation },
+    ]);
   });
 });

@@ -579,13 +579,14 @@ it; inherited asks were already decided by the transform.
 ## Decision log and posture audit
 
 In a Pi session, the gate records every decision it makes on a remaining ASK
-(the daemon keeps its own audit log instead): posture decisions, your answers to prompts (allow once, deny, a saved allow rule, a
-saved deny rule), and denials in sessions without a UI. An answer that a profile or posture change
-made stale is not recorded; the re-checked request is. Each record names the
-session, its session file and turn, the tool call, the launching session for a
-subagent child, the working, startup, and repository directories, the profile,
-the posture, the request, the ASK rules' guidance, and the rule the prompt
-would have offered to save.
+(the daemon keeps its own audit log instead): posture decisions, your answers to
+prompts (allow once, deny, a saved allow rule, a saved deny rule), and denials
+in sessions without a UI. An answer that a profile or posture change made stale
+is not recorded; the re-checked request is. Each record names the session, its
+session file and turn, the tool call, the launching session for a subagent
+child, the working, startup, and repository directories, the profile, the
+posture, the request, the ASK rules' guidance, and the rule the prompt would
+have offered to save.
 
 > [!WARNING]
 > Records hold requests exactly as made, with no redaction. A command or tool
@@ -604,10 +605,6 @@ access to the directory, by its literal path (so the kernel sandbox denies it
 to Bash subprocesses too) and by a `**/.pi/agent/pi-guard-decisions` glob.
 Files older than 30 days are deleted at session start, and a session file
 stops at 1 MiB with a `truncated` marker.
-
-`PI_GUARD_DECISION_LOG_DIR` moves the log to another absolute directory. It
-exists for tests only: that directory gets no protected-path rule, and the
-subagent launcher removes the variable from every child.
 
 `/posture-audit [days]` groups requests that would save the same rules to the
 same profile and lists them, most frequent first, in the fuzzy picker:
@@ -1126,29 +1123,30 @@ distinguish dedicated mutations from Bash access.
 The standard profiles configure `.env*` files and directories as protected and
 `.env.template` as an explicit exception. Search safeguards are derived from the
 active profile rather than hard-coded to `.env`: Bash `rg`/`ripgrep` receives
-one `--iglob` exclusion per protected pattern, placed after the caller's own globs and before any `--` that ends rg's options (`--iglob` exclusions also
+one `--iglob` exclusion per protected pattern, placed after the caller's own
+globs and before any `--` that ends rg's options (`--iglob` exclusions also
 override a caller's `--iglob` and hide other letter cases). ripgrep matches a
 glob against each file's path as it reports it, so a `**/…` pattern is passed as
 written and an absolute, `~` or relative pattern is re-spelled under each search
-root, from the cwd the command's `cd`s lead to (for example, a `~/Code/secret/**`
-rule becomes `secret/**` for `cd ~/Code && rg key`). Guard reads rg's options as
-rg 15 does to tell search paths from patterns and option values, and escapes
-glob characters in path text. Relative rules are anchored at the session's cwd,
-where the gate anchors them for Bash. A search whose cwd Guard cannot determine
-asks (after `pushd`, `popd` or `builtin cd`, for example). A search is denied with guidance when one of its
-paths does not exist yet (it may be created earlier in the same command), when
-a preceding `cd` would fail, when a path is spelled with `.`, `..` or repeated
-`/` segments, or when an expansion before `--` hides where rg's options end.
-Pi's built-in `grep` tool is blocked in every profile: it runs in-process,
-outside the sandbox, and accepts only one glob, which would replace these
-exclusions. Its denial points to Bash `rg` instead. For example,
-`rg --glob '**/*.ts' 'PATTERN' .` retains the caller's TypeScript filter and
-receives protected exclusions afterward, so those exclusions cannot be
-re-included. Exceptions are not injected as positive globs — ripgrep treats any
-positive glob as a whitelist for implicit searches, which would hide every
-non-exception file — and they remain reachable because ripgrep searches
-explicitly named paths regardless of globs. Raw `grep` and `git grep` are
-denied because their recursive behavior cannot be safely rewritten across
+root, from the cwd the command's `cd`s lead to (for example, a
+`~/Code/secret/**` rule becomes `secret/**` for `cd ~/Code && rg key`). Guard
+reads rg's options as rg 15 does to tell search paths from patterns and option
+values, and escapes glob characters in path text. Relative rules are anchored at
+the session's cwd, where the gate anchors them for Bash. A search whose cwd
+Guard cannot determine asks (after `pushd`, `popd` or `builtin cd`, for
+example). A search is denied with guidance when one of its paths does not exist
+yet (it may be created earlier in the same command), when a preceding `cd` would
+fail, when a path is spelled with `.`, `..` or repeated `/` segments, or when an
+expansion before `--` hides where rg's options end. Pi's built-in `grep` tool is
+blocked in every profile: it runs in-process, outside the sandbox, and accepts
+only one glob, which would replace these exclusions. Its denial points to Bash
+`rg` instead. For example, `rg --glob '**/*.ts' 'PATTERN' .` retains the
+caller's TypeScript filter and receives protected exclusions afterward, so those
+exclusions cannot be re-included. Exceptions are not injected as positive globs
+— ripgrep treats any positive glob as a whitelist for implicit searches, which
+would hide every non-exception file — and they remain reachable because ripgrep
+searches explicitly named paths regardless of globs. Raw `grep` and `git grep`
+are denied because their recursive behavior cannot be safely rewritten across
 supported platforms.
 
 In non-interactive contexts where confirmation is unavailable, `ask` decisions

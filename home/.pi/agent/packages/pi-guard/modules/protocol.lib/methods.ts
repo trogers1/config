@@ -261,8 +261,11 @@ export const protocolMethods = {
    * Decide a pending ASK against the view the approver showed. The first
    * valid decision wins (D29). A `save` whose rule edits include a Bash rule
    * with `sandbox: "off"` is accepted only under an attestation that proves
-   * user presence; the daemon (M7) refuses any other with
-   * `unsandboxed_rule_requires_user_presence`.
+   * user presence; the daemon refuses any other with
+   * `unsandboxed_rule_requires_user_presence`. A save is refused as
+   * `stale_revision` when the policy or posture changed since the call was
+   * requested. Once saved, the call is decided again under the new policy
+   * (D16); a rule that does not cover it leaves it denied.
    */
   "ask.decide": {
     role: "approver",
@@ -282,6 +285,8 @@ export const protocolMethods = {
       "stale_view",
       "attestation_invalid",
       "unsandboxed_rule_requires_user_presence",
+      "stale_revision",
+      "save_refused",
     ],
   },
 } as const satisfies Record<string, MethodDefinition>;

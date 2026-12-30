@@ -1,3 +1,4 @@
+import { ProfileSourceReplacedError } from "../modules/core.lib";
 import {
   type MethodErrorCode,
   type ResponseMessage,
@@ -5,15 +6,27 @@ import {
 import {
   AskAlreadyResolvedError,
   type DecideParams,
+  type SaveChoice,
   StaleViewError,
   UnknownAskError,
 } from "./askBroker";
 import { failed, succeeded, type HandlerInput } from "./handler";
+import { logLifecycle } from "./log";
+import { SaveRefusedError, saveRules } from "./saveRules";
 
 // `ask.decide`: an approver's decision on a pending ASK. The first valid
-// decision wins; the broker checks and applies it in one tick.
+// decision wins; the broker checks and applies it in one tick. A save commits
+// its rules first, in that same tick.
 
-type SaveChoice = Extract<DecideParams["choice"], { kind: "save" }>;
+/** The lifecycle code logged when a save's ASK could not be resolved as one. */
+const saveUnresolvedCode = "ask_save_unresolved";
+
+/** What a save that failed part way did to the rules, as its answer says. */
+export const saveWrittenMessages = {
+  saved: ({ revision }: { readonly revision: string }) =>
+    `The rules were saved at revision ${revision}`,
+  maybeSaved: "The rules may have been saved",
+} as const;
 
 /**
  * Whether the attestation proves a user was present (D29). Every kind
@@ -32,44 +45,11 @@ function provesUserPresence({
   }
 }
 
-/** Whether a save adds a Bash rule that runs outside the kernel sandbox. */
-function savesUnsandboxedRule({
-  choice,
-}: {
-  readonly choice: SaveChoice;
-}): boolean {
-  return choice.ruleEdits.some(
-    (edit) => edit.kind === "bash" && edit.rule.sandbox === "off",
-  );
-}
-
 /**
- * The seam where a save is applied: write the rule edits to the profile store,
- * then decide the call again under the new policy (D16). The engine does
- * not export rule saving, and nothing maps wire rule edits to its drafts,
- * so a save is refused and the ASK stays pending: the approver can still
- * deny or allow it once.
- *
- * When saving lands, a save that decides the call again under the new
- * policy must also re-capture the call's `reservedUnder`: otherwise
- * `recordOutcome` (calls.ts) sees the policy changed since the reservation
- * and denies every allow after a save.
- */
-function applySave({
-  request,
-}: HandlerInput<"ask.decide">): ResponseMessage<"ask.decide"> {
-  return failed({
-    request,
-    code: "not_implemented",
-    message:
-      "Saving rule edits from an ASK is not built yet; the ASK is still pending",
-  });
-}
-
-/**
- * The failed answer to a broker refusal. Anything else (a failed audit
- * write, a bug) is rethrown and answered `internal_error`; the ASK stays
- * pending either way.
+ * The failed answer to a broker or save refusal. Anything else (a failed audit
+ * write, a bug) is rethrown and answered `internal_error`. Nothing was
+ * applied and the ASK stays pending either way; a save that wrote its rules
+ * and then failed does not come here (`withdrawnSave`).
  */
 function refusal({
   request,
@@ -85,9 +65,93 @@ function refusal({
         ? "already_resolved"
         : error instanceof StaleViewError
           ? "stale_view"
-          : undefined;
+          : error instanceof SaveRefusedError
+            ? error.code
+            : undefined;
   if (code === undefined || !(error instanceof Error)) throw error;
   return failed({ request, code, message: error.message });
+}
+
+/**
+ * End the ASK of a save that failed once its rules were, or may have been,
+ * written: a pending ASK would say nothing had been saved. It is withdrawn,
+ * so the call is denied, and the answer says what was `written`.
+ */
+function withdrawnSave({
+  request,
+  connection,
+  written,
+  error,
+}: HandlerInput<"ask.decide"> & {
+  readonly written: string;
+  readonly error: unknown;
+}): ResponseMessage<"ask.decide"> {
+  // Answered here, not rethrown, so the connection does not log it.
+  const { askId } = request.params;
+  const cause = error instanceof Error ? error.cause : undefined;
+  const reason =
+    cause instanceof Error
+      ? `${String(error)}: ${String(cause)}`
+      : String(error);
+  logLifecycle({
+    code: saveUnresolvedCode,
+    detail: `ASK ${askId}: ${written}: ${reason}`,
+  });
+  try {
+    connection.services.asks.withdraw({ askId });
+  } catch (withdrawError) {
+    // No longer pending either way; the answer must still say what was written.
+    if (
+      !(withdrawError instanceof AskAlreadyResolvedError) &&
+      !(withdrawError instanceof UnknownAskError)
+    )
+      throw withdrawError;
+  }
+  return failed({
+    request,
+    code: "internal_error",
+    message: `${written}, but the ASK could not be resolved as a save; it was withdrawn and its call denied`,
+  });
+}
+
+/** Save the choice's rules, then resolve the ASK as saved. */
+function decideSave({
+  request,
+  connection,
+  choice,
+}: HandlerInput<"ask.decide"> & {
+  readonly choice: SaveChoice;
+}): ResponseMessage<"ask.decide"> {
+  const { asks } = connection.services;
+  const { askId, viewRevision, attestation } = request.params;
+  let applied: ReturnType<typeof saveRules>;
+  try {
+    applied = saveRules({
+      view: asks.decidable({ askId, viewRevision }),
+      choice,
+      userPresenceProven: provesUserPresence({ attestation }),
+      services: connection.services,
+    });
+  } catch (error) {
+    if (!(error instanceof ProfileSourceReplacedError)) throw error;
+    return withdrawnSave({
+      request,
+      connection,
+      written: saveWrittenMessages.maybeSaved,
+      error,
+    });
+  }
+  try {
+    asks.decide({ askId, viewRevision, choice: applied, attestation });
+  } catch (error) {
+    return withdrawnSave({
+      request,
+      connection,
+      written: saveWrittenMessages.saved({ revision: applied.revision }),
+      error,
+    });
+  }
+  return succeeded({ request, result: {} });
 }
 
 /** Answer `ask.decide`. */
@@ -95,22 +159,18 @@ export function handleAskDecide({
   request,
   connection,
 }: HandlerInput<"ask.decide">): ResponseMessage<"ask.decide"> {
-  const { asks } = connection.services;
   const { askId, viewRevision, choice, attestation } = request.params;
   try {
-    if (choice.kind !== "save") {
-      asks.decide({ askId, viewRevision, choice, attestation });
-      return succeeded({ request, result: {} });
-    }
-    asks.assertDecidable({ askId, viewRevision });
+    if (choice.kind === "save")
+      return decideSave({ request, connection, choice });
+    connection.services.asks.decide({
+      askId,
+      viewRevision,
+      choice,
+      attestation,
+    });
+    return succeeded({ request, result: {} });
   } catch (error) {
     return refusal({ request, error });
   }
-  if (savesUnsandboxedRule({ choice }) && !provesUserPresence({ attestation }))
-    return failed({
-      request,
-      code: "unsandboxed_rule_requires_user_presence",
-      message: `A rule with sandbox "off" needs an attestation of user presence, not ${attestation.kind}`,
-    });
-  return applySave({ request, connection });
 }

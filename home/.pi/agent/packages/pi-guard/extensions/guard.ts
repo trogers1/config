@@ -86,6 +86,7 @@ import {
   type Rule,
   type ToolPolicy,
   type WritePathContext,
+  savedDecisionOf,
 } from "../modules/policyHelpers";
 import {
   validateCustomProfileName,
@@ -2025,9 +2026,7 @@ export default function (pi: GuardExtensionAPI) {
     const log = readDecisionLog({ now, days });
     if (log.problems.length > 0)
       ctx.ui.notify(
-        terminalSafeText({
-          text: postureAuditMessages.unreadable({ problems: log.problems }),
-        }),
+        postureAuditMessages.unreadable({ problems: log.problems }),
         "warning",
       );
     if (log.truncatedFiles.length > 0)
@@ -2576,15 +2575,6 @@ function restoreToolInput({
     });
 }
 
-/** The one decision a save of several rules is recorded as. */
-function savedDecisionOf({
-  rules,
-}: {
-  readonly rules: ReadonlyArray<{ readonly decision: string }>;
-}): DurableDecision {
-  return rules.some(({ decision }) => decision === "deny") ? "deny" : "allow";
-}
-
 function plural({
   count,
   noun,
@@ -2644,17 +2634,18 @@ export const postureAuditMessages = {
     profile,
   }: {
     readonly profile: string;
-  }): string => `Recorded under profile '${profile}'; switch to it to save.`,
+  }): string =>
+    `Recorded under profile '${terminalSafeText({ text: profile })}'; switch to it to save.`,
   unreadable: ({
     problems,
   }: {
     readonly problems: readonly string[];
   }): string =>
-    `Skipped unreadable decision log entries:\n${problems.join("\n")}`,
+    `Skipped unreadable decision log entries:\n${problems.map((text) => terminalSafeText({ text })).join("\n")}`,
   truncated: ({ files }: { readonly files: number }): string =>
     `${plural({ count: files, noun: "session log" })} reached the size limit; later decisions in ${files === 1 ? "it were" : "them were"} not recorded.`,
   notUserOwned: ({ profile }: { readonly profile: string }): string =>
-    `Profile '${profile}' is not user-owned, so it cannot be changed.`,
+    `Profile '${terminalSafeText({ text: profile })}' is not user-owned, so it cannot be changed.`,
 } as const;
 
 export const permissionRequestHeadings = {

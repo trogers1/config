@@ -9,6 +9,7 @@ import {
   eventNames,
   frameHeaderBytes,
   maxFrameBytes,
+  maxRuleEditsPerSave,
   maxSoftwareFieldLength,
   maxStartupCwdLength,
   methodNames,
@@ -388,6 +389,11 @@ describe("protocol requests", () => {
     method: "session.register",
     requestId: 1,
   });
+  const ruleEdits = ({ count }: { readonly count: number }) =>
+    Array.from({ length: count }, (_, index) => ({
+      kind: "bash",
+      rule: { pattern: `make ${index}`, decision: "allow" },
+    }));
   const invalidParams = [
     {
       label: "a ticket that is not lowercase hex",
@@ -409,6 +415,19 @@ describe("protocol requests", () => {
       message: {
         ...decide,
         params: { ...decide.params, choice: { kind: "save", ruleEdits: [] } },
+      },
+    },
+    {
+      label: "a save with more rule edits than one save may carry",
+      message: {
+        ...decide,
+        params: {
+          ...decide.params,
+          choice: {
+            kind: "save",
+            ruleEdits: ruleEdits({ count: maxRuleEditsPerSave + 1 }),
+          },
+        },
       },
     },
     {
@@ -439,6 +458,19 @@ describe("protocol requests", () => {
       },
     },
   ];
+
+  it("accepts a save with as many rule edits as one save may carry", () => {
+    const choice = {
+      kind: "save",
+      ruleEdits: ruleEdits({ count: maxRuleEditsPerSave }),
+    };
+    expect(
+      parseRequestAs({
+        role: protocolMethods[decide.method].role,
+        unverifiedMessage: { ...decide, params: { ...decide.params, choice } },
+      }),
+    ).toMatchObject({ params: { choice } });
+  });
 
   it.each(invalidParams)("refuses $label", ({ message }) => {
     const role = protocolMethods[message.method].role;

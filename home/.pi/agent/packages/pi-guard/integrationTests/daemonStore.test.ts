@@ -367,6 +367,42 @@ describe("a commit", () => {
     expect(failedState({ store }).code).toBe(code.unmanaged);
   });
 
+  it("says the source may be replaced when a failed write cannot be read back", () => {
+    const layout = newLayout();
+    const store = openGuardStore({
+      stateRoot: layout.stateRoot,
+      limits: defaultLimits,
+      audit: {
+        // Runs just before the write: the directory then refuses both it and
+        // the read that would tell what is on disk, for real.
+        append: () => {
+          fs.chmodSync(layout.storeDirectory, 0);
+        },
+      },
+    });
+
+    const commit = () =>
+      store.commit({
+        apply: ({ configPath, writer }) =>
+          applyProfileAuthoringCommit({
+            writer,
+            runtimeInputs,
+            configPath,
+            draft: firstProfileDraft(),
+          }),
+      });
+    let error: unknown;
+    try {
+      error = thrownBy({ run: commit });
+    } finally {
+      // Before `afterEach`, which has to remove the state root.
+      fs.chmodSync(layout.storeDirectory, 0o700);
+    }
+
+    expect(error).toBeInstanceOf(ProfileSourceReplacedError);
+    expect(error).toMatchObject({ cause: { code: "EACCES" } });
+  });
+
   it("keeps the prompt file the replaced source references when the manifest cannot be written", () => {
     const layout = newLayout();
     const store = openStore({ layout, limits: { stateFileBytes: 10 } });

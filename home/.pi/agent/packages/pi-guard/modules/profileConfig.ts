@@ -15,6 +15,7 @@ import {
   applyPolicyTransforms,
   assertProfileNameLength,
   bashRuleIdentityKey,
+  bashRuleScope,
   durableDecisionSchema,
   parsePolicyConfig,
   parseProfilePolicy,
@@ -43,6 +44,7 @@ import {
   type ProfileConfigFile,
   type ProfileConfigProfile,
   type ProfilePolicyFragment,
+  type ProfileRuleEdit,
   type ResolvedProfile,
   type ProfileTransformName,
 } from "./policyHelpers";
@@ -88,16 +90,17 @@ import {
 } from "./profilePromptFile";
 
 /**
- * An ASK save that would edit a Bash rule with `sandbox: "off"`. Pi refuses
- * it, writing nothing, until M7 enforces user presence for such an edit
- * (phase-4-contracts.md, `unsandboxed_rule_requires_user_presence`).
+ * An ASK save that would edit a Bash rule with `sandbox: "off"`, without
+ * proof of user presence (phase-4-contracts.md,
+ * `unsandboxed_rule_requires_user_presence`). Nothing is written. Pi cannot
+ * prove presence; the daemon can, by an approver's attestation.
  */
 export class UnsandboxedRuleRequiresUserPresenceError extends Error {
   readonly pattern: string;
 
   constructor({ pattern }: { readonly pattern: string }) {
     super(
-      `Cannot save a rule for '${pattern}': it would edit a Bash rule that runs outside the kernel sandbox (sandbox: "off"), which needs user presence that Pi cannot prove yet. Edit the profile file directly.`,
+      `Cannot save a rule for '${pattern}': it would edit a Bash rule that runs outside the kernel sandbox (sandbox: "off"), which needs proof of user presence that this save does not carry. Edit the profile file directly.`,
     );
     this.name = "UnsandboxedRuleRequiresUserPresenceError";
     this.pattern = pattern;
@@ -1646,6 +1649,17 @@ export type ApplyProfileRuleChangesOptions = {
   changes: readonly ProfileRuleChange[];
 };
 
+/** What only this module's callers of the preparation step may state. */
+type PrepareProfileRuleChangesOptions = ApplyProfileRuleChangesOptions & {
+  /**
+   * Whether the user proved presence for this save, which a Bash rule with
+   * `sandbox: "off"` needs.
+   */
+  readonly userPresenceProven: boolean;
+  /** The source to change, when the caller has already read it. */
+  readonly sourceOverride?: string;
+};
+
 type RuleSectionEdit<T> =
   { readonly mode: "omit" } | { readonly mode: "set"; readonly value: T };
 type BashDeclaration = NonNullable<
@@ -3002,7 +3016,7 @@ type PreparedProfileRuleChanges = {
 
 /** Build and validate the mutation input before any durable write occurs. */
 function prepareProfileRuleChanges(
-  options: ApplyProfileRuleChangesOptions,
+  options: PrepareProfileRuleChangesOptions,
 ): PreparedProfileRuleChanges {
   const configPath = resolveProfileConfigPath({
     configPath: options.configPath,
@@ -3024,7 +3038,11 @@ function prepareProfileRuleChanges(
       );
   }
   for (const change of options.changes)
-    if (change.kind === "bash" && change.scope?.sandbox === "off")
+    if (
+      change.kind === "bash" &&
+      change.scope?.sandbox === "off" &&
+      !options.userPresenceProven
+    )
       throw new UnsandboxedRuleRequiresUserPresenceError({
         pattern: change.pattern,
       });
@@ -3038,7 +3056,13 @@ function prepareProfileRuleChanges(
         configPath,
         `invalid durable decision '${String(change.decision)}' for '${change.pattern}'`,
       );
-  const { source, revision } = readMutationSource({ configPath });
+  const { source, revision } =
+    options.sourceOverride === undefined
+      ? readMutationSource({ configPath })
+      : {
+          source: options.sourceOverride,
+          revision: profileSourceRevision({ source: options.sourceOverride }),
+        };
   const parsed: unknown = parse({
     source,
     errors: [],
@@ -3155,35 +3179,42 @@ function prepareProfileRuleChanges(
   };
 }
 
+/** Commit a prepared mutation; returns the revision the file is at after. */
 function commitPreparedProfileRuleChanges({
   runtimeInputs,
   prepared,
   expectedRevision,
   write,
+  lintConflicts = true,
 }: {
   /** The runtime the shipped catalog a profile file resolves over is built for. */
   readonly runtimeInputs: RuntimeInputs;
   readonly prepared: PreparedProfileRuleChanges;
   readonly expectedRevision?: string;
   readonly write: ProfileSourceAccess["write"];
-}): void {
+  /** Off when the host has no terminal for the conflict lint to warn on. */
+  readonly lintConflicts?: boolean;
+}): { readonly revision: string } {
   // Validate before opening a temporary file; this is the same core used by
   // Declaration edits use the same validation-before-write invariant.
   loadProfileConfigSource({
     runtimeInputs,
     configPath: prepared.configPath,
     source: prepared.updated,
+    lintConflicts,
   });
   if (
     expectedRevision !== undefined &&
     expectedRevision !== prepared.sourceRevision
   )
     throw new ProfileConfigConflictError(prepared.configPath);
-  if (prepared.updated === prepared.source) return;
+  if (prepared.updated === prepared.source)
+    return { revision: prepared.sourceRevision };
   write({
     source: prepared.updated,
     expectedRevision: expectedRevision ?? prepared.sourceRevision,
   });
+  return { revision: profileSourceRevision({ source: prepared.updated }) };
 }
 
 /** Apply a set of rule changes in one validated, atomic mutation. */
@@ -3200,7 +3231,11 @@ export function applyProfileRuleChanges(
       // committing a candidate prepared by a concurrent writer's snapshot.
       commitPreparedProfileRuleChanges({
         runtimeInputs: options.runtimeInputs,
-        prepared: prepareProfileRuleChanges(options),
+        prepared: prepareProfileRuleChanges({
+          ...options,
+          // Pi cannot prove presence.
+          userPresenceProven: false,
+        }),
         expectedRevision: options.expectedRevision,
         write,
       });
@@ -3241,6 +3276,72 @@ function failedCustomToolAppend({
   };
 }
 
+/** `source` with custom-tool rules appended to a profile's local ones. */
+function sourceWithCustomToolRules({
+  source,
+  configPath,
+  profile,
+  toolName,
+  rules,
+}: Pick<
+  AppendCustomToolRulesRequest,
+  "configPath" | "profile" | "toolName" | "rules"
+> & { readonly source: string }): string {
+  const parseErrors: ParseError[] = [];
+  const parsed: unknown = parse({
+    source,
+    errors: parseErrors,
+    options: { allowTrailingComma: true },
+  });
+  if (parseErrors.length > 0)
+    throw new ProfileConfigMalformedError(
+      configPath,
+      `JSONC parse error: ${parseErrors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
+    );
+  // All mutation inputs cross the same TypeBox schema boundary as the
+  // loader before individual JSON values are inspected below.
+  let validatedConfig: ProfileConfigFile;
+  try {
+    validatedConfig = parseOrThrow({
+      unverifiedData: parsed,
+      schema: profileConfigFileSchema,
+      message: "schema validation failed",
+    });
+  } catch (error) {
+    throw new ProfileConfigSchemaInvalidError(
+      configPath,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (!Object.hasOwn(validatedConfig.profiles, profile))
+    throw new ProfileConfigLoadError(
+      configPath,
+      `profile '${profile}' does not exist`,
+    );
+  const definition = validatedConfig.profiles[profile];
+  const tools = definition.tools;
+  // Bracket lookup would read Object.prototype for a valid JSON key such
+  // as "__proto__". Only an own declaration is authoritative.
+  const existing =
+    tools && Object.hasOwn(tools, toolName) ? tools[toolName] : [];
+  const existingRules = parseOrThrow({
+    unverifiedData: existing,
+    schema: customToolRuleArraySchema,
+    message: `tools.${toolName} must be an array of custom-tool rules`,
+  });
+  const appendedRules = parseOrThrow({
+    unverifiedData: rules,
+    schema: customToolRuleArraySchema,
+    message: "invalid custom-tool rules",
+  });
+  return applyRuleArrayEdit(
+    source,
+    ["profiles", profile, "tools", toolName],
+    existingRules,
+    [...existingRules, ...appendedRules],
+  );
+}
+
 /** Append validated custom-tool declarations without replacing existing local rules. */
 export function appendCustomToolRules({
   writer = lockfileProfileSourceWriter,
@@ -3265,59 +3366,13 @@ export function appendCustomToolRules({
         const { source, revision } = readMutationSource({ configPath });
         if (revision !== expectedRevision)
           throw new ProfileConfigConflictError(configPath);
-        const parseErrors: ParseError[] = [];
-        const parsed: unknown = parse({
+        const updated = sourceWithCustomToolRules({
           source,
-          errors: parseErrors,
-          options: { allowTrailingComma: true },
+          configPath,
+          profile,
+          toolName,
+          rules,
         });
-        if (parseErrors.length > 0)
-          throw new ProfileConfigMalformedError(
-            configPath,
-            `JSONC parse error: ${parseErrors.map((error) => printParseErrorCode(error.error)).join(", ")}`,
-          );
-        // All mutation inputs cross the same TypeBox schema boundary as the
-        // loader before individual JSON values are inspected below.
-        let validatedConfig: ProfileConfigFile;
-        try {
-          validatedConfig = parseOrThrow({
-            unverifiedData: parsed,
-            schema: profileConfigFileSchema,
-            message: "schema validation failed",
-          });
-        } catch (error) {
-          throw new ProfileConfigSchemaInvalidError(
-            configPath,
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-        if (!Object.hasOwn(validatedConfig.profiles, profile))
-          throw new ProfileConfigLoadError(
-            configPath,
-            `profile '${profile}' does not exist`,
-          );
-        const definition = validatedConfig.profiles[profile];
-        const tools = definition.tools;
-        // Bracket lookup would read Object.prototype for a valid JSON key such
-        // as "__proto__". Only an own declaration is authoritative.
-        const existing =
-          tools && Object.hasOwn(tools, toolName) ? tools[toolName] : [];
-        const existingRules = parseOrThrow({
-          unverifiedData: existing,
-          schema: customToolRuleArraySchema,
-          message: `tools.${toolName} must be an array of custom-tool rules`,
-        });
-        const appendedRules = parseOrThrow({
-          unverifiedData: rules,
-          schema: customToolRuleArraySchema,
-          message: "invalid custom-tool rules",
-        });
-        const updated = applyRuleArrayEdit(
-          source,
-          ["profiles", profile, "tools", toolName],
-          existingRules,
-          [...existingRules, ...appendedRules],
-        );
         // Validate the complete post-mutation document before its atomic write.
         loadProfileConfigSource({
           runtimeInputs,
@@ -3341,4 +3396,152 @@ export function appendCustomToolRules({
       return { status: "rejected", reason: error.details };
     return failedCustomToolAppend({ error });
   }
+}
+
+type CustomToolRuleEdit = Extract<
+  ProfileRuleEdit,
+  { readonly kind: "customTool" }
+>;
+
+/** An edit's row as the change that replaces its identity in the profile. */
+function ruleChangeOf({
+  edit,
+  configPath,
+}: {
+  readonly edit: Exclude<ProfileRuleEdit, CustomToolRuleEdit>;
+  readonly configPath: string;
+}): ProfileRuleChange {
+  const { pattern, guidance } = edit.rule;
+  const decision = durableDecisionOf({ rule: edit.rule, configPath });
+  const common = { pattern, guidance, decision };
+  switch (edit.kind) {
+    case "bash":
+      return {
+        ...common,
+        kind: edit.kind,
+        scope: bashRuleScope({ rule: edit.rule }),
+      };
+    case "read":
+      return {
+        ...common,
+        kind: edit.kind,
+        contexts: edit.rule.contexts,
+        pathMatch: edit.rule.pathMatch,
+      };
+    case "write":
+      return { ...common, kind: edit.kind, contexts: edit.rule.contexts };
+    case "protected":
+      return { ...common, kind: edit.kind };
+  }
+}
+
+/** A saved rule answers an ASK, so it must allow or deny, never ask again. */
+function durableDecisionOf({
+  rule,
+  configPath,
+}: {
+  readonly rule: ProfileRuleEdit["rule"];
+  readonly configPath: string;
+}): DurableDecision {
+  if (rule.decision === "ask")
+    throw new ProfileConfigLoadError(
+      configPath,
+      "a saved rule must allow or deny, not ask",
+    );
+  return rule.decision;
+}
+
+/** The rules to append to each custom tool, in the order they were given. */
+function customToolRulesByName({
+  edits,
+  configPath,
+}: {
+  readonly edits: readonly CustomToolRuleEdit[];
+  readonly configPath: string;
+}): ReadonlyMap<string, readonly CustomToolRule[]> {
+  const rulesByName = new Map<string, CustomToolRule[]>();
+  for (const { toolName, rule } of edits) {
+    const nameError = customToolNameError({ name: toolName });
+    if (nameError !== undefined)
+      throw new ProfileConfigLoadError(configPath, nameError);
+    durableDecisionOf({ rule, configPath });
+    const rules = rulesByName.get(toolName);
+    if (rules === undefined) rulesByName.set(toolName, [rule]);
+    else rules.push(rule);
+  }
+  return rulesByName;
+}
+
+/**
+ * Save reviewed rules of any kind to one profile, in one write: all of them
+ * or none. A Bash, path or protected-path rule replaces the one with its
+ * identity; a custom-tool rule is appended after the tool's others. Returns
+ * the revision the profile file is at afterwards. Throws
+ * `ProfileConfigConflictError` when the file is not at `expectedRevision`,
+ * `UnsandboxedRuleRequiresUserPresenceError`, or `ProfileConfigLoadError`
+ * for edits that do not make a valid profile file, writing nothing.
+ */
+export function applyProfileRuleEdits({
+  writer = lockfileProfileSourceWriter,
+  runtimeInputs,
+  configPath,
+  expectedRevision,
+  profile,
+  edits,
+  userPresenceProven,
+}: Required<
+  Pick<ApplyProfileRuleChangesOptions, "configPath" | "expectedRevision">
+> &
+  Pick<
+    PrepareProfileRuleChangesOptions,
+    "writer" | "runtimeInputs" | "userPresenceProven"
+  > & {
+    readonly profile: string;
+    readonly edits: readonly ProfileRuleEdit[];
+  }): { readonly revision: string } {
+  return writer.run({
+    configPath,
+    operation: ({ write }) => {
+      const { source, revision } = readMutationSource({ configPath });
+      // First, so a stale save is told so even when its edits are invalid too.
+      if (revision !== expectedRevision)
+        throw new ProfileConfigConflictError(configPath);
+      const changes = edits
+        .filter((edit) => edit.kind !== "customTool")
+        .map((edit) => ruleChangeOf({ edit, configPath }));
+      const prepared: PreparedProfileRuleChanges =
+        changes.length === 0
+          ? { configPath, source, sourceRevision: revision, updated: source }
+          : prepareProfileRuleChanges({
+              runtimeInputs,
+              configPath,
+              target: { mode: "update", profile },
+              changes,
+              userPresenceProven,
+              sourceOverride: source,
+            });
+      const customToolRules = customToolRulesByName({
+        edits: edits.filter((edit) => edit.kind === "customTool"),
+        configPath,
+      });
+      const updated = [...customToolRules].reduce(
+        (current, [toolName, rules]) =>
+          sourceWithCustomToolRules({
+            source: current,
+            configPath,
+            profile,
+            toolName,
+            rules,
+          }),
+        prepared.updated,
+      );
+      return commitPreparedProfileRuleChanges({
+        runtimeInputs,
+        prepared: { ...prepared, updated },
+        expectedRevision,
+        write,
+        lintConflicts: false,
+      });
+    },
+  });
 }

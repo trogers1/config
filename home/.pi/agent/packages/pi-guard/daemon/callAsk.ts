@@ -1,6 +1,10 @@
 import { type Operation, type ToolOwner } from "../modules/core.lib";
 import { type Approval, type AskRequest } from "../modules/engine.lib";
-import { TooManyPendingError, type AskOutcome } from "./askBroker";
+import {
+  TooManyPendingError,
+  type AskOutcome,
+  type AskView,
+} from "./askBroker";
 import { isUndecided } from "./callTable";
 import { type HandlerConnection } from "./handler";
 import { ownSession } from "./ownSession";
@@ -74,10 +78,37 @@ async function freshAllow({
   }
 }
 
+/** The engine's answer for an approver's choice; the call still waits. */
+function approvalOf({
+  choice,
+  request,
+  waiting,
+}: {
+  readonly choice: Extract<AskOutcome, { readonly kind: "decided" }>["choice"];
+  readonly request: AskRequest;
+  readonly waiting: () => boolean;
+}): Approval | Promise<Approval> {
+  switch (choice.kind) {
+    case "allowOnce":
+      return freshAllow({ request, waiting });
+    case "deny":
+      return denied;
+    case "save":
+      // Saving is not approval (D16): the engine adopts the saved policy and
+      // decides the call again.
+      return {
+        approved: false,
+        profileUpdated: true,
+        savedDecision: choice.savedDecision,
+      };
+  }
+}
+
 /**
  * The asker for one reserved call. A call gets one ASK (fail closed): an
  * evaluation that restarts and asks again is denied, so an approver's answer
- * is never applied to a question it was not shown.
+ * is never applied to a question it was not shown. That includes a call whose
+ * saved rules still leave something to ask.
  */
 export function createCallAsker({
   connection,
@@ -117,7 +148,7 @@ export function createCallAsker({
     // The engine asks after adopting the store's policy: a change it made
     // reaches the owner and the approvers before the ASK it leads to.
     reportSessionChange({ session, services: connection.services });
-    let opening: string;
+    let opening: AskView;
     try {
       opening = connection.services.asks.open({
         sessionId: session.sessionId,
@@ -128,22 +159,34 @@ export function createCallAsker({
           owner,
           message: `${request.title}\n\n${request.message}`,
         },
-        onResolved: ({ outcome: resolved }) => settle?.(resolved),
-      }).askId;
+        onResolved: ({ outcome: resolved }) => {
+          // In the tick the save was applied: from here the call is decided
+          // under the policy it wrote, and no other. A failure to mark it
+          // still settles the ASK, so the call is denied, not left waiting.
+          try {
+            if (resolved.kind === "decided" && resolved.choice.kind === "save")
+              session.calls.markSaved({
+                callId,
+                askId: opening.askId,
+                policy: resolved.choice.revision,
+              });
+          } finally {
+            settle?.(resolved);
+          }
+        },
+      });
     } catch (error) {
       if (!(error instanceof TooManyPendingError)) throw error;
       refused = error.message;
       return undefined;
     }
-    askId = opening;
-    session.calls.markPending({ callId, askId: opening });
-    markOpened?.(opening);
+    askId = opening.askId;
+    session.calls.markPending({ callId, askId });
+    markOpened?.(askId);
     return outcome.then((resolved) =>
       // Checked again after the await: a cancel or a session end denies.
-      waiting() &&
-      resolved.kind === "decided" &&
-      resolved.choice.kind === "allowOnce"
-        ? freshAllow({ request, waiting })
+      waiting() && resolved.kind === "decided"
+        ? approvalOf({ choice: resolved.choice, request, waiting })
         : denied,
     );
   };

@@ -3,7 +3,9 @@
 ## Status and intent
 
 Approved plan. Phases 0–3 are complete. Phase 4 (cooperative daemon) is in
-progress (see its build plan), and no daemon exists yet. Decisions D1–D23 in the
+progress: the daemon runs in dev mode and decides calls, but no harness uses
+it yet and nothing installs or starts it (M1–M5 are done, M7 is being
+finished; M6 and M8–M10 are not started; see its build plan). Decisions D1–D23 in the
 [register](#decision-register) were made on 2026-11-06 and P1–P8 on
 2026-11-09, and the [phases](#phases)
 are written against those decisions. This document records requirements and

@@ -89,9 +89,17 @@ const protocolErrorCodes = [
    * the decision's attestation does not prove user presence.
    */
   "unsandboxed_rule_requires_user_presence",
-  /** The method exists in this protocol version but is not built yet. */
-  "not_implemented",
-  /** The daemon failed unexpectedly; the request was not applied. */
+  /**
+   * The save's rule edits cannot be written: the ASK is not a call's, the
+   * session's profile is not one the user owns, or the edited profile file
+   * would not be valid. Nothing was written and the ASK is still pending.
+   */
+  "save_refused",
+  /**
+   * The daemon failed unexpectedly; the request was not applied. The one
+   * exception is an `ask.decide` save that failed once its rules were, or may
+   * have been, written: the message says which, and the ASK is withdrawn.
+   */
   "internal_error",
 ] as const;
 
@@ -120,7 +128,6 @@ export const connectionErrorCodes = [
 
 /** Codes any method's response may carry, besides the method's own. */
 export const commonResponseErrorCodes = [
-  "not_implemented",
   "internal_error",
 ] as const satisfies readonly ProtocolErrorCode[];
 

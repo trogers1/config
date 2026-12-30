@@ -27,7 +27,8 @@ type CallIdentity = {
 /**
  * The revisions in force when `call.request` reserved the call, read in the
  * tick it reserved it: a decision reached after a policy or posture change is
- * not recorded as the engine made it.
+ * not recorded as the engine made it. A save from the call's own ASK moves
+ * the policy to the revision it wrote (`markSaved`).
  */
 type ReservedUnder = { readonly reservedUnder: Revisions };
 
@@ -80,7 +81,7 @@ export class UnknownCallError extends Error {
 }
 
 /** A step the call's state does not allow: a bug in the caller. */
-class CallStateError extends Error {
+export class CallStateError extends Error {
   constructor({
     callId,
     state,
@@ -110,6 +111,20 @@ export type CallTable = {
   }: {
     readonly callId: string;
     readonly askId: string;
+  }) => void;
+  /**
+   * The ASK a call is pending on was answered by saving rules: the call is
+   * decided again under `policy`, the revision the save wrote (D16). Its
+   * posture is still the one it was reserved under.
+   */
+  readonly markSaved: ({
+    callId,
+    askId,
+    policy,
+  }: {
+    readonly callId: string;
+    readonly askId: string;
+    readonly policy: NonNullable<Revisions["policy"]>;
   }) => void;
   /** A deciding or pending call has its final decision. */
   readonly markDecided: ({
@@ -183,6 +198,29 @@ export function undecidedRecord({
   return waiting;
 }
 
+/**
+ * `current`, narrowed, before `step`, which only a call waiting for the
+ * answer to the ASK `askId` may take; anything else is a bug in the caller
+ * (`CallStateError`).
+ */
+export function pendingRecord({
+  current,
+  askId,
+  step,
+}: {
+  readonly current: CallRecord;
+  readonly askId: string;
+  readonly step: string;
+}): Extract<CallRecord, { readonly state: "pending" }> {
+  if (current.state !== "pending" || current.askId !== askId)
+    throw new CallStateError({
+      callId: current.callId,
+      state: current.state,
+      step: `${step} by ASK ${askId}`,
+    });
+  return current;
+}
+
 /** An empty table for a new session. */
 export function createCallTable(): CallTable {
   // Insertion order is age order, which is what eviction needs.
@@ -223,6 +261,17 @@ export function createCallTable(): CallTable {
           step: "wait for an ASK",
         });
       records.set(callId, { ...current, state: "pending", askId });
+    },
+    markSaved: ({ callId, askId, policy }) => {
+      const current = pendingRecord({
+        current: record({ callId }),
+        askId,
+        step: "be decided again after a save",
+      });
+      records.set(callId, {
+        ...current,
+        reservedUnder: { ...current.reservedUnder, policy },
+      });
     },
     markDecided: ({
       callId,

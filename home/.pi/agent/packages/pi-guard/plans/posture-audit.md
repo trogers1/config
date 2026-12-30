@@ -61,9 +61,8 @@ recording.
   single hard link. Logging fails open: a failed check skips the write (never
   writing to an unsafe location), keeps the decision, and warns once per
   distinct problem. `/posture-audit` refuses an unsafe log.
-- `PI_GUARD_DECISION_LOG_DIR` relocates the log for tests only. The subagent
-  launcher removes it from children, which would otherwise inherit it from the
-  tmux server environment.
+- No setting relocates the log: another directory would have no protected-path
+  rule, and could hold planted records. Tests set theirs in process.
 - One file per session per day: `<YYYY-MM-DD>-<sessionId>.jsonl`. Subagent
   children have their own session ids, so no two processes write one file and no
   lock is needed.
@@ -181,7 +180,7 @@ Integration tests through `createExtensionHarness`, per `tests.md`:
   initial decision of reviewed and unreviewed groups; a group resolved by the
   current profile; a save that must not remove a rule changed since recording;
   the profile save blocker and request provenance.
-- The launcher keeps `PI_GUARD_DECISION_LOG_DIR` out of children.
+- The environment cannot move the log out of the home directory.
 - A corrupt line is reported with its location; retention removes old files;
   the size cap writes a truncation marker.
 

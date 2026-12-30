@@ -1,18 +1,38 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parse } from "jsonc-parser";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { readAuditLog } from "../daemon/auditLog";
 import { postureChangedMessage } from "../daemon/calls";
-import { type Operation } from "../modules/core.lib";
+import { builtInProfileRefusal } from "../daemon/saveRules";
+import { profileSourceRevision, type Operation } from "../modules/core.lib";
 import { guardLayoutFor } from "../modules/guardLayout";
-import { type MethodParams } from "../modules/protocol.lib";
+import { piRuntimeInputs } from "../modules/piRuntimeInputs";
+import {
+  parseOrThrow,
+  profileConfigFileSchema,
+  type Decision,
+  type ProfileConfigFile,
+  type ProfileRuleEdit,
+} from "../modules/policyHelpers";
+import { builtinPolicyConfig } from "../modules/profiles.lib";
+import {
+  type MethodErrorCode,
+  type MethodParams,
+} from "../modules/protocol.lib";
 import {
   nextMessage,
   request,
   type DaemonClient,
 } from "./support/daemonClient";
 import {
+  importSource,
   importTeamPolicy,
   registeredWithApprover,
   startApprovingDaemon as start,
+  teamPolicySource,
+  teamProfile,
   type DevDaemon,
 } from "./support/devDaemon";
 import { requestMessage } from "./support/protocolSamples";
@@ -75,13 +95,20 @@ function decide({
   });
 }
 
-/** The `call.*` audit records so far. */
-function callRecords({ target }: { readonly target: DevDaemon }) {
+/** Every audit record so far. */
+function auditRecords({ target }: { readonly target: DevDaemon }) {
   const read = readAuditLog({
     directory: guardLayoutFor({ stateRoot: target.stateRoot }).auditDirectory,
   });
   expect(read.problems).toEqual([]);
-  return read.records.filter((record) => record.kind.startsWith("call."));
+  return read.records;
+}
+
+/** The `call.*` audit records so far. */
+function callRecords({ target }: { readonly target: DevDaemon }) {
+  return auditRecords({ target }).filter((record) =>
+    record.kind.startsWith("call."),
+  );
 }
 
 /** The call's ASK, as the approver was just told about it. */
@@ -327,3 +354,426 @@ describe("a call decided by an ASK", () => {
     ]);
   });
 });
+
+/** The rule that answers `askedOperation` with `decision`. */
+function askedToolRule({ decision }: { readonly decision: Decision }) {
+  return {
+    kind: "customTool",
+    toolName: askedOperation.toolName,
+    rule: { decision },
+  } as const satisfies ProfileRuleEdit;
+}
+
+/** The profile file of the store under `target`'s state root. */
+function profilesSource({ target }: { readonly target: DevDaemon }): string {
+  return fs.readFileSync(
+    guardLayoutFor({ stateRoot: target.stateRoot }).profilesFile,
+    "utf8",
+  );
+}
+
+/** That file's document, not yet checked. */
+function savedDocument({ target }: { readonly target: DevDaemon }): unknown {
+  const document: unknown = parse(profilesSource({ target }));
+  return document;
+}
+
+/** A profile file, checked. */
+function profileFile({
+  unverifiedData,
+}: {
+  readonly unverifiedData: unknown;
+}): ProfileConfigFile {
+  return parseOrThrow({
+    unverifiedData,
+    schema: profileConfigFileSchema,
+    message: "a profile file",
+  });
+}
+
+/** A project directory outside the daemon's state root and home. */
+function projectDirectory(): string {
+  const directory = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "pg-project-")),
+  );
+  onTestFinished(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/**
+ * The answer to a save is a refusal with `error`, no approver was told the
+ * ASK is resolved, and it still is not: another decision is accepted.
+ */
+async function expectRefusedAndPending({
+  approver,
+  askId,
+  error,
+}: {
+  readonly approver: DaemonClient;
+  readonly askId: string;
+  readonly error: {
+    readonly code: MethodErrorCode<"ask.decide">;
+    readonly message?: string;
+  };
+}) {
+  expect(await approver.nextResponse()).toMatchObject({ ok: false, error });
+  expect(approver.takeQueued()).not.toContainEqual(
+    expect.objectContaining({ event: "ask.resolved" }),
+  );
+  decide({ approver, askId, choice: { kind: "allowOnce" } });
+  expect(await approver.nextResponse()).toMatchObject({ ok: true });
+}
+
+/**
+ * A session on the user's own `team` profile, waiting on the call's ASK;
+ * the profile file holds `otherProfiles` too.
+ */
+async function askedUnderTeamProfile({
+  otherProfiles = {},
+}: {
+  readonly otherProfiles?: ProfileConfigFile["profiles"];
+} = {}) {
+  const target = await start();
+  const team = profileFile({
+    unverifiedData: JSON.parse(
+      teamPolicySource({ directory: target.stateRoot }),
+    ),
+  });
+  importSource({
+    stateRoot: target.stateRoot,
+    source: JSON.stringify({
+      ...team,
+      profiles: { ...team.profiles, ...otherProfiles },
+    }),
+  });
+  const { approver, adapter, sessionId } = await registeredWithApprover({
+    target,
+  });
+  await requestCall({ adapter, requestId: 1 });
+  const askId = await addedAsk({ approver, sessionId });
+  return { target, approver, adapter, askId };
+}
+
+/** The adapter's next `call.resolved`, past any `session.changed`. */
+async function resolvedCall({ adapter }: { readonly adapter: DaemonClient }) {
+  for (;;) {
+    const message = await nextMessage({ client: adapter, role: "adapter" });
+    if (message.type === "event" && message.event === "call.resolved")
+      return message.data;
+    expect(message).toMatchObject({ event: "session.changed" });
+  }
+}
+
+/**
+ * Each save test resolves a user's policy three times in the daemon: at
+ * registration, at the save and when the engine adopts it. That takes about
+ * 5 s on an idle machine, and exceeded the default timeout in a full run.
+ */
+const saveTestTimeoutMs = 90_000;
+
+describe(
+  "saving rules from a call's ASK",
+  { timeout: saveTestTimeoutMs },
+  () => {
+    it.each(["allow", "deny"] as const)(
+      "saves a rule to the session's profile and decides the call again: %s",
+      async (decision) => {
+        const { target, approver, adapter, askId } =
+          await askedUnderTeamProfile();
+
+        decide({
+          approver,
+          askId,
+          choice: { kind: "save", ruleEdits: [askedToolRule({ decision })] },
+        });
+
+        expect(await approver.nextResponse()).toMatchObject({ ok: true });
+        expect(await approver.nextFrame()).toStrictEqual({
+          type: "event",
+          event: "ask.resolved",
+          data: { askId, decision },
+        });
+        expect(await resolvedCall({ adapter })).toMatchObject({
+          callId,
+          askId,
+          decision,
+        });
+        expect(callRecords({ target })).toMatchObject([
+          { kind: "call.decided", callId, decision },
+        ]);
+        expect(savedDocument({ target })).toMatchObject({
+          profiles: {
+            [teamProfile]: {
+              tools: { [askedOperation.toolName]: [{ decision }] },
+            },
+          },
+        });
+        // Durable: the next such call is decided without an ASK.
+        expect(
+          await requestCall({ adapter, requestId: 2, id: "c2" }),
+        ).toMatchObject({
+          ok: true,
+          result: { state: "decided", decision },
+        });
+      },
+    );
+
+    it("saves rules of several kinds together, a sandbox-off Bash rule among them under a user-presence attestation", async () => {
+      const { target, approver, adapter, askId } =
+        await askedUnderTeamProfile();
+      const project = projectDirectory();
+      const bash = {
+        pattern: "make deploy",
+        cwd: project,
+        sandbox: "off",
+        decision: "allow",
+      } as const satisfies Extract<ProfileRuleEdit, { kind: "bash" }>["rule"];
+      const read = {
+        pattern: `${project}/notes/**`,
+        decision: "deny",
+        contexts: ["read"],
+      } satisfies Extract<ProfileRuleEdit, { kind: "read" }>["rule"];
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [
+            { kind: "bash", rule: bash },
+            { kind: "read", rule: read },
+            askedToolRule({ decision: "allow" }),
+          ],
+        },
+      });
+
+      expect(await approver.nextResponse()).toMatchObject({ ok: true });
+      // The ASK reports what the rules say; the call is decided by the rule
+      // that matches it, not by the deny saved beside it.
+      expect(await approver.nextFrame()).toStrictEqual({
+        type: "event",
+        event: "ask.resolved",
+        data: { askId, decision: "deny" },
+      });
+      expect(await resolvedCall({ adapter })).toMatchObject({
+        decision: "allow",
+      });
+      expect(savedDocument({ target })).toMatchObject({
+        profiles: {
+          [teamProfile]: {
+            tools: {
+              bash: [bash],
+              [askedOperation.toolName]: [{ decision: "allow" }],
+            },
+            readPaths: [read],
+          },
+        },
+      });
+    });
+
+    it("keeps the saved rule but denies a call the rule does not cover", async () => {
+      const { target, approver, adapter, askId } =
+        await askedUnderTeamProfile();
+      const otherTool = "another_tool";
+      const other = {
+        ...askedToolRule({ decision: "allow" }),
+        toolName: otherTool,
+      };
+
+      decide({ approver, askId, choice: { kind: "save", ruleEdits: [other] } });
+
+      expect(await approver.nextResponse()).toMatchObject({ ok: true });
+      expect(await resolvedCall({ adapter })).toMatchObject({
+        decision: "deny",
+      });
+      expect(savedDocument({ target })).toMatchObject({
+        profiles: {
+          [teamProfile]: { tools: { [otherTool]: [{ decision: "allow" }] } },
+        },
+      });
+    });
+
+    it("records the revision the save committed with the ASK's resolution", async () => {
+      const { target, approver, adapter, askId } =
+        await askedUnderTeamProfile();
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [askedToolRule({ decision: "allow" })],
+        },
+      });
+      expect(await approver.nextResponse()).toMatchObject({ ok: true });
+      await resolvedCall({ adapter });
+
+      const revision = profileSourceRevision({
+        source: profilesSource({ target }),
+      });
+      expect(
+        auditRecords({ target }).filter(
+          ({ kind }) => kind === "store.committed" || kind === "ask.resolved",
+        ),
+      ).toMatchObject([
+        { kind: "store.committed", revision },
+        {
+          kind: "ask.resolved",
+          askId,
+          resolution: "save",
+          savedRevision: revision,
+        },
+      ]);
+    });
+
+    it("leaves the user's other profiles as they were", async () => {
+      const otherProfile = "other";
+      const { target, approver, askId } = await askedUnderTeamProfile({
+        otherProfiles: {
+          [otherProfile]: {
+            description: "Another of the user's profiles",
+            extends: [teamProfile],
+            tools: { [askedOperation.toolName]: [{ decision: "deny" }] },
+          },
+        },
+      });
+      const before = profileFile({
+        unverifiedData: savedDocument({ target }),
+      });
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [askedToolRule({ decision: "allow" })],
+        },
+      });
+
+      expect(await approver.nextResponse()).toMatchObject({ ok: true });
+      const after = profileFile({ unverifiedData: savedDocument({ target }) });
+      expect(after.profiles[teamProfile]).not.toStrictEqual(
+        before.profiles[teamProfile],
+      );
+      expect(after.profiles[otherProfile]).toStrictEqual(
+        before.profiles[otherProfile],
+      );
+    });
+
+    it("writes nothing and keeps the ASK pending when one of the edits cannot be saved", async () => {
+      const { target, approver, adapter, askId } =
+        await askedUnderTeamProfile();
+      const before = profilesSource({ target });
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [
+            { kind: "bash", rule: { pattern: "make", decision: "allow" } },
+            askedToolRule({ decision: "ask" }),
+          ],
+        },
+      });
+
+      await expectRefusedAndPending({
+        approver,
+        askId,
+        error: { code: "save_refused" },
+      });
+      expect(profilesSource({ target })).toBe(before);
+      expect(await resolvedCall({ adapter })).toMatchObject({
+        decision: "allow",
+      });
+    });
+
+    it("refuses to save to a built-in profile, leaving the user's file as it is", async () => {
+      const target = await start();
+      // The user has a profile of their own, but this session is not on it.
+      importTeamPolicy({ stateRoot: target.stateRoot });
+      const before = profilesSource({ target });
+      const { defaultProfile } = builtinPolicyConfig({
+        runtime: piRuntimeInputs({}),
+      });
+      const { approver, adapter, sessionId } = await registeredWithApprover({
+        target,
+      });
+      await requestCall({ adapter, requestId: 1 });
+      const askId = await addedAsk({ approver, sessionId });
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [askedToolRule({ decision: "allow" })],
+        },
+      });
+
+      // The commit refuses such a profile with the same code: the message is
+      // what shows the save was refused before it.
+      await expectRefusedAndPending({
+        approver,
+        askId,
+        error: {
+          code: "save_refused",
+          message: builtInProfileRefusal({ profile: defaultProfile }),
+        },
+      });
+      expect(profilesSource({ target })).toBe(before);
+    });
+
+    it("refuses a save reviewed against a policy the store no longer holds, leaving the new policy as it is", async () => {
+      const { target, approver, askId } = await askedUnderTeamProfile();
+      importTeamPolicy({ stateRoot: target.stateRoot });
+      const imported = profilesSource({ target });
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [askedToolRule({ decision: "allow" })],
+        },
+      });
+
+      await expectRefusedAndPending({
+        approver,
+        askId,
+        error: { code: "stale_revision" },
+      });
+      expect(profilesSource({ target })).toBe(imported);
+    });
+
+    it("refuses a save after the session's posture changed, and writes nothing", async () => {
+      const { target, approver, adapter, askId } =
+        await askedUnderTeamProfile();
+      const before = profilesSource({ target });
+      const posture = requestMessage({ method: "posture.set", requestId: 2 });
+      expect(
+        await request({
+          client: adapter,
+          role: "adapter",
+          message: { ...posture, params: { posture: "deny" } },
+        }),
+      ).toMatchObject({ ok: true, result: { state: "applied" } });
+
+      decide({
+        approver,
+        askId,
+        choice: {
+          kind: "save",
+          ruleEdits: [askedToolRule({ decision: "allow" })],
+        },
+      });
+
+      await expectRefusedAndPending({
+        approver,
+        askId,
+        error: { code: "stale_revision" },
+      });
+      expect(profilesSource({ target })).toBe(before);
+    });
+  },
+);

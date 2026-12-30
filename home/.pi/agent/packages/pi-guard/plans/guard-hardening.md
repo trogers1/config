@@ -148,8 +148,13 @@ fallbacks, so Guard can judge a different file from the one Pi reads when the
 requested name does not exist.
 
 Resolved 2026-12-24 with Pi 1.11: `resolveToolPaths`
-(`modules/shell/toolPath.ts`) mirrors Pi's lookup, and Guard applies the strictest
-decision over every existing entry it finds.
+(`modules/shell/toolPath.ts`) mirrors Pi's lookup, and Guard applies the
+strictest decision over every existing entry it finds.
+
+Accepted residual, the same class as T8: Guard checks the entries that exist
+when it decides. A same-turn Bash call or another process can create a spelling
+Pi tries earlier before Pi opens the file, and Pi then opens that one. Guard
+cannot close this from outside Pi's open.
 
 ### 16. Quoting or escaping hides a flag from a flag-scoped rule
 

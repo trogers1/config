@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { type DurableDecision } from "../modules/policyHelpers";
 import { type EventData, type MethodParams } from "../modules/protocol.lib";
 import { type ApproverHub } from "./approverHub";
 import { type AuditLog } from "./auditLog";
 import { type AuditEvent } from "./auditRecords";
+import { type Revisions } from "./callTable";
 import {
   askSeparatorBytes,
   lineageAskViewBudget,
@@ -20,13 +22,21 @@ import { lineageRootOf, type SessionRegistry } from "./sessions";
 // never applied unaudited; a withdrawal (a deny) is never held up by the
 // audit log.
 
-type AskView = EventData<"ask.added">["ask"];
+export type AskView = EventData<"ask.added">["ask"];
 export type DecideParams = MethodParams<"ask.decide">;
+export type SaveChoice = Extract<DecideParams["choice"], { kind: "save" }>;
 /**
- * The choices the broker applies itself. A `save` needs the session engine
- * to apply the edits and decide again (D16), so it is not one of them.
+ * A choice as the broker applies it. A `save` reaches it only once its rules
+ * are committed (saveRules.ts), as what the commit made.
  */
-type AppliedChoice = Exclude<DecideParams["choice"], { kind: "save" }>;
+type AppliedChoice =
+  | Exclude<DecideParams["choice"], SaveChoice>
+  | (Pick<SaveChoice, "kind"> & {
+      /** The policy revision the commit wrote. */
+      readonly revision: NonNullable<Revisions["policy"]>;
+      /** Deny when any saved rule denies, otherwise allow. */
+      readonly savedDecision: DurableDecision;
+    });
 
 /** How an ASK ended, as its owner is told. */
 export type AskOutcome =
@@ -141,13 +151,14 @@ export type AskBroker = {
     }) => void;
   }) => AskView;
   /**
-   * Throw what `decide` would refuse this ASK and view revision with,
-   * changing nothing: for a choice the broker does not apply itself.
+   * The pending ASK, or throw what `decide` would refuse this ASK and view
+   * revision with, changing nothing: for a save, which commits its rules
+   * before it is applied.
    */
-  readonly assertDecidable: ({
+  readonly decidable: ({
     askId,
     viewRevision,
-  }: Pick<DecideParams, "askId" | "viewRevision">) => void;
+  }: Pick<DecideParams, "askId" | "viewRevision">) => AskView;
   /**
    * Apply an approver's decision. Throws `UnknownAskError`,
    * `AskAlreadyResolvedError` or `StaleViewError` and changes nothing; a
@@ -192,6 +203,8 @@ function decisionOf({
       return "allow";
     case "deny":
       return "deny";
+    case "save":
+      return outcome.choice.savedDecision;
   }
 }
 
@@ -204,14 +217,17 @@ function auditEventOf({
   readonly outcome: AskOutcome;
 }): AuditEvent {
   const decided = outcome.kind === "decided" ? outcome : undefined;
-  return {
+  const choice = decided?.choice;
+  const common = {
     kind: "ask.resolved",
     askId: view.askId,
     sessionId: view.sessionId,
     callId: view.subject.kind === "call" ? view.subject.callId : null,
-    resolution: decided?.choice.kind ?? "withdrawn",
     attestation: decided?.attestation.kind ?? null,
-  };
+  } as const;
+  return choice?.kind === "save"
+    ? { ...common, resolution: choice.kind, savedRevision: choice.revision }
+    : { ...common, resolution: choice?.kind ?? "withdrawn" };
 }
 
 /** An empty broker for one daemon start; nothing pending survives it (D21). */
@@ -223,7 +239,7 @@ export function createAskBroker({
 }: {
   readonly approvers: Pick<ApproverHub, "broadcast">;
   readonly audit: Pick<AuditLog, "append">;
-  readonly registry: Pick<SessionRegistry, "list">;
+  readonly registry: Pick<SessionRegistry, "sessionById">;
   readonly limits: Pick<
     Limits,
     | "pendingAsksPerSession"
@@ -301,9 +317,7 @@ export function createAskBroker({
 
   return {
     open: ({ sessionId, subject, onResolved }) => {
-      const session = registry
-        .list()
-        .find((live) => live.sessionId === sessionId);
+      const session = registry.sessionById({ sessionId });
       if (session === undefined)
         throw new AskSessionNotLiveError({ sessionId });
       const lineageRootId = lineageRootOf({ session });
@@ -358,9 +372,8 @@ export function createAskBroker({
       });
       return view;
     },
-    assertDecidable: ({ askId, viewRevision }) => {
-      findDecidable({ askId, viewRevision });
-    },
+    decidable: ({ askId, viewRevision }) =>
+      findDecidable({ askId, viewRevision }).view,
     decide: ({ askId, viewRevision, choice, attestation }) => {
       const ask = findDecidable({ askId, viewRevision });
       const outcome = { kind: "decided", choice, attestation } as const;

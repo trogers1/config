@@ -63,9 +63,7 @@ export function handleExecRedeem({
     ticket: request.params.ticket,
     epoch,
     revisionsOf: ({ sessionId }) => {
-      const session = registry
-        .list()
-        .find((candidate) => candidate.sessionId === sessionId);
+      const session = registry.sessionById({ sessionId });
       return session === undefined
         ? undefined
         : revisionsInForce({ session, store });

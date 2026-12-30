@@ -8,12 +8,15 @@ import {
   appendCustomToolRules,
   applyProfileAuthoringCommit,
   applyProfileRuleChanges,
+  applyProfileRuleEdits,
+  profileSourceRevision,
   type ProfileRuleChange,
   loadProfileConfig,
   loadProfileConfigSnapshot,
   loadRawProfileConfig,
   ProfileAuthoringValidationError,
   ProfileConfigConflictError,
+  ProfileConfigLoadError,
   ProfileConfigLockTimeoutError,
   forceRemoveProfileConfigLock,
   profileConfigLockSettings,
@@ -48,6 +51,7 @@ import {
   profileConfigFileSchema,
   type CustomToolRule,
   type ProfileConfigProfile,
+  type ProfileRuleEdit,
 } from "../modules/policyHelpers";
 
 type BashRule = NonNullable<
@@ -745,6 +749,130 @@ describe("profile config mutations", () => {
 
       expect(error).toBeInstanceOf(UnsandboxedRuleRequiresUserPresenceError);
       expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+    });
+
+    /** Save `unsandboxed` as a reviewed edit to a profile that lacks it. */
+    function saveUnsandboxedEdit({
+      userPresenceProven,
+    }: {
+      readonly userPresenceProven: boolean;
+    }) {
+      const configPath = configWithBashRules({ rules: [unscoped] });
+      const before = fs.readFileSync(configPath, "utf8");
+      const save = () =>
+        applyProfileRuleEdits({
+          runtimeInputs: piRuntimeInputs({}),
+          configPath,
+          expectedRevision: profileSourceRevision({ source: before }),
+          profile: "existing",
+          edits: [{ kind: "bash", rule: unsandboxed }],
+          userPresenceProven,
+        });
+      return { configPath, before, save };
+    }
+
+    it("saves an unsandboxed rule edit with proof of user presence", () => {
+      const { configPath, save } = saveUnsandboxedEdit({
+        userPresenceProven: true,
+      });
+
+      save();
+
+      expect(profiles(configPath).existing.tools).toStrictEqual({
+        bash: [unscoped, unsandboxed],
+      });
+    });
+
+    it("refuses an unsandboxed rule edit without proof of user presence and writes nothing", () => {
+      const { configPath, before, save } = saveUnsandboxedEdit({
+        userPresenceProven: false,
+      });
+
+      expect(thrownBy({ run: save })).toBeInstanceOf(
+        UnsandboxedRuleRequiresUserPresenceError,
+      );
+      expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+    });
+
+    /** Save `edits` to the `existing` profile, reviewed at `reviewed`. */
+    function saveEdits({
+      edits,
+      reviewed,
+    }: {
+      readonly edits: readonly ProfileRuleEdit[];
+      /** The source the edits were reviewed against; the file's own if absent. */
+      readonly reviewed?: string;
+    }) {
+      const configPath = configWithBashRules({ rules: [unscoped] });
+      const before = fs.readFileSync(configPath, "utf8");
+      const save = () =>
+        applyProfileRuleEdits({
+          runtimeInputs: piRuntimeInputs({}),
+          configPath,
+          expectedRevision: profileSourceRevision({
+            source: reviewed ?? before,
+          }),
+          profile: "existing",
+          edits,
+          userPresenceProven: false,
+        });
+      return { configPath, before, save };
+    }
+    const blankToolEdit = {
+      kind: "customTool",
+      toolName: " ",
+      rule: { decision: "allow" },
+    } as const satisfies ProfileRuleEdit;
+
+    it("appends each custom tool's rule edits in their order, and returns the revision written", () => {
+      const first = {
+        decision: "deny",
+        guidance: "first",
+      } as const satisfies CustomToolRule;
+      const second = {
+        decision: "allow",
+        guidance: "second",
+      } as const satisfies CustomToolRule;
+      const { configPath, save } = saveEdits({
+        edits: [
+          { kind: "customTool", toolName: "tool_a", rule: first },
+          { kind: "customTool", toolName: "tool_b", rule: first },
+          { kind: "customTool", toolName: "tool_a", rule: second },
+        ],
+      });
+
+      const { revision } = save();
+
+      expect(profiles(configPath).existing.tools).toStrictEqual({
+        bash: [unscoped],
+        tool_a: [first, second],
+        tool_b: [first],
+      });
+      expect(revision).toBe(
+        profileSourceRevision({ source: fs.readFileSync(configPath, "utf8") }),
+      );
+    });
+
+    it("refuses a rule edit for a custom tool with a blank name and writes nothing", () => {
+      const { configPath, before, save } = saveEdits({
+        edits: [blankToolEdit],
+      });
+
+      const error = thrownBy({ run: save });
+
+      expect(error).toBeInstanceOf(ProfileConfigLoadError);
+      expect(error).toMatchObject({
+        details: customToolNameError({ name: blankToolEdit.toolName }),
+      });
+      expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+    });
+
+    it("refuses a stale save as stale even when its edits are invalid too", () => {
+      const { save } = saveEdits({ edits: [blankToolEdit], reviewed: "{}" });
+
+      expect(thrownBy({ run: save })).toBeInstanceOf(
+        ProfileConfigConflictError,
+      );
     });
   });
 

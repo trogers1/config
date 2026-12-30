@@ -63,9 +63,7 @@ added cdhash check.
   at accept, and the daemon's services (the store, and the registry and audit
   log once they exist). It resolves with a response, a failed one for any
   expected failure; a handler that throws is reported as `internal_error`,
-  never as a method's own code. Every method is built; the one answer still
-  `not_implemented` (a response, so the connection stays open) is an
-  `ask.decide` save, which leaves the ASK pending.
+  never as a method's own code. Every method is built.
 - Frames are a u32 big-endian byte length, then that many bytes of UTF-8
   JSON. A frame over 1 MiB, invalid UTF-8, invalid JSON, or JSON that fails its
   schema gets one `error` frame with a specific code, and the daemon then
@@ -286,7 +284,7 @@ exhaustively.
   codes:
   - the daemon's own code, verbatim: a response failure of `exec.redeem`
     (`ticket_invalid`, `ticket_used`, `peer_not_authorized`,
-    `call_cancelled`, `stale_revision`, `unknown_session`, `not_implemented`,
+    `call_cancelled`, `stale_revision`, `unknown_session`,
     `internal_error`), or a connection error code (`protocol_mismatch`,
     `handshake_required`, `malformed_frame`, `frame_too_large`,
     `invalid_message`, `role_not_allowed`, `peer_not_authorized`,
@@ -329,6 +327,22 @@ event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
   leaves the ASK pending. The daemon enforces this (M7), not the schema:
   every attestation kind defined today proves presence, so the schema has
   nothing to exclude.
+- A `save` commits all its edits in one write to the profile the session is
+  on, then resolves the ASK, in one tick. A Bash, path or protected-path rule
+  replaces the one with its identity; a custom-tool rule is appended. Saving
+  is not approval: the call is decided again under the saved policy (D16),
+  and is denied if that still leaves something to ask. A save is refused,
+  writing nothing and leaving the ASK pending, as `stale_revision` when the
+  policy or posture changed since the call was requested, and as
+  `save_refused` when the ASK is not a call's, the profile is not the user's
+  own, or the edits do not make a valid profile file. One save carries at
+  most 64 edits (`maxRuleEditsPerSave`); more is an invalid message. If the
+  rules were or may have been written but the ASK cannot then be resolved as
+  a save, the ASK is withdrawn (the call is denied), the rules stay as they
+  are on disk, and the answer is `internal_error`, whose message says so. The
+  `ask.resolved` audit record of a save must carry `savedRevision`, the
+  policy revision the save left the store at; the record of any other
+  resolution must not.
 - `ask.candidates { askId }`, `audit.list`, `audit.candidates`, the
   authoring methods (open a draft, edit, validate, diff, commit), and
   `session.selectProfile`, `posture.approve`, and `store.import` are added by

@@ -429,6 +429,38 @@ export const readPathRuleSchema = Type.Object(
 );
 export const writePathRuleSchema = pathRuleSchema(writePathContextSchema);
 
+/**
+ * One reviewed rule to save to a profile: a row in the profile file's own
+ * rule schema, for the collection named by `kind`.
+ */
+export const profileRuleEditSchema = Type.Union([
+  Type.Object(
+    { kind: Type.Literal("bash"), rule: ruleSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { kind: Type.Literal("read"), rule: readPathRuleSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { kind: Type.Literal("write"), rule: writePathRuleSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { kind: Type.Literal("protected"), rule: protectedPathRuleSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      kind: Type.Literal("customTool"),
+      toolName: customToolNameSchema,
+      rule: customToolRuleSchema,
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type ProfileRuleEdit = Static<typeof profileRuleEditSchema>;
+
 /** The ordinary path-rule collections: readPaths and writePaths. */
 export const ordinaryPathRuleKindSchema = Type.Union([
   Type.Literal("read"),
@@ -529,6 +561,18 @@ export type Decision = Static<typeof decisionSchema>;
 export type DurableDecision = Static<typeof durableDecisionSchema>;
 export const durableDecisions: readonly DurableDecision[] =
   durableDecisionSchema.anyOf.map((schema) => schema.const);
+
+/** `skip` is editor-only: a row the user chose not to save. */
+export type RuleDecision = Decision | "skip";
+
+/** The one decision a save of several rules is recorded as. */
+export function savedDecisionOf({
+  rules,
+}: {
+  readonly rules: ReadonlyArray<{ readonly decision: RuleDecision }>;
+}): DurableDecision {
+  return rules.some(({ decision }) => decision === "deny") ? "deny" : "allow";
+}
 
 /** How restrictive each decision is; a larger value is stricter. */
 export const decisionStrictness = {

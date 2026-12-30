@@ -54,7 +54,11 @@ export const protocolEvents = {
     role: "approver",
     data: Type.Object({ ask: askViewSchema }, { additionalProperties: false }),
   },
-  /** A pending ASK was resolved, by any approver or by a cancel. */
+  /**
+   * A pending ASK was resolved, by any approver or by a cancel. For a save,
+   * `decision` is what the rules say (deny if any denies), not the call's
+   * outcome, which is decided again under them.
+   */
   "ask.resolved": {
     role: "approver",
     data: Type.Object(

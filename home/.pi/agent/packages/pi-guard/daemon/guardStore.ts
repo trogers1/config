@@ -440,10 +440,10 @@ export function openGuardStore({
         maxBytes: storeSourceBytes,
       });
       return current.found && current.source === source;
-    } catch (error) {
-      // Unreadable: it cannot be ruled out, and keeping is the safe answer.
-      if (error instanceof UnsafeStoreFileError) return true;
-      throw error;
+    } catch {
+      // Unreadable for any reason: it cannot be ruled out, and keeping is the
+      // safe answer. `persist` reports the failure that led here.
+      return true;
     }
   }
 

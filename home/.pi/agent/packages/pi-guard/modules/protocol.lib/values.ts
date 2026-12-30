@@ -22,15 +22,10 @@ import {
   toolOwnerSchema,
 } from "../core.lib/index";
 import {
-  customToolNameSchema,
-  customToolRuleSchema,
-  decisionSchema,
+  durableDecisionSchema,
   maxCustomProfileNameLength,
-  protectedPathRuleSchema,
-  readPathRuleSchema,
   parseOrThrow,
-  ruleSchema,
-  writePathRuleSchema,
+  profileRuleEditSchema,
 } from "../policyHelpers";
 
 /**
@@ -79,6 +74,13 @@ export const maxAgentDirLength = 1024;
  * well below the frame cap. Pi's in-process operation is not bounded.
  */
 export const maxOperationTextLength = 64 * 1024;
+
+/**
+ * The most rule edits one ASK save may carry. Each edit is matched against
+ * the profile's other rules on the daemon's one thread, so a save is bounded
+ * well below what fits a frame.
+ */
+export const maxRuleEditsPerSave = 64;
 
 /** A core text field's schema, its constraints kept, bounded in length. */
 function boundedText({
@@ -282,10 +284,7 @@ export const sessionViewSchema = Type.Object(
 );
 
 /** A decision the daemon reports as final: never `ask`. */
-export const finalDecisionSchema = Type.Exclude(
-  decisionSchema,
-  Type.Literal("ask"),
-);
+export const finalDecisionSchema = durableDecisionSchema;
 
 /** A decided call: its decision, the reason, and any rewrite (D15). */
 export const callDecisionProperties = {
@@ -337,37 +336,6 @@ export const askViewSchema = Type.Object(
   { additionalProperties: false },
 );
 
-/**
- * One reviewed rule edit an approver saves: a row in the profile file's own
- * rule schema, for the collection named by `kind`.
- */
-const ruleEditSchema = Type.Union([
-  Type.Object(
-    { kind: Type.Literal("bash"), rule: ruleSchema },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { kind: Type.Literal("read"), rule: readPathRuleSchema },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { kind: Type.Literal("write"), rule: writePathRuleSchema },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { kind: Type.Literal("protected"), rule: protectedPathRuleSchema },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      kind: Type.Literal("customTool"),
-      toolName: customToolNameSchema,
-      rule: customToolRuleSchema,
-    },
-    { additionalProperties: false },
-  ),
-]);
-
 /** An approver's answer to an ASK. */
 export const askChoiceSchema = Type.Union([
   Type.Object({ kind: Type.Literal("deny") }, { additionalProperties: false }),
@@ -378,7 +346,10 @@ export const askChoiceSchema = Type.Union([
   Type.Object(
     {
       kind: Type.Literal("save"),
-      ruleEdits: Type.Array(ruleEditSchema, { minItems: 1 }),
+      ruleEdits: Type.Array(profileRuleEditSchema, {
+        minItems: 1,
+        maxItems: maxRuleEditsPerSave,
+      }),
     },
     { additionalProperties: false },
   ),

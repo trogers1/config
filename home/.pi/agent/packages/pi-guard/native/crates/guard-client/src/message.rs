@@ -147,19 +147,17 @@ pub enum ResponseErrorCode {
     CallCancelled,
     StaleRevision,
     UnknownSession,
-    NotImplemented,
     InternalError,
 }
 
 impl ResponseErrorCode {
-    pub const ALL: [ResponseErrorCode; 8] = [
+    pub const ALL: [ResponseErrorCode; 7] = [
         ResponseErrorCode::TicketInvalid,
         ResponseErrorCode::TicketUsed,
         ResponseErrorCode::PeerNotAuthorized,
         ResponseErrorCode::CallCancelled,
         ResponseErrorCode::StaleRevision,
         ResponseErrorCode::UnknownSession,
-        ResponseErrorCode::NotImplemented,
         ResponseErrorCode::InternalError,
     ];
 
@@ -172,7 +170,6 @@ impl ResponseErrorCode {
             ResponseErrorCode::CallCancelled => "call_cancelled",
             ResponseErrorCode::StaleRevision => "stale_revision",
             ResponseErrorCode::UnknownSession => "unknown_session",
-            ResponseErrorCode::NotImplemented => "not_implemented",
             ResponseErrorCode::InternalError => "internal_error",
         }
     }

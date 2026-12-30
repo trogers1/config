@@ -125,6 +125,31 @@ describe("session.openUi", () => {
     },
   );
 
+  it("refuses to save rules from an ASK that is not a call's", async () => {
+    const target = await start();
+    const { approver, adapter } = await registeredWithApprover({ target });
+    await openUi({ adapter, requestId: 1 });
+    const { askId } = await addedAsk({ approver });
+    const save = requestMessage({ method: "ask.decide", requestId: 0 });
+    expect(save.params.choice.kind).toBe("save");
+
+    approver.send({
+      message: { ...save, params: { ...save.params, askId, viewRevision: 0 } },
+    });
+
+    // The next frame: no `ask.resolved` was sent before the refusal.
+    expect(await approver.nextFrame()).toMatchObject({
+      type: "response",
+      ok: false,
+      error: { code: "save_refused" },
+    });
+    const late = await connect({ target, role: "approver" });
+    expect(await late.nextFrame()).toMatchObject({
+      event: "approver.snapshot",
+      data: { asks: [{ askId }] },
+    });
+  });
+
   it("answers too_many_pending past the session's pending-ASK limit and queues nothing more", async () => {
     const target = await start({ pendingAsksPerSession: 1 });
     const { approver, adapter } = await registeredWithApprover({ target });

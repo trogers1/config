@@ -3,10 +3,10 @@ import {
   readPathContexts,
   writePathContexts,
   type CustomToolRule,
-  type Decision,
   type DurableDecision,
   type PathContext,
   type ReadPathRule,
+  type RuleDecision,
 } from "./policyHelpers";
 import type { RuleKind } from "./profileConfig";
 
@@ -24,8 +24,7 @@ export const inlineAskBuiltInRuleKinds = [
   "read",
   "write",
 ] as const satisfies readonly BuiltInRuleKind[];
-/** `skip` is editor-only; every durable decision comes from policyHelpers. */
-export type RuleDecision = Decision | "skip";
+export type { RuleDecision };
 export type RuleOrigin = "request" | "existing" | "additional" | "create";
 type RuleEditorFocus = "tool" | "path" | "pattern" | "guidance";
 

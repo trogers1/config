@@ -65,7 +65,9 @@ import { startInteractiveSdkSession } from "./support/interactiveSdkSession";
 // - T8 (accepted v1 residual, D5): the gate checks a path before the tool
 //   opens it, so an ancestor replaced while an ASK is open redirects the
 //   approved write. This is a known gap recorded as today's behavior, not
-//   the contract.
+//   the contract. The same gap covers another spelling of the name that is
+//   created after the check and that Pi's lookup tries first
+//   (plans/guard-hardening.md, item 9); no test here exercises it.
 
 /** A workspace file no protected rule covers. */
 const unprotectedFile = "README.md";

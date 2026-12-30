@@ -1,17 +1,12 @@
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { afterAll } from "vitest";
-import { decisionLogDirectoryEnvironmentVariable } from "../../modules/sessionLineage";
+import { decisionLogTestParent } from "./decisionLogDirectory";
 
-// Every test file records decisions into its own private directory, never the
-// user's real ~/.pi/agent/pi-guard-decisions.
-const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-guard-decisions-"));
-process.env[decisionLogDirectoryEnvironmentVariable] = path.join(
-  parent,
-  "decisions",
-);
+// Every test file records decisions into its own private directory. A killed
+// run with the same process id may have left one behind.
+fs.rmSync(decisionLogTestParent, { recursive: true, force: true });
+fs.mkdirSync(decisionLogTestParent, { mode: 0o700 });
 
 afterAll(() => {
-  fs.rmSync(parent, { recursive: true, force: true });
+  fs.rmSync(decisionLogTestParent, { recursive: true, force: true });
 });

@@ -19,6 +19,7 @@ export {
   newEpoch,
   maxRequestId,
   maxOperationTextLength,
+  maxRuleEditsPerSave,
   maxSoftwareFieldLength,
   maxStartupCwdLength,
   protocolSockets,

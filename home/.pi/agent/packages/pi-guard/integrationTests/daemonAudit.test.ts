@@ -687,6 +687,19 @@ const callDecided = {
   command: "npm test",
   decision: "allow",
 } as const satisfies AuditEvent;
+const allowedAsk = {
+  kind: "ask.resolved",
+  askId: "ask-1",
+  sessionId: "session-1",
+  callId: "call-1",
+  resolution: "allowOnce",
+  attestation: "localUiTouchId",
+} as const satisfies AuditEvent;
+const savedAsk = {
+  ...allowedAsk,
+  resolution: "save",
+  savedRevision: "revision-1",
+} as const satisfies AuditEvent;
 const callKindEvents: readonly AuditEvent[] = [
   callDecided,
   {
@@ -709,14 +722,7 @@ const callKindEvents: readonly AuditEvent[] = [
     callId: null,
     peer,
   },
-  {
-    kind: "ask.resolved",
-    askId: "ask-1",
-    sessionId: "session-1",
-    callId: "call-1",
-    resolution: "allowOnce",
-    attestation: "localUiTouchId",
-  },
+  allowedAsk,
   {
     kind: "posture.changed",
     sessionId: "session-1",
@@ -726,19 +732,56 @@ const callKindEvents: readonly AuditEvent[] = [
   },
 ];
 
+/** `event` is written, and read back with its fields and no others. */
+function expectReadBack({ event }: { readonly event: AuditEvent }) {
+  const directory = temporaryDirectory();
+  const log = openLog({ directory });
+  log.append({ event });
+  log.close();
+  const { records, problems } = readAuditLog({ directory });
+  expect(problems).toEqual([]);
+  expect(records[0]).toMatchObject(event);
+  expect(Object.keys(records[0] ?? {}).sort()).toEqual(
+    ["v", "seq", "time", "epoch", ...Object.keys(event)].sort(),
+  );
+}
+
+/** `event` without `field` is refused, and nothing is written for it. */
+function expectRefusedWithout({
+  event,
+  field,
+}: {
+  readonly event: AuditEvent;
+  readonly field: string;
+}) {
+  const directory = temporaryDirectory();
+  const log = openLog({ directory });
+  const incomplete: AuditEvent = { ...event };
+  Reflect.deleteProperty(incomplete, field);
+  expect(() => log.append({ event: incomplete })).toThrow(
+    "Invalid audit event",
+  );
+  log.close();
+  expect(
+    readAuditLog({ directory }).records.map((record) => record.kind),
+  ).toEqual(["audit.closed"]);
+}
+
 describe("call, ticket and ASK records", () => {
   it.each(callKindEvents)("writes and reads back $kind", (event) => {
-    const directory = temporaryDirectory();
-    const log = openLog({ directory });
-    log.append({ event });
-    log.close();
-    const { records, problems } = readAuditLog({ directory });
-    expect(problems).toEqual([]);
-    expect(records[0]).toMatchObject(event);
-    expect(Object.keys(records[0] ?? {}).sort()).toEqual(
-      ["v", "seq", "time", "epoch", ...Object.keys(event)].sort(),
-    );
+    expectReadBack({ event });
   });
+
+  it("writes and reads back the ask.resolved of a save", () => {
+    expectReadBack({ event: savedAsk });
+  });
+
+  it.each(Object.keys(savedAsk).filter((field) => field !== "kind"))(
+    "refuses the ask.resolved of a save without %s and writes nothing",
+    (field) => {
+      expectRefusedWithout({ event: savedAsk, field });
+    },
+  );
 
   it("records a shell call's full command, redacted and bounded", () => {
     const directory = temporaryDirectory();
@@ -828,6 +871,41 @@ describe("call, ticket and ASK records", () => {
     expect(() => log.append({ event: invalid })).toThrow("Invalid audit event");
   });
 
+  it.each([
+    {
+      label: "a save without the revision it saved",
+      event: savedAsk,
+      field: { savedRevision: undefined },
+    },
+    {
+      label: "an allow-once with a saved revision",
+      event: allowedAsk,
+      field: { savedRevision: savedAsk.savedRevision },
+    },
+  ])("reports $label as a corrupt line when it is read", ({ event, field }) => {
+    const directory = temporaryDirectory();
+    const log = openLog({ directory });
+    log.append({ event });
+    log.close();
+    const [record] = readAuditLog({ directory }).records;
+    const file = path.join(directory, "audit-1.jsonl");
+    const [, ...rest] = fs.readFileSync(file, "utf8").split("\n");
+    const rewrite = ({ line }: { readonly line: object }) => {
+      fs.writeFileSync(file, [JSON.stringify(line), ...rest].join("\n"));
+    };
+    // Rewriting the line is not itself what is reported.
+    rewrite({ line: { ...record } });
+    expect(readAuditLog({ directory }).problems).toEqual([]);
+
+    rewrite({ line: { ...record, ...field } });
+
+    expect(readAuditLog({ directory }).problems).toContainEqual({
+      kind: "corrupt_line",
+      segmentFirstSeq: 1,
+      lineNumber: 1,
+    });
+  });
+
   const withoutOneField = callKindEvents.flatMap((event) =>
     Object.keys(event)
       .filter((field) => field !== "kind")
@@ -836,17 +914,7 @@ describe("call, ticket and ASK records", () => {
   it.each(withoutOneField)(
     "refuses $kind without $field and writes nothing",
     ({ field, event }) => {
-      const directory = temporaryDirectory();
-      const log = openLog({ directory });
-      const incomplete: AuditEvent = { ...event };
-      Reflect.deleteProperty(incomplete, field);
-      expect(() => log.append({ event: incomplete })).toThrow(
-        "Invalid audit event",
-      );
-      log.close();
-      expect(
-        readAuditLog({ directory }).records.map((record) => record.kind),
-      ).toEqual(["audit.closed"]);
+      expectRefusedWithout({ event, field });
     },
   );
 });

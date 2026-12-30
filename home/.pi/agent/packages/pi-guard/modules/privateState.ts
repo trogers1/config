@@ -96,8 +96,9 @@ function checkPrivatePath({
 
 /**
  * Open a private file without following symlinks and check the descriptor
- * itself, so the file checked is the file used. Undefined when it is missing
- * and `flags` do not create it. The caller closes the descriptor.
+ * itself, so the file checked is the file used. A planted FIFO is refused
+ * without waiting for its writer. Undefined when it is missing and `flags` do
+ * not create it. The caller closes the descriptor.
  */
 export function openPrivateFile({
   file,
@@ -106,12 +107,16 @@ export function openPrivateFile({
 }: {
   readonly file: string;
   readonly label: string;
-  /** fs.constants open flags; O_NOFOLLOW is always added. */
+  /** fs.constants open flags; O_NOFOLLOW and O_NONBLOCK are always added. */
   readonly flags: number;
 }): { readonly descriptor: number; readonly stat: fs.Stats } | undefined {
   let descriptor: number;
   try {
-    descriptor = fs.openSync(file, flags | fs.constants.O_NOFOLLOW, 0o600);
+    descriptor = fs.openSync(
+      file,
+      flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+      0o600,
+    );
   } catch (error) {
     if (isMissing({ error })) return undefined;
     // O_NOFOLLOW refuses a symlink with ELOOP.

@@ -7,7 +7,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { requireActiveProviderExtensions } from "./provider-extensions.ts";
 import { postureEnvironmentVariable, postureOff } from "../../../pi-guard/modules/posture.ts";
 import {
-	decisionLogDirectoryEnvironmentVariable,
 	parentSessionEnvironmentVariable,
 	subagentSessionEnvironmentVariable,
 } from "../../../pi-guard/modules/sessionLineage.ts";
@@ -128,10 +127,6 @@ export function buildChildCommand({
 	// approved arguments literal: only this fixed exec expression is shell code.
 	return [
 		"/usr/bin/env",
-		// The decision-log override is test-only; a value left in the tmux
-		// server environment must not move a child's log.
-		"-u",
-		decisionLogDirectoryEnvironmentVariable,
 		...Object.entries(env).map(([key, value]) => `${key}=${value}`),
 		"/bin/zsh",
 		"-c",

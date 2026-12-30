@@ -231,6 +231,10 @@ export type SessionRegistry = {
   }: {
     readonly owner: SessionOwner;
   }) => Session | undefined;
+  /** The live session with this id, if any. */
+  readonly sessionById: ({
+    sessionId,
+  }: Pick<Session, "sessionId">) => Session | undefined;
   /** Every live session. */
   readonly list: () => readonly Session[];
   /**
@@ -276,6 +280,10 @@ export function createSessionRegistry(): SessionRegistry {
       const entry = entries.get(processKey({ process: owner.peer.identity }));
       return entry?.owner === owner ? entry.session : undefined;
     },
+    sessionById: ({ sessionId }) =>
+      [...entries.values()].find(
+        ({ session }) => session.sessionId === sessionId,
+      )?.session,
     list: () => [...entries.values()].map((entry) => entry.session),
     add: ({ owner, session }) => {
       const key = processKey({ process: owner.peer.identity });
