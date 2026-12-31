@@ -2,10 +2,12 @@ import net from "node:net";
 import path from "node:path";
 import { createApproverHub } from "../../daemon/approverHub";
 import { createAskBroker } from "../../daemon/askBroker";
+import { type DenialMonitor } from "../../daemon/denialMonitor";
 import { defaultLimits } from "../../daemon/limits";
 import { openGuardStore } from "../../daemon/guardStore";
 import { type HandlerConnection } from "../../daemon/handler";
 import { createReviewSlot } from "../../daemon/reviewSlot";
+import { type SandboxGate } from "../../daemon/sandboxGate";
 import { createSessionRegistry } from "../../daemon/sessions";
 import { storeChangeReporter } from "../../daemon/storeChangeReporter";
 import { createTicketStore } from "../../daemon/tickets";
@@ -36,6 +38,31 @@ async function acceptedPeer({
     server.close();
   }
 }
+
+/**
+ * A sandbox whose self-check has passed. A double: these tests are about one
+ * handler, and a real check would add its process and its audit record to
+ * each. `daemonSandboxCheck.process.test.ts` covers the real gate.
+ */
+const usableSandbox: SandboxGate = {
+  status: () => ({ status: "usable" }),
+  refusal: () => undefined,
+  check: () => Promise.resolve({ status: "usable" }),
+  recheck: () => undefined,
+  stop: () => undefined,
+};
+
+/**
+ * A denial monitor without its stream, for the same reason: no in-process
+ * test finishes a call. `daemonCallFinish.process.test.ts` covers the real one.
+ */
+const detachedDenials: DenialMonitor = {
+  record: () => undefined,
+  finish: () => Promise.resolve({ status: "unavailable" }),
+  drop: () => undefined,
+  endSession: () => undefined,
+  stop: () => undefined,
+};
 
 /**
  * An adapter connection for calling a daemon handler in this process, over
@@ -81,6 +108,8 @@ export async function inProcessAdapterConnection({
         ttlMs: defaultLimits.execTicketTtlMs,
         now: () => performance.now(),
       }),
+      sandbox: usableSandbox,
+      denials: detachedDenials,
     },
     review: createReviewSlot(),
     sendEvent: ({ message }) => {

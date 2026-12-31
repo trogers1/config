@@ -8,6 +8,7 @@ import {
   type TString,
 } from "typebox";
 import {
+  denialReportLimit,
   childLaunchOperationSchema,
   componentLoadOperationSchema,
   customToolOperationSchema,
@@ -337,6 +338,92 @@ export const storeStatusSchema = Type.Union([
   ),
 ]);
 export type StoreStatus = Static<typeof storeStatusSchema>;
+
+/** Why Bash is refused until the sandbox self-check passes (B6). */
+export const sandboxFailureCodes = [
+  /** guard-exec could not be started. */
+  "check_not_started",
+  /** The check did not finish in time, and was killed. */
+  "check_timed_out",
+  /** guard-exec failed without a report that says which check did. */
+  "check_exited",
+  /** The report is over its size limit. */
+  "report_too_large",
+  /** The report is not JSON, or not of the report's schema. */
+  "report_invalid",
+  /** guard-exec exited 0, but its report does not say every check passed. */
+  "report_contradictory",
+  /** The report lacks a check it must have. */
+  "report_incomplete",
+  /** guard-exec reported that a check failed. */
+  "check_failed",
+  /** The check passed, but the audit log could not record it. */
+  "result_unrecorded",
+] as const;
+export const sandboxFailureCodeSchema = Type.Enum(sandboxFailureCodes);
+export type SandboxFailureCode = Static<typeof sandboxFailureCodeSchema>;
+
+/**
+ * The sandbox as approvers see it. `checking` is only before the first
+ * result: a later check leaves the status as it was until it finishes. A
+ * failure is its code only: the diagnostic is in the audit log.
+ */
+export const sandboxStatusSchema = Type.Union([
+  Type.Object(
+    { status: Type.Literal("checking") },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { status: Type.Literal("usable") },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { status: Type.Literal("failed"), code: sandboxFailureCodeSchema },
+    { additionalProperties: false },
+  ),
+]);
+export type SandboxStatus = Static<typeof sandboxStatusSchema>;
+
+/** A finished run's exit status, or `null` when a signal ended it. */
+export const exitCodeSchema = Type.Union([
+  Type.Integer({ minimum: 0, maximum: 255 }),
+  Type.Null(),
+]);
+
+/**
+ * What the kernel sandbox denied a finished run. Advisory: it explains a
+ * failure and decides nothing.
+ */
+export const sandboxDenialsSchema = Type.Union([
+  /** The run succeeded, or failed with no denial recorded. */
+  Type.Object(
+    { status: Type.Literal("none") },
+    { additionalProperties: false },
+  ),
+  /**
+   * Denials of this run, each once, in the order they came. The list may be
+   * incomplete: a denial of a path too long for the system log names no run.
+   */
+  Type.Object(
+    {
+      status: Type.Literal("reported"),
+      /** Escaped for a terminal; the denied process chose the names in it. */
+      denials: Type.Array(Type.String({ minLength: 1 }), {
+        minItems: 1,
+        maxItems: denialReportLimit,
+      }),
+      /** At least how many more distinct denials there were. */
+      more: Type.Integer({ minimum: 0 }),
+    },
+    { additionalProperties: false },
+  ),
+  /** None was seen, but one may have been missed. */
+  Type.Object(
+    { status: Type.Literal("unavailable") },
+    { additionalProperties: false },
+  ),
+]);
+export type SandboxDenials = Static<typeof sandboxDenialsSchema>;
 
 /**
  * The source an import or a restore replaces. An `unreadable` one (a

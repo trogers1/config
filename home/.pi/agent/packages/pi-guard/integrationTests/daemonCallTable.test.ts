@@ -136,4 +136,28 @@ describe("a session's call table", () => {
       "cannot begin",
     );
   });
+
+  it("finishes only a begun call, and only once", () => {
+    const table = reservedTable({ callIds: ["c1"] });
+    table.markDecided({ callId: "c1", decision: "allow", revisions });
+    expect(() => table.markFinished({ callId: "c1" })).toThrow("cannot finish");
+    table.markBegun({ callId: "c1", logTag: "tag" });
+    table.markFinished({ callId: "c1" });
+    expect(table.record({ callId: "c1" }).state).toBe("finished");
+    expect(() => table.markFinished({ callId: "c1" })).toThrow("cannot finish");
+  });
+
+  it("returns the begun call it drops, so its denials can be dropped too", () => {
+    const table = createCallTable();
+    expect(table.reserve({ callId: "begun", ...reserved })).toBeUndefined();
+    table.markDecided({ callId: "begun", decision: "allow", revisions });
+    table.markBegun({ callId: "begun", logTag: "tag" });
+    for (let count = 1; count < maxCallRecords; count++)
+      table.reserve({ callId: `c${count}`, ...reserved });
+
+    expect(table.reserve({ callId: "extra", ...reserved })).toMatchObject({
+      callId: "begun",
+      logTag: "tag",
+    });
+  });
 });

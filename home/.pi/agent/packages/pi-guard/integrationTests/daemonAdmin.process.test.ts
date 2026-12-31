@@ -86,6 +86,7 @@ describe("daemon admin socket", () => {
         asks: [],
         sessions: [],
         store: usableStatus({ source: undefined }),
+        sandbox: { status: "usable" },
       },
     });
   });

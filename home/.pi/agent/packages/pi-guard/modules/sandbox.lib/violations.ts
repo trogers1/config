@@ -1,36 +1,22 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import {
+  denialReport,
+  denialSettleMilliseconds,
+  denialText,
+  guardLogTagPrefix,
+  isIncidentalDenial,
+  newGuardRunId,
+} from "../core.lib/index";
 
 /**
  * Seatbelt logs each denial with the log tag SRT derives from the run's
- * `commandId`: `CMD64_<base64 of its first 100 chars>_END_<session>`. A
- * fixed id prefix gives every Guard run the same base64 prefix, so one
- * `log stream` can select exactly Guard's runs.
+ * `commandId`: `CMD64_<base64 of its first 100 chars>_END_<session>`.
  *
  * SRT's own monitor keeps only the first denial in each chunk the log
  * delivers, and the kernel batches a run's denials into one chunk. That
  * drops the denial that matters behind incidental noise, so Guard parses
  * every entry itself.
  */
-const commandIdPrefix = "pi-guard-";
-const encodedPrefix = Buffer.from(commandIdPrefix).toString("base64");
-if (Buffer.from(commandIdPrefix).length % 3 !== 0)
-  throw new Error("The run-id prefix must encode to a stable base64 prefix");
-
-/** Denials every process hits; they never explain a failure. */
-const incidentalDenials = [
-  "sysctl-read kern.iossupportversion",
-  "system-info vfs.disk-space",
-  "mDNSResponder",
-  "mach-lookup com.apple.diagnosticd",
-  "mach-lookup com.apple.analyticsd",
-];
-
-/** Denials arrive within ~15 ms of a run's exit; wait a little longer. */
-const settleMilliseconds = 150;
-/** Report at most this many distinct denials per run. */
-const reportLimit = 20;
-
 const denialLine = /Sandbox:\s+(\S+?)\(\d+\) deny\(\d+\) (.+)$/;
 const tagLine = /^CMD64_(\S+?)_END_/;
 
@@ -62,7 +48,7 @@ export async function startSandboxViolationMonitor(): Promise<SandboxViolationMo
       "--style",
       "compact",
       "--predicate",
-      `eventMessage CONTAINS "CMD64_${encodedPrefix}"`,
+      `eventMessage CONTAINS "${guardLogTagPrefix}"`,
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -77,16 +63,16 @@ export async function startSandboxViolationMonitor(): Promise<SandboxViolationMo
       for (const line of lines) {
         const denial = denialLine.exec(line);
         if (denial) {
-          lastDenial = `${denial[2]} (${denial[1]})`;
+          lastDenial = denialText({
+            denied: denial[2],
+            processName: denial[1],
+          });
           continue;
         }
         const tag = tagLine.exec(line);
         if (!tag || lastDenial === undefined) continue;
         const denials = recording.get(tag[1]);
-        if (
-          denials &&
-          !incidentalDenials.some((noise) => lastDenial?.includes(noise))
-        )
+        if (denials && !isIncidentalDenial({ denial: lastDenial }))
           denials.push(lastDenial);
         lastDenial = undefined;
       }
@@ -104,7 +90,7 @@ export async function startSandboxViolationMonitor(): Promise<SandboxViolationMo
 
   return {
     begin() {
-      const commandId = `${commandIdPrefix}${randomUUID()}`;
+      const commandId = newGuardRunId();
       recording.set(Buffer.from(commandId).toString("base64"), []);
       return commandId;
     },
@@ -120,12 +106,14 @@ export async function startSandboxViolationMonitor(): Promise<SandboxViolationMo
         recording.delete(key);
         return `Sandbox denials unavailable: ${failure}`;
       }
-      await new Promise((resolve) => setTimeout(resolve, settleMilliseconds));
-      const denials = [...new Set(recording.get(key))];
+      await new Promise((resolve) =>
+        setTimeout(resolve, denialSettleMilliseconds),
+      );
+      const { shown, more } = denialReport({
+        denials: recording.get(key) ?? [],
+      });
       recording.delete(key);
-      if (!denials.length) return "";
-      const shown = denials.slice(0, reportLimit);
-      const more = denials.length - shown.length;
+      if (!shown.length) return "";
       return [
         "Kernel sandbox denied:",
         ...shown.map((denial) => `  ${denial}`),

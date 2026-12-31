@@ -127,6 +127,7 @@ describe("daemon lifecycle records", () => {
     // Closing the sockets ended the session, and that comes before the stop.
     expect(records().map(({ kind }) => kind)).toEqual([
       "daemon.started",
+      "sandbox.check_passed",
       "session.registered",
       "session.ended",
       "daemon.stopped",
@@ -213,6 +214,7 @@ describe("daemon lifecycle records", () => {
     expect(accepted.reply).toMatchObject({ ok: true });
     expect(records().map(({ kind }) => kind)).toEqual([
       "daemon.started",
+      "sandbox.check_passed",
       "store.failed",
       "store.recovered",
       "session.registered",
@@ -238,7 +240,10 @@ describe("daemon lifecycle records", () => {
       error: { code: "internal_error" },
     });
     await failing.client.closed;
-    expect(records().map(({ kind }) => kind)).toEqual(["daemon.started"]);
+    expect(records().map(({ kind }) => kind)).toEqual([
+      "daemon.started",
+      "sandbox.check_passed",
+    ]);
     // The process has no session: the same process registers on a short path.
     const retry = await registerHere({ startupCwd: projectDirectory() });
     expect(retry.reply).toMatchObject({ type: "response", ok: true });

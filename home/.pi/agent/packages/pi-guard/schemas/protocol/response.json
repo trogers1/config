@@ -406,6 +406,7 @@
                     "call_already_begun",
                     "operation_mismatch",
                     "stale_revision",
+                    "sandbox_unavailable",
                     "internal_error"
                   ]
                 },
@@ -418,6 +419,99 @@
         }
       ],
       "title": "call.begin"
+    },
+    {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["type", "requestId", "ok", "result"],
+          "properties": {
+            "type": { "type": "string", "const": "response" },
+            "requestId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ok": { "type": "boolean", "const": true },
+            "result": {
+              "type": "object",
+              "required": ["sandboxDenials"],
+              "properties": {
+                "sandboxDenials": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["status"],
+                      "properties": {
+                        "status": { "type": "string", "const": "none" }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["status", "denials", "more"],
+                      "properties": {
+                        "status": { "type": "string", "const": "reported" },
+                        "denials": {
+                          "type": "array",
+                          "items": { "type": "string", "minLength": 1 },
+                          "minItems": 1,
+                          "maxItems": 20
+                        },
+                        "more": { "type": "integer", "minimum": 0 }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["status"],
+                      "properties": {
+                        "status": { "type": "string", "const": "unavailable" }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "requestId", "ok", "error"],
+          "properties": {
+            "type": { "type": "string", "const": "response" },
+            "requestId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ok": { "type": "boolean", "const": false },
+            "error": {
+              "type": "object",
+              "required": ["code", "message"],
+              "properties": {
+                "code": {
+                  "enum": [
+                    "unknown_session",
+                    "unknown_call",
+                    "call_not_begun",
+                    "call_not_shell",
+                    "call_already_finished",
+                    "internal_error"
+                  ]
+                },
+                "message": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ],
+      "title": "call.finish"
     },
     {
       "anyOf": [
@@ -2963,6 +3057,96 @@
         }
       ],
       "title": "profile.commit"
+    },
+    {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["type", "requestId", "ok", "result"],
+          "properties": {
+            "type": { "type": "string", "const": "response" },
+            "requestId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ok": { "type": "boolean", "const": true },
+            "result": {
+              "type": "object",
+              "required": ["sandbox"],
+              "properties": {
+                "sandbox": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["status"],
+                      "properties": {
+                        "status": { "type": "string", "const": "checking" }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["status"],
+                      "properties": {
+                        "status": { "type": "string", "const": "usable" }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["status", "code"],
+                      "properties": {
+                        "status": { "type": "string", "const": "failed" },
+                        "code": {
+                          "enum": [
+                            "check_not_started",
+                            "check_timed_out",
+                            "check_exited",
+                            "report_too_large",
+                            "report_invalid",
+                            "report_contradictory",
+                            "report_incomplete",
+                            "check_failed",
+                            "result_unrecorded"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "requestId", "ok", "error"],
+          "properties": {
+            "type": { "type": "string", "const": "response" },
+            "requestId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ok": { "type": "boolean", "const": false },
+            "error": {
+              "type": "object",
+              "required": ["code", "message"],
+              "properties": {
+                "code": { "enum": ["internal_error"] },
+                "message": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ],
+      "title": "sandbox.check"
     }
   ],
   "title": "Guard daemon response"

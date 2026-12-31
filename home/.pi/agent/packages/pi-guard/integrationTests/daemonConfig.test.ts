@@ -15,9 +15,11 @@ import { minAuditSegmentBytes } from "../daemon/auditLog";
 import {
   AskViewBudgetTooSmallError,
   defaultLimits,
+  maxTimerDelayMs,
   PendingAsksCapsError,
   reservedSessionViewBytes,
   sessionViewAllowanceBytes,
+  type Limits,
 } from "../daemon/limits";
 import { profileSourceRevision } from "../modules/core.lib";
 import { maxFrameBytes, maxStartupCwdLength } from "../modules/protocol.lib";
@@ -47,6 +49,7 @@ const validConfig = {
   stateRoot,
   home,
   approvers: [{ executablePath: approverPath }],
+  guardExecPath: "/Applications/PiGuard.app/Contents/Helpers/guard-exec",
 } satisfies Omit<DaemonConfig, "limits">;
 
 /** The valid config with one key removed, so the rest stays derived. */
@@ -70,6 +73,19 @@ describe("daemon config", () => {
       limits: defaultLimits,
     } satisfies DaemonConfig;
     expect(loadDaemonConfig({ configPath })).toEqual(expected);
+  });
+
+  it.each([
+    { label: "no", config: withoutKey({ key: "guardExecPath" }) },
+    {
+      label: "a relative",
+      config: { ...validConfig, guardExecPath: "guard-exec" },
+    },
+  ])("refuses $label guardExecPath by name", ({ config }) => {
+    const configPath = writeConfig({ config });
+    const error = thrownBy({ run: () => loadDaemonConfig({ configPath }) });
+    expect(error).toBeInstanceOf(InvalidDaemonConfigError);
+    expect(String(error)).toContain("guardExecPath");
   });
 
   it("accepts the dev mode and no approvers", () => {
@@ -101,6 +117,26 @@ describe("daemon config", () => {
     });
     expect(loadDaemonConfig({ configPath }).limits).toEqual(defaultLimits);
   });
+
+  it.each([
+    "handshakeTimeoutMs",
+    "sandboxCheckTimeoutMs",
+    "sandboxRecheckIntervalMs",
+  ] as const satisfies readonly (keyof Limits)[])(
+    "refuses, by name, a %s longer than a timer can wait",
+    (limit) => {
+      const configWith = (delay: number) =>
+        writeConfig({ config: { ...validConfig, limits: { [limit]: delay } } });
+      const longest = configWith(maxTimerDelayMs);
+      expect(loadDaemonConfig({ configPath: longest }).limits[limit]).toBe(
+        maxTimerDelayMs,
+      );
+      const configPath = configWith(maxTimerDelayMs + 1);
+      const error = thrownBy({ run: () => loadDaemonConfig({ configPath }) });
+      expect(error).toBeInstanceOf(InvalidDaemonConfigError);
+      expect(String(error)).toContain(limit);
+    },
+  );
 
   it("overrides execTicketTtlMs", () => {
     const execTicketTtlMs = 1;

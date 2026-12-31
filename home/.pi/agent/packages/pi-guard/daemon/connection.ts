@@ -128,6 +128,7 @@ export function serveConnection({
     // Its pending ASKs are denied before approvers hear it ended (D19).
     context.services.asks.withdrawSession({ sessionId: ended.sessionId });
     context.services.tickets.endSession({ sessionId: ended.sessionId });
+    context.services.denials.endSession({ sessionId: ended.sessionId });
     // The session is already gone, so a record that cannot be written is
     // logged, not thrown: a throw here would crash the daemon. Its calls
     // still waiting for a decision are denied (D19), and recorded so.
@@ -217,6 +218,7 @@ export function serveConnection({
             .list()
             .map((session) => sessionView({ session })),
           store: context.services.store.state(),
+          sandbox: context.services.sandbox.status(),
         },
       } satisfies EventMessage<"approver.snapshot">,
     });

@@ -516,6 +516,17 @@ export const methodSamples: MethodSamples = {
     result: { execTicket },
     errorCode: "operation_mismatch",
   },
+  "call.finish": {
+    params: { callId, exitCode: 1 },
+    result: {
+      sandboxDenials: {
+        status: "reported",
+        denials: ["file-write-create /etc/example (touch)"],
+        more: 0,
+      },
+    },
+    errorCode: "call_already_finished",
+  },
   "session.status": {
     params: {},
     result: { statusLine: `Guard: ${sessionState.profile}` },
@@ -679,6 +690,11 @@ export const methodSamples: MethodSamples = {
     result: { revision: backupRevision },
     errorCode: "backup_unavailable",
   },
+  "sandbox.check": {
+    params: {},
+    result: { sandbox: { status: "usable" } },
+    errorCode: "internal_error",
+  },
 };
 
 type EventSamples = { readonly [Event in EventName]: EventData<Event> };
@@ -696,8 +712,10 @@ const eventSamples: EventSamples = {
     asks: [askView],
     sessions: [sessionView],
     store: storeState,
+    sandbox: { status: "checking" },
   },
   "store.changed": { store: { status: "failed", code: "source_changed" } },
+  "sandbox.changed": { sandbox: { status: "failed", code: "check_failed" } },
   "ask.added": { ask: askView },
   "ask.resolved": { askId, decision: "deny" },
   "session.added": { session: sessionView },

@@ -5,6 +5,7 @@ import {
   callDecisionProperties,
   finalDecisionSchema,
   identifierSchema,
+  sandboxStatusSchema,
   sessionStateSchema,
   sessionViewSchema,
   storeStatusSchema,
@@ -40,8 +41,8 @@ export const protocolEvents = {
     data: sessionStateSchema,
   },
   /**
-   * Everything pending, every live session and the profile store's status,
-   * sent once when an approver connects.
+   * Everything pending, every live session, and the profile store's and the
+   * sandbox's status, sent once when an approver connects.
    */
   "approver.snapshot": {
     role: "approver",
@@ -50,6 +51,7 @@ export const protocolEvents = {
         asks: Type.Array(askViewSchema),
         sessions: Type.Array(sessionViewSchema),
         store: storeStatusSchema,
+        sandbox: sandboxStatusSchema,
       },
       { additionalProperties: false },
     ),
@@ -62,6 +64,14 @@ export const protocolEvents = {
     role: "approver",
     data: Type.Object(
       { store: storeStatusSchema },
+      { additionalProperties: false },
+    ),
+  },
+  /** A self-check gave the sandbox another status than approvers were told. */
+  "sandbox.changed": {
+    role: "approver",
+    data: Type.Object(
+      { sandbox: sandboxStatusSchema },
       { additionalProperties: false },
     ),
   },

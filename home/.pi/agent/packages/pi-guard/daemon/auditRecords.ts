@@ -6,8 +6,10 @@ import {
   attestationSchema,
   daemonModeSchema,
   epochSchema,
+  exitCodeSchema,
   finalDecisionSchema,
   protocolMethods,
+  sandboxFailureCodeSchema,
   sessionPostureSchema,
   storeFailureCodeSchema,
 } from "../modules/protocol.lib";
@@ -92,6 +94,9 @@ const saveResolutionSchema = Type.Literal(
   "save" satisfies Static<typeof askChoiceSchema>["kind"],
 );
 
+/** The binary a self-check ran, which is the only one its result is about. */
+const sandboxCheckFields = { guardExecPath: Type.String({ minLength: 1 }) };
+
 /** The peer that tried to redeem a ticket, from the kernel (D24). */
 const redeemingPeerField = { peer: processIdentitySchema };
 
@@ -101,6 +106,23 @@ export const auditRecordSchema = Type.Union([
     fields: { mode: daemonModeSchema },
   }),
   recordKind({ kind: "daemon.stopped", fields: {} }),
+  /** The sandbox self-check passed: shell calls may begin (B6). */
+  recordKind({ kind: "sandbox.check_passed", fields: sandboxCheckFields }),
+  /** The sandbox self-check did not pass: no shell call may begin. */
+  recordKind({
+    kind: "sandbox.check_failed",
+    fields: {
+      ...sandboxCheckFields,
+      code: sandboxFailureCodeSchema,
+      /** The ids of the checks the report says failed. */
+      failedChecks: Type.Array(Type.String({ minLength: 1 })),
+      /**
+       * Free text from guard-exec or the system, which may name paths, with
+       * unsafe characters escaped: agents and approvers never get it.
+       */
+      detail: Type.String(),
+    },
+  }),
   recordKind({
     kind: "session.registered",
     fields: {
@@ -218,6 +240,22 @@ export const auditRecordSchema = Type.Union([
   recordKind({
     kind: "call.begun",
     fields: { ...callFields, ticketIssued: Type.Boolean() },
+  }),
+  /**
+   * A begun shell call's run ended, as its adapter reports it. A session that
+   * ends before the answer has no such record.
+   */
+  recordKind({
+    kind: "call.finished",
+    fields: {
+      ...callFields,
+      exitCode: exitCodeSchema,
+      /**
+       * How many distinct denials the kernel sandbox logged for the run, or
+       * `null` when that is not known. Never what they name.
+       */
+      denials: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+    },
   }),
   /** A ticket traded for its call's exec spec (D32). */
   recordKind({

@@ -58,10 +58,21 @@ const protocolErrorCodes = [
   "call_cancelled",
   /** The call already began; begin is single-use. */
   "call_already_begun",
+  /** The call has not begun, so it cannot finish. */
+  "call_not_begun",
+  /** The call is not a shell call, so it has no run to finish. */
+  "call_not_shell",
+  /** The call already finished; finish is single-use. */
+  "call_already_finished",
   /** The operation differs from the one that was decided. */
   "operation_mismatch",
   /** The policy or posture revision changed since the decision. */
   "stale_revision",
+  /**
+   * The sandbox self-check has not passed, so no shell call can begin. The
+   * call keeps its decision and can begin once a check passes.
+   */
+  "sandbox_unavailable",
   /**
    * The exec ticket is unknown or from another epoch. A malformed ticket
    * never gets this far: `exec.redeem`'s params schema refuses it as an

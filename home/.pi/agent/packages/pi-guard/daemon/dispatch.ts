@@ -5,7 +5,8 @@ import {
 import { handleCallBegin } from "./beginCall";
 import { handleCallCancel, handleCallRequest } from "./calls";
 import { handleAskDecide } from "./decideAsk";
-import { type HandlerConnection } from "./handler";
+import { handleCallFinish } from "./finishCall";
+import { succeeded, type HandlerConnection } from "./handler";
 import { handleProfileOpenDraft } from "./openDraft";
 import { handleSessionOpenUi } from "./openUi";
 import { handlePostureSet } from "./posture";
@@ -46,6 +47,8 @@ function handle({
       return handleCallCancel({ request, connection });
     case "call.begin":
       return handleCallBegin({ request, connection });
+    case "call.finish":
+      return handleCallFinish({ request, connection });
     case "exec.redeem":
       return handleExecRedeem({ request, connection });
     case "session.status":
@@ -74,6 +77,10 @@ function handle({
       return handleStoreImport({ request, connection });
     case "store.restore":
       return handleStoreRestore({ request, connection });
+    case "sandbox.check":
+      return connection.services.sandbox
+        .check()
+        .then((sandbox) => succeeded({ request, result: { sandbox } }));
   }
 }
 

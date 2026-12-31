@@ -31,6 +31,18 @@ export {
   type ExecPolicy,
   type ExecSpec,
 } from "./execSpec";
+// Run log tags and what a report of kernel sandbox denials holds (D32).
+export {
+  denialReport,
+  denialReportLimit,
+  denialSettleMilliseconds,
+  denialText,
+  guardLogTag,
+  guardLogTagPrefix,
+  wholeLogTagPattern,
+  isIncidentalDenial,
+  newGuardRunId,
+} from "./sandboxDenials";
 // Sandbox policy translation: the portable half of the sandbox (D32).
 export {
   translatePolicy,

@@ -19,6 +19,7 @@ import {
   callDecisionProperties,
   emptyObjectSchema,
   execTicketSchema,
+  exitCodeSchema,
   identifierSchema,
   maxSoftwareFieldLength,
   maxAgentDirLength,
@@ -27,6 +28,8 @@ import {
   profileChangeSchema,
   requestedOperationSchema,
   revisionSchema,
+  sandboxDenialsSchema,
+  sandboxStatusSchema,
   sessionIdentityProperties,
   sessionStateSchema,
   storeChangeSchema,
@@ -193,6 +196,29 @@ export const protocolMethods = {
       "call_already_begun",
       "operation_mismatch",
       "stale_revision",
+      "sandbox_unavailable",
+    ],
+  },
+  /**
+   * A begun shell call's run has ended: how, and in return what the kernel
+   * sandbox denied it. Once per call. The call's ticket no longer runs.
+   */
+  "call.finish": {
+    role: "adapter",
+    params: Type.Object(
+      { callId: identifierSchema, exitCode: exitCodeSchema },
+      { additionalProperties: false },
+    ),
+    result: Type.Object(
+      { sandboxDenials: sandboxDenialsSchema },
+      { additionalProperties: false },
+    ),
+    errorCodes: [
+      "unknown_session",
+      "unknown_call",
+      "call_not_begun",
+      "call_not_shell",
+      "call_already_finished",
     ],
   },
   /** The session's status line. */
@@ -428,6 +454,20 @@ export const protocolMethods = {
     params: Type.Object(storeCommitProperties, { additionalProperties: false }),
     result: storeCommitResultSchema,
     errorCodes: storeCommitErrorCodes,
+  },
+  /**
+   * Run the sandbox self-check again, or join the one that is running, and
+   * answer with the status it leaves. Bash stays as it was until then. The
+   * check goes on if the approver leaves.
+   */
+  "sandbox.check": {
+    role: "approver",
+    params: emptyObjectSchema,
+    result: Type.Object(
+      { sandbox: sandboxStatusSchema },
+      { additionalProperties: false },
+    ),
+    errorCodes: [],
   },
 } as const satisfies Record<string, MethodDefinition>;
 

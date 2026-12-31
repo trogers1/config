@@ -1,13 +1,21 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { execSpecFor, type ExecSpec } from "../modules/core.lib";
 import {
-  type protocolMethods,
+  execSpecFor,
+  guardLogTag,
+  newGuardRunId,
+  type ExecSpec,
+} from "../modules/core.lib";
+import {
+  type MethodErrorCode,
   type ResponseMessage,
 } from "../modules/protocol.lib";
 import { UnknownCallError } from "./callTable";
-import { type GuardStore } from "./guardStore";
-import { failed, succeeded, type HandlerInput } from "./handler";
+import {
+  failed,
+  succeeded,
+  type DaemonServices,
+  type HandlerInput,
+} from "./handler";
 import { ownSessionOrFailure } from "./ownSession";
 import { revisionsInForce, sameRevisions, type Session } from "./sessions";
 
@@ -17,22 +25,15 @@ import { revisionsInForce, sameRevisions, type Session } from "./sessions";
 // built here from the decision's sandbox approval. Nothing awaits, so every
 // check, marking the call begun and issuing its ticket share one tick.
 
-type BeginCode = (typeof protocolMethods)["call.begin"]["errorCodes"][number];
 type CallRecord = ReturnType<Session["calls"]["record"]>;
 type DecidedRecord = Extract<CallRecord, { readonly state: "decided" }>;
-type Refusal = { readonly code: BeginCode; readonly message: string };
+type Refusal = {
+  readonly code: MethodErrorCode<"call.begin">;
+  readonly message: string;
+};
 
 /** The shell an allowed command runs in, as the contract's spec states. */
 const shellPath = "/bin/zsh";
-
-/**
- * A run's log tag in sandbox-runtime's form, so one predicate on the encoded
- * prefix selects Guard's runs; unique to the run.
- */
-function newLogTag(): string {
-  const runId = Buffer.from(`pi-guard-${randomUUID()}`).toString("base64");
-  return `CMD64_${runId}_END_`;
-}
 
 /** Why a call in `record`'s state cannot begin; `undefined` once decided allow. */
 function stateRefusal({
@@ -48,6 +49,7 @@ function stateRefusal({
         message: `Call ${callId} was cancelled`,
       };
     case "begun":
+    case "finished":
       return {
         code: "call_already_begun",
         message: `Call ${callId} has already begun`,
@@ -97,7 +99,7 @@ function shellSpec({
     cwd: approval.cwd,
     sessionRoot,
     home,
-    logTag: newLogTag(),
+    logTag: guardLogTag({ runId: newGuardRunId() }),
     scratchDirectory: session.engine.scratchDirectory(),
     // The daemon is not given the session's environment (fail closed).
     inheritedJavaToolOptions: undefined,
@@ -111,11 +113,11 @@ function shellSpec({
 function beginnable({
   request,
   session,
-  store,
+  services: { store, sandbox },
 }: {
   readonly request: HandlerInput<"call.begin">["request"];
   readonly session: Session;
-  readonly store: Pick<GuardStore, "state">;
+  readonly services: Pick<DaemonServices, "store" | "sandbox">;
 }): DecidedRecord | Refusal {
   const { callId, operation } = request.params;
   let record: CallRecord;
@@ -146,6 +148,11 @@ function beginnable({
       code: "stale_revision",
       message: `Session ${session.sessionId}'s policy or posture changed since call ${callId} was decided`,
     };
+  // The call stays decided, so it can begin once a self-check passes.
+  const unavailable =
+    operation.kind === "shell" ? sandbox.refusal() : undefined;
+  if (unavailable !== undefined)
+    return { code: "sandbox_unavailable", message: unavailable };
   return record;
 }
 
@@ -164,7 +171,7 @@ export function handleCallBegin({
   const record = beginnable({
     request,
     session,
-    store: connection.services.store,
+    services: connection.services,
   });
   if ("code" in record) return failed({ request, ...record });
   const { callId, operation } = request.params;
@@ -176,8 +183,10 @@ export function handleCallBegin({
   const { sessionId } = session;
   // Checked current above, in this tick.
   const { revisions } = record;
-  session.calls.markBegun({ callId });
-  const { tickets, audit } = connection.services;
+  const { tickets, audit, denials } = connection.services;
+  session.calls.markBegun({ callId, logTag: spec?.logTag });
+  // Before the ticket exists, so no denial of the run comes too early.
+  if (spec !== undefined) denials.record({ logTag: spec.logTag, sessionId });
   const execTicket =
     spec === undefined
       ? undefined

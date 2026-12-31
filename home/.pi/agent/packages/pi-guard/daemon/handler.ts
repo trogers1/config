@@ -11,8 +11,10 @@ import {
 import { type ApproverHub } from "./approverHub";
 import { type AskBroker } from "./askBroker";
 import { type AuditLog } from "./auditLog";
+import { type DenialMonitor } from "./denialMonitor";
 import { type GuardStore } from "./guardStore";
 import { type ReviewSlot } from "./reviewSlot";
+import { type SandboxGate } from "./sandboxGate";
 import { type SessionRegistry } from "./sessions";
 import { type TicketStore } from "./tickets";
 
@@ -37,6 +39,10 @@ export type DaemonServices = {
   readonly epoch: string;
   /** The exec tickets `call.begin` issues and `exec.redeem` trades (D32). */
   readonly tickets: TicketStore;
+  /** Whether the sandbox self-check lets shell calls run (B6). */
+  readonly sandbox: SandboxGate;
+  /** What the kernel sandbox denied each begun shell call (B6). */
+  readonly denials: DenialMonitor;
 };
 
 /**

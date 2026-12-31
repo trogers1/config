@@ -26,6 +26,11 @@ const daemonConfigSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
+    /**
+     * The installed guard-exec, which the self-check runs. The check says
+     * nothing of another binary, so an adapter must run this one.
+     */
+    guardExecPath: absolutePathSchema,
     limits: Type.Optional(limitOverridesSchema),
   },
   { additionalProperties: false },

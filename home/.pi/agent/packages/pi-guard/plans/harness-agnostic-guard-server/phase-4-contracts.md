@@ -47,9 +47,9 @@ added cdhash check.
   when it closes. A connection with no free slot gets `too_many_approvers`
   (admin) or `too_many_connections` (request), then close. After the welcome
   an approver receives `approver.snapshot` with the pending `asks`, the live
-  `sessions` and the profile `store`'s status. Then it receives `ask.added`,
-  `ask.resolved`, `session.added`, `session.updated`, `session.ended` and
-  `store.changed` as they happen; adapters on the request socket never
+  `sessions`, the profile `store`'s status and the `sandbox`'s. Then it
+  receives `ask.added`, `ask.resolved`, `session.added`, `session.updated`,
+  `session.ended`, `store.changed` and `sandbox.changed` as they happen; adapters on the request socket never
   receive these events.
 - Output bound: when a connection's unsent output passes
   `limits.unsentOutputBytes`, the daemon destroys it without an error frame (a
@@ -208,7 +208,16 @@ exhaustively.
   revision now (a failed store matches nothing), not the one the session's
   engine last adopted, so a store change refuses an earlier decision before
   the session's next `call.request`; `exec.redeem` checks the same. A shell call receives its single-use `execTicket` here. Any
-  mismatch denies, with the reason.
+  mismatch denies, with the reason. A shell call is refused with
+  `sandbox_unavailable` until the [self-check](#sandbox-self-check-b6) has
+  passed; it stays decided, so the same call can begin after a later pass.
+- `call.finish { callId, exitCode }` is sent after `guard-exec` exits, once per
+  begun shell call, and returns `{ sandboxDenials }`: see
+  [Denial reporting](#denial-reporting-b6-d32). `exitCode` is 0 to 255, or
+  `null` when a signal ended the run. The session is the connection's own, so
+  no session id is sent. It retires a ticket the call never redeemed. Its
+  codes, besides `internal_error`: `unknown_session`, `unknown_call`,
+  `call_not_begun`, `call_not_shell` and `call_already_finished`.
 - `session.status {}`, `session.explain { operation }`, and
   `session.prompt {}` return the status line, the explanation, and the
   rendered prompt section. The text of a user's prompt file is the store's
@@ -277,6 +286,90 @@ exhaustively.
     changes: a parent's change reaches a child only when it changes the
     child's posture (a cascade, above), and then as the child's own change.
 
+### Sandbox self-check (B6)
+
+The daemon runs `<guardExecPath> --self-check` when it starts, without holding
+back `ready`, and no shell call can run until it passes. Everything else works
+whatever the result.
+
+- **What waits.** A shell `call.request` waits for the first check, for at most
+  `sandboxCheckTimeoutMs`; a cancel or a closed connection ends the wait. After
+  a failed check it is denied with the reason, before any ASK. `call.begin` of
+  a shell call is refused with `sandbox_unavailable` before the call is marked
+  begun. `exec.redeem` needs no check: no ticket exists. Other calls never wait.
+- **What a pass is.** Exit 0 and a report on stdout that fits 64 KiB, matches
+  the schema, and names every expected check as passed. A test compares the
+  expected ids with those the real `guard-exec` reports. Anything else fails,
+  with its own code: `check_not_started`, `check_timed_out`, `check_exited`,
+  `report_too_large`, `report_invalid`, `report_contradictory`,
+  `report_incomplete`, `check_failed`. A pass is recorded before Bash opens;
+  one that cannot be recorded is `result_unrecorded`, and Bash stays shut.
+- **What each side is told.** The agent's reason names the failed checks and
+  says what happens next: Guard runs the check again by itself, or a user must
+  fix the problem. It has no path and none of the child's text; that goes to
+  the audit log, bounded and escaped. Approvers get the
+  status, `{ status: "checking" }`, `{ status: "usable" }` or
+  `{ status: "failed", code }`, in `approver.snapshot.sandbox` and in a
+  `sandbox.changed` event for each change. `checking` occurs only before the
+  first result.
+- **Running it again.** An approver sends `sandbox.check {}`, which joins a
+  running check and answers with the status it leaves. A `call.finish` with
+  exit code 71, which sandbox-exec gives when it cannot apply a profile, also
+  runs it, at most once per `sandboxRecheckIntervalMs`, since any command can
+  exit with 71. While a later check runs, Bash stays as the last one left it.
+  One check runs at a time. Closing the daemon kills a running one, with its
+  children, and records no result. A daemon that is itself killed (SIGKILL)
+  does not end a running check, which ends by itself.
+- **Running it again by itself.** After `check_not_started` or
+  `check_timed_out`, which say nothing of the sandbox, the daemon runs the
+  check again `sandboxRecheckIntervalMs` after the failure, until one ends
+  another way. Bash stays shut meanwhile, and each result is recorded. A check
+  started another way takes the waiting one's place. After every other code,
+  `check_failed` and `result_unrecorded` included, Bash stays shut until an
+  approver's `sandbox.check` or a restart.
+- **It vouches for one binary.** The check means something only if the adapter
+  runs the same `guard-exec`. M8 must take the path from the same owner as
+  `guardExecPath`. Each check's audit record names the path it used. A dev
+  daemon's `guard-exec` is in the checkout, so a session allowed to write there
+  could replace it.
+
+### Denial reporting (B6, D32)
+
+`call.finish` says what the kernel sandbox denied the run. It explains a
+failure and is advisory: it never decides anything, and Bash runs without it.
+
+| `sandboxDenials`                        | Meaning                                                                                      |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `{ status: "none" }`                    | The run succeeded, or it failed and the kernel denied it nothing worth naming.               |
+| `{ status: "reported", denials, more }` | 1 to 20 distinct denials, escaped, in the order they came; at least `more` others were seen. |
+| `{ status: "unavailable" }`             | None was seen, but one may have been missed.                                                 |
+
+- A success answers at once. A failure waits 150 ms for late denials.
+- **One stream.** The daemon keeps one `log stream`, which accepts only
+  messages from the kernel's Sandbox extension: another process of the same
+  user can log the same text. A denial is a run's only when the last line of
+  its message is exactly that run's tag, because a sandboxed process chooses
+  its file names, and a name can hold a newline and another run's tag.
+- **Truncation.** macOS cuts a log message at about 1 KB, and a long path can
+  take the tag with it. Such a denial is attributed to nobody: every run being
+  recorded then becomes incomplete, and answers `unavailable` instead of
+  `none`. A `reported` list may be incomplete for the same reason. The cut
+  text is not recorded or shown.
+- **Gaps.** A run begun before the stream attached, or active when it ended or
+  printed an overlong line, is incomplete in the same way. The stream starts
+  again after 1 s, doubling to 60 s. `call.begin` does not wait for it.
+- **Bounds** (`daemon/denialMonitor.ts`, `daemon/denialStream.ts`): 16 Ki
+  characters a line, 100 distinct denials a run, and 1024 runs. Past that, the
+  oldest run of the session with the most is dropped. A run is also dropped when its session ends or its call leaves the
+  call table.
+- **The command chooses the names.** A denial holds file and process names the
+  sandboxed command picked, so its text is untrusted. M8 must present denials
+  as data, never as advice to widen access.
+- **No stream outlives the daemon.** A shell holds the stream and ends it when
+  its stdin closes, which happens however the daemon ends, SIGKILL included.
+- A run's `/bin/zsh` reads the user's `.zshenv`, so what its commands are
+  denied is in the run's report too.
+
 ### Exec method (request socket, role `exec`)
 
 - `exec.redeem { ticket }` returns the `ExecSpec`. A ticket is 256 random
@@ -327,7 +420,9 @@ On connect, the daemon checks the peer's uid and executable path against
 `daemon.json`'s approver list (Phase 6 adds the pinned cdhash, D3, D29). Up to
 4 approvers may be connected at once. Each receives an `approver.snapshot`
 event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
-(see `session.changed` above), `session.ended` and `store.changed` events.
+(see `session.changed` above), `session.ended`, `store.changed` and
+`sandbox.changed` (see [the self-check](#sandbox-self-check-b6)) events.
+`sandbox.check {}` runs the self-check again and returns `{ sandbox }`.
 
 - **Store status.** The snapshot's `store`, and the `store` of each
   `store.changed`, is `{ status: "usable", revision }` or
@@ -614,7 +709,7 @@ wrapper sets for the same spec.
 
 ```text
 ~/Library/Application Support/PiGuard/        0700, all of it a Guard path
-  daemon.json                                 version, mode, stateRoot, home, approvers, limits
+  daemon.json                                 version, mode, stateRoot, home, guardExecPath, approvers, limits
   versions/<rev>/                             copied build: daemon.mjs, node, guard-exec, addon, manifest.json
   current -> versions/<rev>
   run/request.sock, run/admin.sock
@@ -632,23 +727,34 @@ or audit paths: `modules/guardLayout.ts` derives them from `stateRoot` for the
 daemon and the Pi adapter alike. `daemon.json` holds `version` (1), `mode`
 (`cooperative` or `dev`), `stateRoot` (absolute), `home` (absolute; the home
 directory sessions are resolved against, which Phase 6 replaces with a per-uid
-lookup), `approvers` (a list of `{ executablePath }`, absolute), and optional
+lookup), `guardExecPath` (absolute; the `guard-exec` the self-check runs),
+`approvers` (a list of `{ executablePath }`, absolute), and optional
 `limits` that override the defaults in `daemon/limits.ts`:
 
-| Limit                   | Default       | Minimum |
-| ----------------------- | ------------- | ------- |
-| `requestConnections`    | 128           | 1       |
-| `approverConnections`   | 4             | 1       |
-| `handshakeTimeoutMs`    | 5000          | 1       |
-| `unsentOutputBytes`     | the frame cap | 1       |
-| `auditSegmentBytes`     | 1 MiB         | 1024    |
-| `auditSegments`         | 32            | 1       |
-| `stateFileBytes`        | 64 KiB        | 1       |
-| `storeSourceBytes`      | 1 MiB         | 1       |
-| `pendingAsksPerSession` | 16            | 1       |
-| `pendingAsksPerLineage` | 32            | 1       |
-| `pendingAsksTotal`      | 64            | 1       |
-| `execTicketTtlMs`       | 30000         | 1       |
+| Limit                      | Default       | Minimum |
+| -------------------------- | ------------- | ------- |
+| `requestConnections`       | 128           | 1       |
+| `approverConnections`      | 4             | 1       |
+| `handshakeTimeoutMs`       | 5000          | 1       |
+| `unsentOutputBytes`        | the frame cap | 1       |
+| `auditSegmentBytes`        | 1 MiB         | 1024    |
+| `auditSegments`            | 32            | 1       |
+| `stateFileBytes`           | 64 KiB        | 1       |
+| `storeSourceBytes`         | 1 MiB         | 1       |
+| `pendingAsksPerSession`    | 16            | 1       |
+| `pendingAsksPerLineage`    | 32            | 1       |
+| `pendingAsksTotal`         | 64            | 1       |
+| `execTicketTtlMs`          | 30000         | 1       |
+| `sandboxCheckTimeoutMs`    | 15000         | 1       |
+| `sandboxRecheckIntervalMs` | 60000         | 1       |
+
+`handshakeTimeoutMs`, `sandboxCheckTimeoutMs` and `sandboxRecheckIntervalMs`
+are at most 2147483647: Node runs a timer with a longer delay at once.
+
+`guardExecPath` is required and has no default, environment override or PATH
+search: a missing or relative one fails the start by name. The installer
+(M8, packaging) writes the copy in the daemon's own `versions/<rev>/`. A dev
+daemon names the package's build, `native/dist/guard-exec`.
 
 The pending ASK caps must not decrease from `pendingAsksPerSession` to
 `pendingAsksPerLineage` to `pendingAsksTotal`; a daemon whose caps do fails to
@@ -708,7 +814,13 @@ store's source under `store/`. `daemon/durableFiles.ts` writes them and
 `daemon.started`, `daemon.stopped`, `session.registered`, `session.ended`,
 `store.committed`, `store.imported`, `store.restored`, `store.change_undone`,
 `store.failed`, `store.recovered`, and the log's own `audit.truncated`, `audit.recovered`,
-`audit.closed` and `audit.unclean_end`. Version 1 is frozen at M7 with no
+`audit.closed` and `audit.unclean_end`. M7's last slice adds
+`sandbox.check_passed { guardExecPath }`,
+`sandbox.check_failed { guardExecPath, code, failedChecks, detail }` and
+`call.finished { sessionId, callId, exitCode, denials }`, where `denials` is
+how many there were (at least; `null` when unavailable), never their text. A
+session that ends before its `call.finish` is answered has no such record.
+Version 1 is frozen at M7 with no
 bump: dev logs written before M7 lack `posture` on `session.registered`, and
 the reader reports those records as problems.
 

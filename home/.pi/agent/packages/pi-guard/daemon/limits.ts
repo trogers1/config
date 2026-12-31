@@ -6,12 +6,23 @@ import {
   maxSoftwareFieldLength,
   maxStartupCwdLength,
   protocolEvents,
+  sandboxFailureCodes,
   storeFailureCodes,
   type EventData,
   type EventMessage,
+  type SandboxStatus,
   type StoreStatus,
 } from "../modules/protocol.lib";
 import { minAuditSegmentBytes } from "./auditLog";
+
+/** The longest delay a Node timer keeps; it runs one past this at once. */
+export const maxTimerDelayMs = 2 ** 31 - 1;
+
+/** A limit a timer waits for. */
+const timerDelaySchema = Type.Integer({
+  minimum: 1,
+  maximum: maxTimerDelayMs,
+});
 
 /** What bounds the daemon's resource use (D25, D29). */
 const limitsSchema = Type.Object(
@@ -21,7 +32,7 @@ const limitsSchema = Type.Object(
     /** Authorized approver connections held at once (D29). */
     approverConnections: Type.Integer({ minimum: 1 }),
     /** How long a connection may stay silent before its hello. */
-    handshakeTimeoutMs: Type.Integer({ minimum: 1 }),
+    handshakeTimeoutMs: timerDelaySchema,
     /** Output queued for one connection; a slower reader is destroyed. */
     unsentOutputBytes: Type.Integer({ minimum: 1 }),
     /** The size at which an audit segment is rolled. */
@@ -43,6 +54,17 @@ const limitsSchema = Type.Object(
     pendingAsksTotal: Type.Integer({ minimum: 1 }),
     /** How long an exec ticket from `call.begin` stays redeemable (D32). */
     execTicketTtlMs: Type.Integer({ minimum: 1 }),
+    /**
+     * How long a sandbox self-check may run before it is killed and Bash is
+     * refused; also the longest a shell call waits for the first one.
+     */
+    sandboxCheckTimeoutMs: timerDelaySchema,
+    /**
+     * The least time between self-checks that finished runs ask for, since
+     * any command can exit with the code that asks for one; also how long the
+     * daemon waits to repeat a check that could not start or finish.
+     */
+    sandboxRecheckIntervalMs: timerDelaySchema,
   },
   { additionalProperties: false },
 );
@@ -66,6 +88,8 @@ export const defaultLimits = {
   pendingAsksPerLineage: 32,
   pendingAsksTotal: 64,
   execTicketTtlMs: 30_000,
+  sandboxCheckTimeoutMs: 15_000,
+  sandboxRecheckIntervalMs: 60_000,
 } as const satisfies Limits;
 
 /** `daemon.json`'s `limits`: any subset of the limits, to override defaults. */
@@ -108,18 +132,30 @@ const storeStatuses: readonly StoreStatus[] = [
   })),
 ];
 
+/** Every sandbox status a snapshot may carry. */
+const sandboxStatuses: readonly SandboxStatus[] = [
+  { status: "checking" },
+  { status: "usable" },
+  ...sandboxFailureCodes.map((code): SandboxStatus => ({
+    status: "failed",
+    code,
+  })),
+];
+
 /**
- * An `approver.snapshot` with no ASK or session and the longest store
- * status: the most frame bytes that no ASK or session uses.
+ * An `approver.snapshot` with no ASK or session and the longest store and
+ * sandbox statuses: the most frame bytes that no ASK or session uses.
  */
 const emptySnapshotBytes = Math.max(
-  ...storeStatuses.map((store) =>
-    Buffer.byteLength(
-      JSON.stringify({
-        type: "event",
-        event: "approver.snapshot",
-        data: { asks: [], sessions: [], store },
-      } satisfies EventMessage<"approver.snapshot">),
+  ...storeStatuses.flatMap((store) =>
+    sandboxStatuses.map((sandbox) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: "event",
+          event: "approver.snapshot",
+          data: { asks: [], sessions: [], store, sandbox },
+        } satisfies EventMessage<"approver.snapshot">),
+      ),
     ),
   ),
 );

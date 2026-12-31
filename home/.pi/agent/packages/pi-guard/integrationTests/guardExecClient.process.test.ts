@@ -122,7 +122,10 @@ async function scriptedDaemon<Outcome>({
     sockets.push(socket);
     script({ connection: framedConnection({ socket }) }).then(
       (value) => {
-        socket.end();
+        // Both directions, once what was sent is flushed, as when a daemon's
+        // process ends. After `end` alone, macOS can leave a client that is
+        // already waiting to read unaware of the close.
+        socket.destroySoon();
         settle({ ok: true, value });
       },
       (error: unknown) => {

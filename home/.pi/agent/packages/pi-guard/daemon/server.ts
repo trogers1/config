@@ -8,6 +8,8 @@ import { openGuardStore } from "./guardStore";
 import { createApproverHub } from "./approverHub";
 import { createAskBroker } from "./askBroker";
 import { type DaemonServices } from "./handler";
+import { startDenialMonitor } from "./denialMonitor";
+import { createSandboxGate } from "./sandboxGate";
 import { createSessionRegistry } from "./sessions";
 import { storeChangeReporter } from "./storeChangeReporter";
 import { createTicketStore } from "./tickets";
@@ -154,6 +156,14 @@ export async function startDaemon({
       ttlMs: config.limits.execTicketTtlMs,
       now: () => performance.now(),
     }),
+    sandbox: createSandboxGate({
+      guardExecPath: config.guardExecPath,
+      timeoutMs: config.limits.sandboxCheckTimeoutMs,
+      recheckIntervalMs: config.limits.sandboxRecheckIntervalMs,
+      audit,
+      approvers,
+    }),
+    denials: startDenialMonitor(),
   };
   const contextFor = ({
     socketName,
@@ -197,6 +207,9 @@ export async function startDaemon({
     // Inside the try: a failed record must not leave the sockets bound.
     audit.append({ event: { kind: "daemon.started", mode: config.mode } });
   } catch (error) {
+    // A shell call on the first socket may have started a check already.
+    services.sandbox.stop();
+    services.denials.stop();
     await Promise.all(bound.map((each) => closeServer({ bound: each })));
     // Closing writes a record and can fail too; that must not replace the
     // error that stopped the start.
@@ -210,12 +223,21 @@ export async function startDaemon({
     }
     throw error;
   }
+  // Not awaited: only shell calls wait for it. It never rejects.
+  void services.sandbox.check();
   return {
     epoch,
     requestSocket: layout.requestSocket,
     adminSocket: layout.adminSocket,
     close: async () => {
-      await Promise.all(bound.map((each) => closeServer({ bound: each })));
+      // The sessions end first, so a call waiting for the check is recorded
+      // as cancelled with its session.
+      try {
+        await Promise.all(bound.map((each) => closeServer({ bound: each })));
+      } finally {
+        services.sandbox.stop();
+        services.denials.stop();
+      }
       // After the servers: closing them ends every session, and those
       // records come before this one.
       try {

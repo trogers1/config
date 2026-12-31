@@ -27,6 +27,7 @@ import {
 } from "./handler";
 import { appendOrLog, logLifecycle } from "./log";
 import { ownSession, ownSessionOrFailure } from "./ownSession";
+import { sandboxedDecision } from "./sandboxedDecision";
 import { reportSessionChange } from "./sessionReports";
 import {
   changedRevision,
@@ -140,7 +141,7 @@ function reserveCall({
   try {
     // In the tick `call.request` arrived in: the policy and posture it is
     // decided under. The engine adopts the store's policy as it starts.
-    session.calls.reserve({
+    const dropped = session.calls.reserve({
       callId,
       operation,
       reservedUnder: revisionsInForce({
@@ -148,6 +149,9 @@ function reserveCall({
         store: connection.services.store,
       }),
     });
+    // It can no longer finish, so its denials are not kept for it.
+    if (dropped?.state === "begun" && dropped.logTag !== undefined)
+      connection.services.denials.drop({ logTag: dropped.logTag });
     return undefined;
   } catch (error) {
     if (error instanceof CallAlreadyExistsError)
@@ -375,15 +379,26 @@ export async function handleCallRequest({
     operation,
     owner,
   });
-  const evaluation = decideCall({
-    session,
-    callId,
-    operation,
-    owner,
-    ask: asker.ask,
-    reportState: () =>
-      reportSessionChange({ session, services: connection.services }),
-  });
+  const decide = () =>
+    decideCall({
+      session,
+      callId,
+      operation,
+      owner,
+      ask: asker.ask,
+      reportState: () =>
+        reportSessionChange({ session, services: connection.services }),
+    });
+  const evaluation =
+    operation.kind === "shell"
+      ? sandboxedDecision({
+          connection,
+          session,
+          callId,
+          command: operation.command,
+          decide,
+        })
+      : decide();
   let first: FirstAnswer;
   try {
     first = await Promise.race([

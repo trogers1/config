@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, onTestFinished } from "vitest";
 import { configFlag } from "../../daemon/arguments";
+import { readAuditLog } from "../../daemon/auditLog";
 import { type DaemonConfig } from "../../daemon/config";
 import { openGuardStore } from "../../daemon/guardStore";
 import { defaultLimits } from "../../daemon/limits";
@@ -16,6 +17,7 @@ import {
   type ReadyEvent,
 } from "../../daemon/log";
 import { guardLayoutFor } from "../../modules/guardLayout";
+import { guardExecBinaryPath } from "../../modules/nativeArtifacts";
 import { piRuntimeInputs } from "../../modules/piRuntimeInputs";
 import { parseOrThrow } from "../../modules/policyHelpers";
 import { builtinPolicyConfig } from "../../modules/profiles.lib";
@@ -27,6 +29,7 @@ import {
   request,
   type DaemonClient,
 } from "./daemonClient";
+import { eventually } from "./eventually";
 import { requestMessage } from "./protocolSamples";
 import { importInto } from "./storeReplacement";
 
@@ -50,6 +53,8 @@ type ExitStatus = {
 
 /** A daemon process that has been started and may not be ready. */
 export type LaunchedDaemon = {
+  /** The daemon's pid; throws if it was never spawned. */
+  readonly pid: () => number;
   /** Resolves with the daemon's `ready` event; rejects if it exits first. */
   readonly ready: () => Promise<ReadyEvent>;
   readonly exit: Promise<ExitStatus>;
@@ -57,6 +62,10 @@ export type LaunchedDaemon = {
   readonly fatalEvent: () => FatalEvent;
   /** The lifecycle lines the daemon has written to stderr so far. */
   readonly lifecycleEvents: () => readonly LifecycleEvent[];
+  /** `work`, which fails with the daemon's stderr if the daemon exits first. */
+  readonly whileUp: <Result>(options: {
+    readonly work: Promise<Result>;
+  }) => Promise<Result>;
   /** Ask the daemon to stop (SIGTERM) and wait for it to exit. */
   readonly stop: () => Promise<ExitStatus>;
   /** SIGKILL the daemon, leaving its sockets behind. */
@@ -93,6 +102,7 @@ export function writeDaemonConfig({
     stateRoot,
     home: stateRoot,
     approvers: [],
+    guardExecPath: guardExecBinaryPath,
     ...overrides,
   } satisfies ConfigOverrides;
   fs.writeFileSync(configPath, JSON.stringify(config));
@@ -163,24 +173,41 @@ export function configArguments({
   return [configFlag, configPath];
 }
 
+/** Lowers the soft and hard descriptor limits, then becomes its arguments. */
+const limitedDescriptorsScript = 'ulimit -n "$1" && shift && exec "$@"';
+
 /** Spawn `daemon/main.ts` with the given arguments and the sanitized env. */
 export function launchDaemon({
   args,
   stateRoot,
+  maxOpenFiles,
 }: {
   readonly args: readonly string[];
   /** Becomes the daemon's HOME, so it never sees the real one. */
   readonly stateRoot: string;
+  /** The most descriptors the daemon can hold; the host's limit if absent. */
+  readonly maxOpenFiles?: number;
 }): LaunchedDaemon {
-  const child: ChildProcess = spawn(
-    process.execPath,
-    ["--import", "tsx", daemonEntry, ...args],
-    {
-      cwd: packageRoot,
-      env: { PATH: process.env.PATH, HOME: stateRoot },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const nodeArguments = ["--import", "tsx", daemonEntry, ...args];
+  const [command, commandArguments] =
+    maxOpenFiles === undefined
+      ? [process.execPath, nodeArguments]
+      : [
+          "/bin/sh",
+          [
+            "-c",
+            limitedDescriptorsScript,
+            "limited-daemon",
+            String(maxOpenFiles),
+            process.execPath,
+            ...nodeArguments,
+          ],
+        ];
+  const child: ChildProcess = spawn(command, commandArguments, {
+    cwd: packageRoot,
+    env: { PATH: process.env.PATH, HOME: stateRoot },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let stdout = "";
   let stderr = "";
   child.stdout?.setEncoding("utf8").on("data", (data: string) => {
@@ -252,10 +279,23 @@ export function launchDaemon({
     return exit;
   };
   return {
+    pid: () => {
+      if (child.pid === undefined) throw new Error("The daemon has no pid");
+      return child.pid;
+    },
     ready,
     exit,
     fatalEvent,
     lifecycleEvents,
+    whileUp: ({ work }) =>
+      Promise.race([
+        work,
+        exit.then((status) => {
+          throw new Error(
+            `The daemon exited (${JSON.stringify(status)}); stderr: ${stderr}`,
+          );
+        }),
+      ]),
     stop: () => signalAndWait("SIGTERM"),
     kill: () => signalAndWait("SIGKILL"),
   };
@@ -270,21 +310,67 @@ export type DevDaemon = LaunchedDaemon &
     readonly dispose: () => Promise<void>;
   };
 
+/** What `startDevDaemon` starts, and what it waits for. */
+type DevDaemonOptions = {
+  readonly overrides?: ConfigOverrides;
+  readonly maxOpenFiles?: number;
+  /**
+   * Wait for the first self-check's result as well as `ready`, so its record
+   * and `sandbox.changed` come before anything a test does. Default true;
+   * the check itself always runs.
+   */
+  readonly awaitSandboxCheck?: boolean;
+};
+
+/** Every record of a self-check's result under `stateRoot`, oldest first. */
+export function sandboxCheckRecords({
+  stateRoot,
+}: {
+  readonly stateRoot: string;
+}) {
+  const { records } = readAuditLog({
+    directory: guardLayoutFor({ stateRoot }).auditDirectory,
+  });
+  return records.filter(
+    ({ kind }) =>
+      kind === "sandbox.check_passed" || kind === "sandbox.check_failed",
+  );
+}
+
+/** Wait until the daemon under `stateRoot` has recorded `count` results. */
+export function eventuallyChecked({
+  stateRoot,
+  count,
+}: {
+  readonly stateRoot: string;
+  readonly count: number;
+}) {
+  return eventually({
+    description: `${count} recorded self-checks`,
+    probe: () => {
+      const records = sandboxCheckRecords({ stateRoot });
+      return Promise.resolve(records.length >= count ? records : undefined);
+    },
+  });
+}
+
 /** Start a dev daemon in a fresh temporary state root and wait for it. */
 export async function startDevDaemon({
   overrides,
-}: {
-  readonly overrides?: ConfigOverrides;
-} = {}): Promise<DevDaemon> {
+  maxOpenFiles,
+  awaitSandboxCheck = true,
+}: DevDaemonOptions = {}): Promise<DevDaemon> {
   const stateRoot = makeStateRoot();
   const configPath = writeDaemonConfig({ stateRoot, overrides });
   const launched = launchDaemon({
     args: configArguments({ configPath }),
     stateRoot,
+    maxOpenFiles,
   });
   let event: ReadyEvent;
   try {
     event = await launched.ready();
+    if (awaitSandboxCheck) await eventuallyChecked({ stateRoot, count: 1 });
   } catch (error) {
     await launched.kill();
     fs.rmSync(stateRoot, { recursive: true, force: true });
@@ -307,12 +393,10 @@ export async function startDevDaemon({
  * as a stack, so the connections `connect` opens afterwards close before the
  * daemon stops. Call it inside a test.
  */
-export async function startTestDaemon({
-  overrides,
-}: {
-  readonly overrides?: ConfigOverrides;
-} = {}): Promise<DevDaemon> {
-  const daemon = await startDevDaemon({ overrides });
+export async function startTestDaemon(
+  options: DevDaemonOptions = {},
+): Promise<DevDaemon> {
+  const daemon = await startDevDaemon(options);
   onTestFinished(() => daemon.dispose());
   return daemon;
 }
@@ -323,28 +407,42 @@ export async function startTestDaemon({
  * lineage and total caps too, so a session's share is the whole ASK view
  * budget: a smaller
  * share than one maximal view is refused at startup. A `home` apart from the
- * state root is for what `~` names outside Guard's own paths.
+ * state root is for what `~` names outside Guard's own paths. A
+ * `guardExecPath` is a guard-exec the test installed.
  */
 export function startApprovingDaemon({
   pendingAsksPerSession,
   home,
+  guardExecPath,
+  limits,
+  maxOpenFiles,
+  awaitSandboxCheck,
 }: Partial<
   Pick<DaemonConfig["limits"], "pendingAsksPerSession"> &
-    Pick<DaemonConfig, "home">
-> = {}): Promise<DevDaemon> {
+    Pick<DaemonConfig, "home" | "guardExecPath">
+> &
+  Pick<ConfigOverrides, "limits"> &
+  Pick<
+    DevDaemonOptions,
+    "awaitSandboxCheck" | "maxOpenFiles"
+  > = {}): Promise<DevDaemon> {
   return startTestDaemon({
+    awaitSandboxCheck,
+    maxOpenFiles,
     overrides: {
       approvers: [{ executablePath: fs.realpathSync(process.execPath) }],
       ...(home === undefined ? {} : { home }),
-      ...(pendingAsksPerSession === undefined
-        ? {}
-        : {
-            limits: {
+      ...(guardExecPath === undefined ? {} : { guardExecPath }),
+      limits: {
+        ...limits,
+        ...(pendingAsksPerSession === undefined
+          ? {}
+          : {
               pendingAsksPerSession,
               pendingAsksPerLineage: pendingAsksPerSession,
               pendingAsksTotal: pendingAsksPerSession,
-            },
-          }),
+            }),
+      },
     },
   });
 }

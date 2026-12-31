@@ -11,7 +11,9 @@ import {
   encodeFrame,
   storeFailureCodes,
   type EventData,
+  sandboxFailureCodes,
   type EventMessage,
+  type SandboxStatus,
   type StoreFailureCode,
   type StoreStatus,
 } from "../modules/protocol.lib";
@@ -458,6 +460,12 @@ describe("the ASK view budget", () => {
       code,
     })),
   ])("leaves room in a snapshot for the store status %j", (store) => {
+    const longestSandbox: SandboxStatus = {
+      status: "failed",
+      code: sandboxFailureCodes.reduce((longest, code) =>
+        code.length > longest.length ? code : longest,
+      ),
+    };
     const { ask } = eventMessage({ event: "ask.added" }).data;
     if (ask.subject.kind !== "call")
       throw new Error("The sample ASK is not a call's");
@@ -479,7 +487,7 @@ describe("the ASK view budget", () => {
     const snapshot: EventMessage<"approver.snapshot"> = {
       type: "event",
       event: "approver.snapshot",
-      data: { asks: [view], sessions: [], store },
+      data: { asks: [view], sessions: [], store, sandbox: longestSandbox },
     };
 
     expect(() => encodeFrame({ message: snapshot })).not.toThrow();

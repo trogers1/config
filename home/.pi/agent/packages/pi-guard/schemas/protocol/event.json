@@ -170,7 +170,7 @@
         "event": { "type": "string", "const": "approver.snapshot" },
         "data": {
           "type": "object",
-          "required": ["asks", "sessions", "store"],
+          "required": ["asks", "sessions", "store", "sandbox"],
           "properties": {
             "asks": {
               "type": "array",
@@ -482,6 +482,47 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "sandbox": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "checking" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "check_not_started",
+                        "check_timed_out",
+                        "check_exited",
+                        "report_too_large",
+                        "report_invalid",
+                        "report_contradictory",
+                        "report_incomplete",
+                        "check_failed",
+                        "result_unrecorded"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -536,6 +577,64 @@
         }
       },
       "title": "store.changed",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "event", "data"],
+      "properties": {
+        "type": { "type": "string", "const": "event" },
+        "event": { "type": "string", "const": "sandbox.changed" },
+        "data": {
+          "type": "object",
+          "required": ["sandbox"],
+          "properties": {
+            "sandbox": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "checking" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "check_not_started",
+                        "check_timed_out",
+                        "check_exited",
+                        "report_too_large",
+                        "report_invalid",
+                        "report_contradictory",
+                        "report_incomplete",
+                        "check_failed",
+                        "result_unrecorded"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "sandbox.changed",
       "additionalProperties": false
     },
     {

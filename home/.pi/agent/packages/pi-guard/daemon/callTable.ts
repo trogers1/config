@@ -49,7 +49,14 @@ type CallRecord = CallIdentity &
         readonly rewrittenOperation?: Operation;
       }
     /** An allowed call that `call.begin` started; begin is single-use. */
-    | { readonly state: "begun"; readonly revisions: Revisions }
+    | {
+        readonly state: "begun";
+        readonly revisions: Revisions;
+        /** What the kernel logs a shell call's denials with. */
+        readonly logTag?: string;
+      }
+    /** A begun shell call whose run ended (`call.finish`); single-use. */
+    | { readonly state: "finished" }
     /** Denied by `call.cancel` before it was decided (D19). */
     | { readonly state: "cancelled" }
   );
@@ -100,8 +107,11 @@ export type CallTable = {
   /**
    * Record a new call as `deciding`. Throws `CallAlreadyExistsError` for an
    * id this table holds and `CallTableFullError` when no record can go.
+   * Returns the record dropped to make room, if one was.
    */
-  readonly reserve: (call: CallIdentity & ReservedUnder) => void;
+  readonly reserve: (
+    call: CallIdentity & ReservedUnder,
+  ) => CallRecord | undefined;
   /** The call's record; throws `UnknownCallError`. */
   readonly record: ({ callId }: { readonly callId: string }) => CallRecord;
   /** A deciding call is waiting for its ASK. */
@@ -139,13 +149,32 @@ export type CallTable = {
     readonly sandboxApproval?: SandboxApproval;
     readonly rewrittenOperation?: Operation;
   }) => void;
-  /** An allowed, decided call has begun. */
-  readonly markBegun: ({ callId }: { readonly callId: string }) => void;
+  /** An allowed, decided call has begun; a shell call has a log tag. */
+  readonly markBegun: ({
+    callId,
+    logTag,
+  }: {
+    readonly callId: string;
+    readonly logTag?: string;
+  }) => void;
+  /** A begun call's run has ended. */
+  readonly markFinished: ({ callId }: { readonly callId: string }) => void;
   /**
    * Deny a call that is still deciding or pending (D19). A call that already
    * has an outcome is left as it is: `alreadyResolved`.
    */
   readonly cancel: ({ callId }: { readonly callId: string }) => CancelOutcome;
+  /**
+   * Call `listener` when `cancel` cancels the call, for a wait the cancel
+   * must end; returns how to stop listening.
+   */
+  readonly onCancel: ({
+    callId,
+    listener,
+  }: {
+    readonly callId: string;
+    readonly listener: () => void;
+  }) => () => void;
   /** The ids of every call still deciding or pending, oldest first. */
   readonly undecided: () => string[];
 };
@@ -225,17 +254,18 @@ export function pendingRecord({
 export function createCallTable(): CallTable {
   // Insertion order is age order, which is what eviction needs.
   const records = new Map<string, CallRecord>();
+  const cancelListeners = new Map<string, () => void>();
   const record = ({ callId }: { readonly callId: string }): CallRecord => {
     const found = records.get(callId);
     if (found === undefined) throw new UnknownCallError({ callId });
     return found;
   };
-  const makeRoom = () => {
-    if (records.size < maxCallRecords) return;
+  const makeRoom = (): CallRecord | undefined => {
+    if (records.size < maxCallRecords) return undefined;
     for (const [callId, candidate] of records) {
       if (isUndecided({ record: candidate })) continue;
       records.delete(callId);
-      return;
+      return candidate;
     }
     throw new CallTableFullError();
   };
@@ -243,13 +273,14 @@ export function createCallTable(): CallTable {
     reserve: ({ callId, operation, reservedUnder }) => {
       // Checked before making room: a duplicate must not drop a record.
       if (records.has(callId)) throw new CallAlreadyExistsError({ callId });
-      makeRoom();
+      const dropped = makeRoom();
       records.set(callId, {
         callId,
         operation,
         state: "deciding",
         reservedUnder,
       });
+      return dropped;
     },
     record,
     markPending: ({ callId, askId }) => {
@@ -294,7 +325,7 @@ export function createCallTable(): CallTable {
         ...(rewrittenOperation === undefined ? {} : { rewrittenOperation }),
       });
     },
-    markBegun: ({ callId }) => {
+    markBegun: ({ callId, logTag }) => {
       const current = record({ callId });
       if (current.state !== "decided" || current.decision !== "allow")
         throw new CallStateError({
@@ -303,14 +334,33 @@ export function createCallTable(): CallTable {
           step: "begin unless it was allowed",
         });
       const { operation, revisions } = current;
-      records.set(callId, { callId, operation, state: "begun", revisions });
+      records.set(callId, {
+        callId,
+        operation,
+        state: "begun",
+        revisions,
+        ...(logTag === undefined ? {} : { logTag }),
+      });
+    },
+    markFinished: ({ callId }) => {
+      const { operation, state } = record({ callId });
+      if (state !== "begun")
+        throw new CallStateError({ callId, state, step: "finish" });
+      records.set(callId, { callId, operation, state: "finished" });
     },
     cancel: ({ callId }) => {
       const current = record({ callId });
       if (!isUndecided({ record: current })) return "alreadyResolved";
       const { operation } = current;
       records.set(callId, { callId, operation, state: "cancelled" });
+      cancelListeners.get(callId)?.();
       return "cancelled";
+    },
+    onCancel: ({ callId, listener }) => {
+      cancelListeners.set(callId, listener);
+      return () => {
+        cancelListeners.delete(callId);
+      };
     },
     undecided: () =>
       [...records.values()]

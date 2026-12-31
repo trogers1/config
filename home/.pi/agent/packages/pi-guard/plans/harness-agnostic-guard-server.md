@@ -4,8 +4,8 @@
 
 Approved plan. Phases 0–3 are complete. Phase 4 (cooperative daemon) is in
 progress: the daemon runs in dev mode and decides calls, but no harness uses
-it yet and nothing installs or starts it (M1–M5 are done, M7 is being
-finished; M6 and M8–M10 are not started; see its build plan). Decisions D1–D23 in the
+it yet and nothing installs or starts it (M1–M5 and M7 are built; M6 and
+M8–M10 are not started; see its build plan). Decisions D1–D23 in the
 [register](#decision-register) were made on 2026-11-06 and P1–P8 on
 2026-11-09, and the [phases](#phases)
 are written against those decisions. This document records requirements and
@@ -796,7 +796,8 @@ The design choices the steps left open are D24–D33 in the
   core entry. `sandbox.lib/` keeps the probe, the cache, the backend
   lifecycle and the Pi SDK `BashOperations` binding. What M4 did not do moves
   on: swapping Pi's sandbox-runtime execution for `guard-exec` is M8's, and
-  the daemon's single `log stream` and its startup self-check (B6) are M7's.
+  the daemon's single `log stream` and its startup self-check (B6) are M7's
+  (done, M7 slice 5).
   A translated `SandboxSpec` is checked `satisfies ExecPolicy` at the point
   of translation, which replaces `execPolicyOf`; `enableWeakerNetworkIsolation`
   is no longer a field and the backend derives it from the network.
@@ -1190,6 +1191,26 @@ Recorded during Phase 4:
 - **Profiles over the entry limit (M7 slice 4 review):** the daemon does not
   open or edit a stored profile that declares more than `profileEntries`
   (`profile_not_editable`). It is changed by importing a source.
+- **Self-check and denial reporting (B6, D32; M7 slice 5, done):** the daemon
+  runs the self-check at start and refuses Bash until it passes, and
+  `call.finish` reports what the kernel denied a run. The contracts are
+  [Sandbox self-check](harness-agnostic-guard-server/phase-4-contracts.md#sandbox-self-check-b6)
+  and [Denial reporting](harness-agnostic-guard-server/phase-4-contracts.md#denial-reporting-b6-d32).
+  - For M8: the adapter must run the `guard-exec` the daemon checked, so both
+    take the path from one owner. The installer puts it under the state root
+    and writes `guardExecPath` in `daemon.json`; the config then requires the
+    path to be there. The adapter sends `call.finish` after each run.
+  - For M6: a control for `sandbox.check`, and the sandbox's status.
+  - Known, in Pi until M8: Pi's monitor (`sandbox.lib/violations.ts`) accepts
+    any process's log line and the first tag after a denial. A same-user
+    process can forge a denial with `logger`, and a file name that holds a
+    newline and another run's tag moves the denial to that run and hides it
+    from its own. It does not escape the names it shows either. Only failure
+    text is affected, never a decision. Delete Pi's monitor at M8; do not
+    merge the two.
+  - Known, in both monitors: a denial counts as noise (`isIncidentalDenial`)
+    when a noise name is anywhere in its text, so a file name that holds one
+    hides its own denial. The list is shared, so a fix changes Pi's output.
 - **Slow policy loading (M7 slice 2 review; before M8):** a load of Taylor's
   own profile file takes over a second, so registering on a custom profile
   does too. A file at every cap in `profileResolutionLimits` holds the

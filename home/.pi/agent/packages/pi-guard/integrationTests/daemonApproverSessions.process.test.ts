@@ -115,6 +115,7 @@ describe("approver session events", () => {
           },
         ],
         store: usableStatus({ source: undefined }),
+        sandbox: { status: "usable" },
       },
     });
   });
