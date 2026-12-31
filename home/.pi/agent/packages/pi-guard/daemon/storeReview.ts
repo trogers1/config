@@ -13,14 +13,14 @@ import {
   type MethodResult,
   type ResponseMessage,
 } from "../modules/protocol.lib";
+import { type GuardStore } from "./guardStore";
+import { replacedSource } from "./storeFiles";
 import {
   GuardStoreBackupMissingError,
   GuardStoreBackupUnsafeError,
   GuardStoreSourceNotWellFormedError,
   GuardStoreSourceTooLargeError,
-  replacedSource,
-  type GuardStore,
-} from "./guardStore";
+} from "./guardStoreErrors";
 import {
   failed,
   succeeded,

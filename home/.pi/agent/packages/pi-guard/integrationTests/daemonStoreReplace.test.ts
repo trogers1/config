@@ -2,13 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AuditLog } from "../daemon/auditLog";
+import { storeManifestVersion } from "../daemon/guardStore";
+import { unsafeSourceSuffix } from "../daemon/storeFiles";
 import {
   GuardStoreSourceMovedError,
   GuardStoreSourceNotWellFormedError,
   GuardStoreStateChangedError,
-  storeManifestVersion,
-  unsafeSourceSuffix,
-} from "../daemon/guardStore";
+} from "../daemon/guardStoreErrors";
 import { profileSourceRevision } from "../modules/core.lib";
 import {
   auditLogFullMessage,

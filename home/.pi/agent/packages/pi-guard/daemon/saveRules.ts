@@ -8,7 +8,7 @@ import { savedDecisionOf } from "../modules/policyHelpers";
 import { type MethodErrorCode } from "../modules/protocol.lib";
 import { type AskView, type SaveChoice } from "./askBroker";
 import { pendingRecord } from "./callTable";
-import { GuardStoreSourceTooLargeError } from "./guardStore";
+import { GuardStoreSourceTooLargeError } from "./guardStoreErrors";
 import { type DaemonServices } from "./handler";
 import {
   changedRevision,

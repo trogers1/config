@@ -2,10 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { readAuditLog } from "../daemon/auditLog";
-import {
-  GuardStoreSourceNotWellFormedError,
-  storeManifestVersion,
-} from "../daemon/guardStore";
+import { storeManifestVersion } from "../daemon/guardStore";
+import { GuardStoreSourceNotWellFormedError } from "../daemon/guardStoreErrors";
 import { privateFileMode } from "../daemon/durableFiles";
 import { maxStoreErrorTextLength, reviewResponseBytes } from "../daemon/limits";
 import { profileSourceRevision, type Operation } from "../modules/core.lib";

@@ -27,7 +27,7 @@ import {
   sessionView,
   type Session,
 } from "./sessions";
-import { GuardStoreFailedError } from "./guardStore";
+import { GuardStoreFailedError } from "./guardStoreErrors";
 import { HarnessUnsupportedError, agentDirectoryFor } from "./harnesses";
 
 // `session.register` (D18, D30): fix the session's root, runtime inputs,

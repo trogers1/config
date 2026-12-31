@@ -3,16 +3,18 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { permissionBits, privateFileMode } from "../daemon/durableFiles";
 import {
+  openGuardStore,
+  storeManifestSchema,
+  storeManifestVersion,
+} from "../daemon/guardStore";
+import { unsafeSourceSuffix } from "../daemon/storeFiles";
+import {
   GuardStoreBackupMissingError,
   GuardStoreFailedError,
   GuardStorePathError,
   GuardStoreSourceTooLargeError,
   GuardStoreStateChangedError,
-  openGuardStore,
-  storeManifestSchema,
-  storeManifestVersion,
-  unsafeSourceSuffix,
-} from "../daemon/guardStore";
+} from "../daemon/guardStoreErrors";
 import { defaultLimits } from "../daemon/limits";
 import { PrivateFileError } from "../daemon/privateFile";
 import { ensurePrivateDirectory } from "../daemon/runDirectory";

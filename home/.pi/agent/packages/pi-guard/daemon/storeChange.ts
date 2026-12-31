@@ -5,12 +5,12 @@ import {
   type MethodResult,
   type ResponseMessage,
 } from "../modules/protocol.lib";
+import { sameState } from "./guardStore";
 import {
   GuardStoreRecoveryUnrecordedError,
   GuardStoreSourceMovedError,
   GuardStoreStateChangedError,
-  sameState,
-} from "./guardStore";
+} from "./guardStoreErrors";
 import {
   failed,
   succeeded,

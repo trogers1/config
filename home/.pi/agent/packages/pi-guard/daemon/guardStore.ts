@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { toUSVString } from "node:util";
 import { Type } from "typebox";
@@ -11,22 +10,38 @@ import {
   type ProfileSourceWriter,
   type RuntimeInputs,
 } from "../modules/core.lib";
-import { isErrnoError } from "../modules/errno";
 import { guardLayoutFor } from "../modules/guardLayout";
-import {
-  type Attestation,
-  type ReplacedSource,
-  type StoreFailureCode,
-  type StoreStatus,
-} from "../modules/protocol.lib";
+import { type Attestation, type StoreStatus } from "../modules/protocol.lib";
 import { type AuditLog } from "./auditLog";
 import { type AuditEvent } from "./auditRecords";
 import { fsyncDirectory, stageFile, type StagedFile } from "./durableFiles";
+import {
+  GuardStoreBackupMissingError,
+  GuardStoreBackupUnsafeError,
+  GuardStoreFailedError,
+  GuardStorePathError,
+  GuardStoreRecoveryUnrecordedError,
+  GuardStoreSourceMovedError,
+  GuardStoreSourceNotWellFormedError,
+  GuardStoreSourceTooLargeError,
+  GuardStoreStateChangedError,
+  UnsafeStoreFileError,
+} from "./guardStoreErrors";
 import { type Limits } from "./limits";
 import { appendOrLog, logLifecycle } from "./log";
-import { PrivateFileError, readPrivateRegularFile } from "./privateFile";
 import { UnsafeDirectoryError, assertPrivateDirectory } from "./runDirectory";
 import { StateFileError, readStateFile, stageStateFile } from "./stateFiles";
+import {
+  asidePath,
+  isPresent,
+  pinUnread,
+  readStoreFile,
+  replacedSource,
+  samePinnedSource,
+  setFileAside,
+  type FileRead,
+  type PinnedSource,
+} from "./storeFiles";
 
 // D21, D31: the daemon's profile store. `store/profiles.jsonc` is the source
 // of truth; the manifest in `state/store.json` records the revision the daemon
@@ -44,18 +59,11 @@ import { StateFileError, readStateFile, stageStateFile } from "./stateFiles";
 // refusal, not here.
 
 /**
- * What an unsafe source, or whatever is no file in the backup's place, is
- * renamed to: this, a time, then random bytes.
- */
-export const unsafeSourceSuffix = ".unsafe-";
-
-/**
  * The second name the old backup keeps until a change is complete: this, a
  * time, then random bytes. Only a crash, or a change that failed part way,
  * leaves one behind, and then it may be the only copy.
  */
 const keptBackupSuffix = ".kept-";
-const asideSuffixBytes = 4;
 
 /** The manifest's file version (D22). */
 export const storeManifestVersion = 1;
@@ -76,21 +84,6 @@ export const storeManifestSchema = Type.Object(
 export type GuardStoreState = StoreStatus;
 
 /**
- * The source a replacement replaces, pinned. A readable one is pinned by its
- * content. An unreadable one is never read, so it is pinned by `identity`:
- * what `lstat` says of the path (which file it is, its type, mode, owner,
- * size, and modification and change times) and a symlink's target text.
- * Replacing it, writing to it or changing its mode changes that. What it
- * does not pin is the content a symlink leads to, which Guard neither reads
- * nor installs.
- */
-type PinnedSource =
-  | Exclude<ReplacedSource, { readonly kind: "unreadable" }>
-  | (Extract<ReplacedSource, { readonly kind: "unreadable" }> & {
-      readonly identity: string;
-    });
-
-/**
  * The store as an approver reviewed it: what a replacement must still find.
  * The state alone is not enough, because two different edits fail the store
  * with the same code.
@@ -108,151 +101,6 @@ const storeInspectionFailedCode = "store_inspection_failed";
 
 /** The lifecycle code logged when a file a change left could not be tidied. */
 const storeCleanupFailedCode = "store_cleanup_failed";
-
-/** The store is failed: nothing is served from it or committed to it. */
-export class GuardStoreFailedError extends Error {
-  readonly code: StoreFailureCode;
-  readonly detail: string;
-
-  constructor({
-    code,
-    detail,
-    cause,
-  }: {
-    readonly code: StoreFailureCode;
-    readonly detail: string;
-    readonly cause?: unknown;
-  }) {
-    super(`The profile store is failed (${code}): ${detail}`, { cause });
-    this.name = "GuardStoreFailedError";
-    this.code = code;
-    this.detail = detail;
-  }
-}
-
-/** A store file cannot be read safely. */
-class UnsafeStoreFileError extends Error {
-  readonly filePath: string;
-  readonly detail: string;
-
-  constructor({
-    filePath,
-    detail,
-    cause,
-  }: {
-    readonly filePath: string;
-    readonly detail: string;
-    readonly cause: PrivateFileError;
-  }) {
-    super(`Refusing to read ${filePath}: ${detail}`, { cause });
-    this.name = "UnsafeStoreFileError";
-    this.filePath = filePath;
-    this.detail = detail;
-  }
-}
-
-/** The store, or its backup, is not as the caller reviewed it. */
-export class GuardStoreStateChangedError extends Error {
-  constructor({
-    expected,
-    actual,
-  }: {
-    readonly expected: unknown;
-    readonly actual: unknown;
-  }) {
-    super(
-      `The profile store changed since it was reviewed (expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)})`,
-    );
-    this.name = "GuardStoreStateChangedError";
-  }
-}
-
-/**
- * A change failed after an unreadable source was set aside. It was put back,
- * if it could be, but the move changed what pins it, so a review of it no
- * longer holds.
- */
-export class GuardStoreSourceMovedError extends Error {
-  constructor({
-    profilesFile,
-    cause,
-  }: {
-    readonly profilesFile: string;
-    readonly cause: unknown;
-  }) {
-    super(`The change failed after ${profilesFile} was set aside`, { cause });
-    this.name = "GuardStoreSourceMovedError";
-  }
-}
-
-/**
- * The source and its manifest are in place, but the audit log did not take
- * the record that the store recovered. A log that failed a write stays
- * failed, so only a restarted daemon can use the store.
- */
-export class GuardStoreRecoveryUnrecordedError extends ProfileSourceReplacedError {
-  constructor(
-    input: ConstructorParameters<typeof ProfileSourceReplacedError>[0],
-  ) {
-    super(input);
-    this.name = "GuardStoreRecoveryUnrecordedError";
-  }
-}
-
-/** There is no backup to restore. */
-export class GuardStoreBackupMissingError extends Error {
-  constructor({ backupPath }: { readonly backupPath: string }) {
-    super(`There is no profile backup at ${backupPath}`);
-    this.name = "GuardStoreBackupMissingError";
-  }
-}
-
-/** A source over `storeSourceBytes` would not be readable back. */
-export class GuardStoreSourceTooLargeError extends Error {
-  constructor({
-    bytes,
-    maxBytes,
-  }: {
-    readonly bytes: number;
-    readonly maxBytes: number;
-  }) {
-    super(`The profile source is ${bytes} bytes, over the ${maxBytes} limit`);
-    this.name = "GuardStoreSourceTooLargeError";
-  }
-}
-
-/** The backup cannot be read safely, so it cannot be restored. */
-export class GuardStoreBackupUnsafeError extends Error {
-  constructor({ cause }: { readonly cause: UnsafeStoreFileError }) {
-    super(`The profile backup cannot be restored: ${cause.message}`, { cause });
-    this.name = "GuardStoreBackupUnsafeError";
-  }
-}
-
-/**
- * The source holds an unpaired surrogate. JSON can carry one and UTF-8
- * cannot, so the file written would not be the text that was checked.
- */
-export class GuardStoreSourceNotWellFormedError extends Error {
-  constructor() {
-    super("The profile source is not well-formed Unicode");
-    this.name = "GuardStoreSourceNotWellFormedError";
-  }
-}
-
-/** A commit named a file other than the store's own. */
-export class GuardStorePathError extends Error {
-  constructor({
-    configPath,
-    profilesFile,
-  }: {
-    readonly configPath: string;
-    readonly profilesFile: string;
-  }) {
-    super(`The store commits only to ${profilesFile}, not to '${configPath}'`);
-    this.name = "GuardStorePathError";
-  }
-}
 
 /** The source the store serves: `undefined` on first run, before any commit. */
 type VerifiedSource = {
@@ -368,118 +216,6 @@ type StoreChangeRecord = Extract<
   AuditEvent,
   { readonly kind: "store.committed" | "store.imported" | "store.restored" }
 >;
-
-type FileRead =
-  { readonly found: false } | { readonly found: true; readonly source: string };
-
-/** Read a store file as a private regular file within the size cap. */
-function readStoreFile({
-  filePath,
-  maxBytes,
-}: {
-  readonly filePath: string;
-  readonly maxBytes: number;
-}): FileRead {
-  try {
-    const read = readPrivateRegularFile({ filePath, maxBytes });
-    return read.found
-      ? { found: true, source: read.content.toString("utf8") }
-      : { found: false };
-  } catch (cause) {
-    if (!(cause instanceof PrivateFileError)) throw cause;
-    throw new UnsafeStoreFileError({ filePath, detail: cause.detail, cause });
-  }
-}
-
-/**
- * What pins a source that is never read: see `PinnedSource`. A write, a chmod
- * and a rename each move the change time, and no call sets it back. One that
- * went away since it was found unreadable is `none`: the store has changed,
- * so nothing reviewed against the state before that can be installed.
- */
-function pinUnread({ filePath }: { readonly filePath: string }): PinnedSource {
-  try {
-    const stat = fs.lstatSync(filePath, { bigint: true });
-    return {
-      kind: "unreadable",
-      identity: [
-        stat.dev,
-        stat.ino,
-        stat.mode,
-        stat.uid,
-        stat.gid,
-        stat.size,
-        stat.mtimeNs,
-        stat.ctimeNs,
-        stat.isSymbolicLink() ? fs.readlinkSync(filePath) : "",
-      ].join(":"),
-    };
-  } catch (error) {
-    // EINVAL: it was a symlink, and is another file by the time it is read.
-    if (isErrnoError(error) && ["ENOENT", "EINVAL"].includes(error.code))
-      return { kind: "none" };
-    throw error;
-  }
-}
-
-/**
- * A pinned source as approvers may see it: the identity of an unreadable one
- * is the store's own.
- */
-export function replacedSource({
-  pinned,
-}: {
-  readonly pinned: PinnedSource;
-}): ReplacedSource {
-  return pinned.kind === "unreadable" ? { kind: pinned.kind } : pinned;
-}
-
-function samePinnedSource({
-  expected,
-  actual,
-}: {
-  readonly expected: PinnedSource;
-  readonly actual: PinnedSource;
-}): boolean {
-  switch (actual.kind) {
-    case "none":
-      return expected.kind === "none";
-    case "readable":
-      return (
-        expected.kind === "readable" && expected.revision === actual.revision
-      );
-    case "unreadable":
-      return (
-        expected.kind === "unreadable" && expected.identity === actual.identity
-      );
-  }
-}
-
-/** A path beside `filePath` that nothing else uses. */
-function asidePath({
-  filePath,
-  suffix,
-}: {
-  readonly filePath: string;
-  readonly suffix: string;
-}): string {
-  return `${filePath}${suffix}${Date.now()}-${randomBytes(asideSuffixBytes).toString("hex")}`;
-}
-
-/**
- * Rename an unsafe file aside, and return how to put it back. It is never
- * opened: a rename does not follow a final symlink and cannot block on a
- * FIFO. It is kept for inspection, never read or deleted.
- */
-function setFileAside({ filePath }: { readonly filePath: string }): () => void {
-  const unsafePath = asidePath({ filePath, suffix: unsafeSourceSuffix });
-  fs.renameSync(filePath, unsafePath);
-  return () => fs.renameSync(unsafePath, filePath);
-}
-
-function isPresent({ filePath }: { readonly filePath: string }): boolean {
-  return fs.lstatSync(filePath, { throwIfNoEntry: false }) !== undefined;
-}
 
 /** Whether two states are the same to an approver: revision, or code. */
 export function sameState({
