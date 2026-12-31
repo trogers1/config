@@ -560,7 +560,7 @@ describe(
         limit: profileEntries,
       },
       {
-        label: "more protected paths than are compared in pairs",
+        label: "more protected paths than one profile may have",
         source: {
           profiles: profilesOf({
             count: 1,

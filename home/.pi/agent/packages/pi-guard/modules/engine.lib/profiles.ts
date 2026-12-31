@@ -7,7 +7,7 @@ import {
 } from "../core.lib/index";
 import { matchDirectoryGlobs } from "../directoryGlobs";
 import {
-  collectPolicyRuleConflicts,
+  countProfileRuleConflicts,
   type PolicyConfig,
   type ProfilePolicy,
 } from "../policyHelpers";
@@ -252,10 +252,11 @@ export function createProfileAdoption({
       "activated" | "saved" | "configuration-changed" | "session-start";
   }): void {
     if (!surface.interactive) return;
-    const conflicts = collectPolicyRuleConflicts({
-      policyConfig: state.policyConfig,
-    }).filter((conflict) => conflict.profileName === profile);
-    if (conflicts.length === 0) return;
+    const conflictCount = countProfileRuleConflicts({
+      profileName: profile,
+      profile: activePolicy({ profile }),
+    });
+    if (conflictCount === 0) return;
 
     const revision = state.profileConfigRevision ?? "builtin";
     const alreadyReminded = surface.history.entries().some((entry) => {
@@ -277,7 +278,7 @@ export function createProfileAdoption({
         profile,
         revision,
         reason,
-        conflictCount: conflicts.length,
+        conflictCount,
         timestamp: Date.now(),
       },
     });

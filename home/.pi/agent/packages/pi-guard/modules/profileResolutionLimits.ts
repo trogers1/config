@@ -12,8 +12,8 @@ export const profileResolutionLimits = {
   /** One profile. */
   profileEntries: 8_000,
   /**
-   * One profile's protected-path rules, by number. Every merge compares them
-   * in pairs, so the time taken grows with the square of this.
+   * One profile's protected-path rules, by number. Every merge checks them all
+   * for contradictions again.
    */
   profileProtectedRules: 500,
   /** The file's own profiles together, each with all it inherits: what is kept. */

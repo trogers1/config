@@ -323,7 +323,7 @@ type BuiltinPolicyConfig = ReturnType<typeof createBuiltinPolicyConfig>;
 // and Guard paths, and builds a catalog for each distinct combination, so the
 // cache keeps only the `builtinCatalogCacheLimit` most recently used ones.
 // Session roots do not split it (`runtimeInputCatalogUse`).
-const builtinCatalogCacheLimit = 64;
+export const builtinCatalogCacheLimit = 64;
 const builtinConfigs = createLruCache<BuiltinPolicyConfig>({
   limit: builtinCatalogCacheLimit,
 });

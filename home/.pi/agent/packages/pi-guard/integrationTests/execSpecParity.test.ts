@@ -2,8 +2,8 @@
  * Holds guard-sbpl's Rust `ExecSpec` parser (`spec.rs`) to the TypeBox
  * schema the core and the daemon protocol use (D32): every valid and invalid
  * protocol sample, as it crosses the wire (a JSON round trip), must get the
- * same verdict from `Value.Check(execSpecSchema)` and from
- * `ExecSpec::from_json`, run through guard-sbpl's `check_specs` example,
+ * same verdict from `parseOrThrow` on `execSpecSchema`, as the core parses
+ * one, and from `ExecSpec::from_json`, run through guard-sbpl's `check_specs` example,
  * and Rust must refuse each invalid sample with the error code the sample
  * names. A field, constraint or value added on one side only fails here.
  *
@@ -11,11 +11,13 @@
  */
 import { spawnSync } from "node:child_process";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
 import { beforeAll, describe, expect, it } from "vitest";
 import { execSpecSchema } from "../modules/core.lib";
 import { nativeRoot } from "../modules/nativeArtifacts";
-import { parseOrThrow } from "../modules/policyHelpers";
+import {
+  parseOrThrow,
+  PolicySchemaValidationError,
+} from "../modules/policyHelpers";
 import { invalidExecSpecs, validExecSpecs } from "./support/protocolSamples";
 
 const candidates = [
@@ -72,7 +74,14 @@ describe("the Rust ExecSpec parser and the TypeBox schema agree", () => {
   it.each(candidates.map((candidate, index) => ({ ...candidate, index })))(
     "on an exec spec with $label",
     ({ wire, valid, rustVerdict, index }) => {
-      expect(Value.Check(execSpecSchema, wire)).toBe(valid);
+      const parse = () =>
+        parseOrThrow({
+          unverifiedData: wire,
+          schema: execSpecSchema,
+          message: "an exec spec",
+        });
+      if (valid) expect(parse()).toEqual(wire);
+      else expect(parse).toThrow(PolicySchemaValidationError);
       expect(rustVerdicts[index]).toEqual(rustVerdict);
     },
   );

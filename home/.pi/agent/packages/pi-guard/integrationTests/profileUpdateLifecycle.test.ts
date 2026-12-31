@@ -112,6 +112,57 @@ describe("profile updates through the public extension surface", () => {
     expect(reminders()).toHaveLength(2);
   });
 
+  it("lists every conflicting pair in /profile-warnings, in rule order", async () => {
+    process.env.PI_GUARD_PROFILE_CONFIG = writeConfig({
+      config: {
+        defaultProfile: "torn",
+        profiles: {
+          torn: {
+            description: "Two commands whose contradicting rules interleave.",
+            extends: ["builtin:default"],
+            tools: {
+              bash: [
+                { pattern: "first-fixture", decision: "allow" },
+                { pattern: "second-fixture", decision: "allow" },
+                { pattern: "first-fixture", decision: "deny" },
+                { pattern: "second-fixture", decision: "deny" },
+                { pattern: "first-fixture", decision: "ask" },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const running = createExtensionHarness();
+    await running.start({ reason: "new" });
+
+    await running.runCommand("profile-warnings");
+
+    const text: unknown = running.ui.notify.mock.lastCall?.[0];
+    const pairs = Array.from(
+      String(text).matchAll(
+        /'(first|second)-fixture'\W+'(\w+)' conflicts with later '(\w+)'/gu,
+      ),
+      ([, command, earlier, later]) => [command, earlier, later],
+    );
+    expect(pairs).toEqual([
+      ["first", "allow", "deny"],
+      ["first", "allow", "ask"],
+      ["second", "allow", "deny"],
+      ["first", "deny", "ask"],
+    ]);
+    const data: unknown = expect.objectContaining({
+      profile: "torn",
+      conflictCount: pairs.length,
+    });
+    expect(running.entries).toContainEqual(
+      expect.objectContaining({
+        customType: "pi-guard-profile-conflict-reminder",
+        data,
+      }),
+    );
+  });
+
   it("names a protected allow under a Guard root in /profile-warnings", async () => {
     const guardedPattern = path.join(
       defaultStateRoot({ home: path.resolve(os.homedir()) }),

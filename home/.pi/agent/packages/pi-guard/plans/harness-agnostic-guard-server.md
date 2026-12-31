@@ -835,8 +835,7 @@ The design choices the steps left open are D24–D33 in the
   returns and the gates take (M1 review, 2026-12-06). The built-in catalog
   cache is now bounded to the 64 most recently used runtimes (M5). Its key
   names the inputs the catalog reads and not the session root
-  (`runtimeInputCatalogUse`). The bound is tested on the cache itself because
-  a catalog build takes about 1.1 s.
+  (`runtimeInputCatalogUse`).
 - Nothing installs the LaunchAgent or touches `~/.pi`, `~/.claude` or the live
   `profiles.jsonc`.
 
@@ -1211,18 +1210,27 @@ Recorded during Phase 4:
   - Known, in both monitors: a denial counts as noise (`isIncidentalDenial`)
     when a noise name is anywhere in its text, so a file name that holds one
     hides its own denial. The list is shared, so a fix changes Pi's output.
-- **Slow policy loading (M7 slice 2 review; before M8):** a load of Taylor's
-  own profile file takes over a second, so registering on a custom profile
-  does too. A file at every cap in `profileResolutionLimits` holds the
-  daemon's one thread for about 6 s a load. An import review can load two such
-  files and then match globs: about 14 s. A draft review loads three (the
-  baseline, the draft's validation and the result), about 20 s. Both are added
-  up, not measured. Either outlasts `handshakeTimeoutMs`, so a client that
-  connects just before may be dropped and have to reconnect. Pi, which also
-  lints, took 48 s on one such file. Candidates: group rules by key in the
-  pairwise linter and protected-rule check, and parse each unsandboxed
-  pattern once per load. All of it is code Pi shares. Also check
-  `appendCustomToolRules`, which always lints.
+- **Slow policy loading (M7 slice 2 review; done):** over 90% of a load was
+  TypeBox walking the schema for every rule, several times over, and nearly
+  all of a linted one was comparing every rule with every other. `parseOrThrow`
+  now uses a validator compiled once per schema object, and rules are grouped
+  by key before they are compared. Taylor's own file went from about 1.25 s to
+  under 0.1 s once warm. A file near every cap went from 4 to 5 s to under
+  0.6 s, and with linting, as Pi loads it, from 33 to 83 s to under 0.5 s. In
+  the daemon the slowest review measured, a draft of a profile at the caps,
+  took 2.3 s, inside `handshakeTimeoutMs`. The daemon's one thread is still
+  held for that long. The compiled check can miss an unknown own key on an
+  object that inherits a required one. Parsed JSON has no such object, and
+  otherwise the two checks agreed on 1.2 million altered profile values, and
+  on 1.0 million real and altered values across 87 schemas (daemon, protocol,
+  exec-spec and peer-identity ones included), gathered from a full test run
+  that timed out part way and a run of 17 test files. Parsing each unsandboxed
+  pattern once per load would save about 0.2 s at the caps, so it was not
+  done, and `appendCustomToolRules` still lints because linting is now cheap.
+  The load warning stops at a profile's first conflict and the session-start
+  reminder counts without keeping them. `/profile-warnings` still builds one
+  message per pair, so thousands of rules sharing one pattern can exhaust
+  memory there.
 - **Restore precondition (M5 review, done in M7):** `store.restore` takes an
   `expectedBackupRevision`, so a `.bak` changed since review is refused.
 - **Store recovery and the backup (M5 review):** a source that cannot be read
@@ -1237,9 +1245,6 @@ Recorded during Phase 4:
   prompt copies and index the change wrote are kept, because the source on
   disk references them.
 - **Limits no test pins (M5):**
-  - The catalog cache's production bound (64 runtimes) is tested on the
-    cache with a small limit, not at 64, because a catalog build takes about
-    1.1 s. A change to the constant would not fail a test.
   - `session_root_invalid` is tested for a missing path, a file, a symlink
     loop (`ELOOP`) and a directory the daemon may not search (`EACCES`). Not
     tested: `ENAMETOOLONG`.

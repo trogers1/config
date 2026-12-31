@@ -236,8 +236,26 @@ export function resolveProfileConfigPath({
   );
 }
 
-function isProfileConfigFile(value: unknown): value is ProfileConfigFile {
-  return Value.Check(profileConfigFileSchema, value);
+/** A parsed document as a profile config file, whose schema it must fit. */
+function parseProfileConfigFile({
+  unverifiedConfig,
+  configPath,
+}: {
+  readonly unverifiedConfig: unknown;
+  readonly configPath: string;
+}): ProfileConfigFile {
+  try {
+    return parseOrThrow({
+      unverifiedData: unverifiedConfig,
+      schema: profileConfigFileSchema,
+      message: "schema validation failed",
+    });
+  } catch (error) {
+    throw new ProfileConfigSchemaInvalidError(
+      configPath,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 /** A JSON pointer's form of one key or index. */
@@ -410,21 +428,17 @@ export function loadRawProfileDeclarations({
     );
   }
   try {
-    const { document: parsed, profileNames } = parseProfileSource({
+    const { document, profileNames } = parseProfileSource({
       source,
       configPath,
     });
-    const validationError = Value.Errors(profileConfigFileSchema, parsed)[0];
-    if (validationError || !isProfileConfigFile(parsed))
-      throw new ProfileConfigSchemaInvalidError(
-        configPath,
-        validationError
-          ? `schema validation failed at ${validationError.instancePath || "/"}: ${validationError.message}`
-          : "schema validation failed",
-      );
+    const { profiles } = parseProfileConfigFile({
+      unverifiedConfig: document,
+      configPath,
+    });
     const declarations: RawProfileDeclaration[] = [];
     for (const profile of profileNames) {
-      const definition = parsed.profiles[profile];
+      const definition = profiles[profile];
       if (definition.directoryGlobs !== undefined) {
         const result = validateDirectoryGlobs(definition.directoryGlobs);
         if (!result.valid)
@@ -559,19 +573,15 @@ export function loadProfileConfigSnapshot({
     parsedSource: parsed,
     lintConflicts,
   });
-  if (!isProfileConfigFile(parsed))
-    throw new ProfileConfigMalformedError(
-      configPath,
-      "configuration changed while loading snapshot",
-    );
+  const raw = parseProfileConfigFile({ unverifiedConfig: parsed, configPath });
   const declarations = profileNames.map((profile) => ({
     profile,
-    definition: parsed.profiles[profile],
+    definition: raw.profiles[profile],
   }));
   return {
     sourceRevision: profileSourceRevision({ source }),
     config,
-    raw: parsed,
+    raw,
     declarations,
     directoryGlobDeclarations: declarations.flatMap(
       ({ profile, definition }) =>
@@ -580,22 +590,6 @@ export function loadProfileConfigSnapshot({
           : [directoryDeclaration(profile, definition.directoryGlobs)],
     ),
   };
-}
-
-/** Emit conflict diagnostics for the custom profiles resolved in a snapshot. */
-export function warnOnProfileConfigSnapshotRuleConflicts({
-  snapshot,
-}: {
-  readonly snapshot: ProfileConfigSnapshot;
-}): void {
-  if (snapshot.raw === undefined) return;
-  const profiles = Object.fromEntries(
-    Object.keys(snapshot.raw.profiles).map((profileName) => [
-      profileName,
-      snapshot.config.profiles[profileName],
-    ]),
-  );
-  warnOnPolicyRuleConflicts({ profiles });
 }
 
 /**
@@ -707,8 +701,9 @@ export function loadProfileConfigSource({
       }
     }
 
+    let profileFile: ProfileConfigFile;
     try {
-      parseOrThrow({
+      profileFile = parseOrThrow({
         unverifiedData: parsed,
         schema: profileConfigFileSchema,
         message: "schema validation failed",
@@ -719,14 +714,14 @@ export function loadProfileConfigSource({
         error instanceof Error ? error.message : String(error),
       );
     }
-    if (!isProfileConfigFile(parsed))
-      throwProfileConfigError(configPath, "schema validation failed");
 
     // TypeBox checks the shape, while directoryGlobs has additional semantic
     // constraints shared by directory selection and authoring.
     let globCharacters = 0;
     const { directoryGlobCharacters } = profileResolutionLimits;
-    for (const [profileName, definition] of Object.entries(parsed.profiles)) {
+    for (const [profileName, definition] of Object.entries(
+      profileFile.profiles,
+    )) {
       if (definition.directoryGlobs === undefined) continue;
       globCharacters += definition.directoryGlobs.join("").length;
       if (globCharacters > directoryGlobCharacters)
@@ -744,7 +739,6 @@ export function loadProfileConfigSource({
       }
     }
 
-    const profileFile = parsed;
     const builtinCatalog = builtinPolicyConfig({ runtime: runtimeInputs });
     const builtins: PolicyConfig["profiles"] = builtinCatalog.profiles;
     const userDefinitions = profileFile.profiles;
@@ -3214,19 +3208,10 @@ function sourceWithCustomToolRules({
   const { document: parsed } = parseProfileSource({ source, configPath });
   // All mutation inputs cross the same TypeBox schema boundary as the
   // loader before individual JSON values are inspected below.
-  let validatedConfig: ProfileConfigFile;
-  try {
-    validatedConfig = parseOrThrow({
-      unverifiedData: parsed,
-      schema: profileConfigFileSchema,
-      message: "schema validation failed",
-    });
-  } catch (error) {
-    throw new ProfileConfigSchemaInvalidError(
-      configPath,
-      error instanceof Error ? error.message : String(error),
-    );
-  }
+  const validatedConfig = parseProfileConfigFile({
+    unverifiedConfig: parsed,
+    configPath,
+  });
   if (!Object.hasOwn(validatedConfig.profiles, profile))
     throw new ProfileConfigLoadError(
       configPath,

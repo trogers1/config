@@ -1,15 +1,15 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { builtinPolicyConfig, createLruCache } from "../modules/profiles.lib";
+import {
+  builtinCatalogCacheLimit,
+  builtinPolicyConfig,
+  createLruCache,
+} from "../modules/profiles.lib";
 import { piRuntimeInputs } from "../modules/piRuntimeInputs";
 
 // The built-in catalog cache is bounded because a long-lived daemon builds a
-// catalog per distinct home, agent directory and Guard paths. The bound is
-// tested on the cache itself with a small limit: one catalog build takes about
-// 1.1 s, so a public-entry test that builds past the real bound (64 catalogs)
-// is too slow to run. What that leaves unverified is the wiring of the limit in
-// `builtinPolicyConfig`; the public test below covers only that the cache is
-// still used there.
+// catalog per distinct home, agent directory and Guard paths. Which entry goes
+// is tested on the cache itself with a small limit.
 describe("the built-in catalog cache", () => {
   it("keeps a catalog's identity for the same runtime inputs", () => {
     const runtime = piRuntimeInputs({});
@@ -17,10 +17,26 @@ describe("the built-in catalog cache", () => {
       builtinPolicyConfig({ runtime }),
     );
   });
+
+  it("keeps a catalog until as many others as it holds have been used", () => {
+    const runtime = piRuntimeInputs({});
+    const catalogAt = ({ index }: { readonly index: number }) =>
+      builtinPolicyConfig({
+        runtime: { ...runtime, agentDir: path.join(runtime.home, `a${index}`) },
+      });
+    const first = builtinPolicyConfig({ runtime });
+    for (let index = 1; index < builtinCatalogCacheLimit; index++)
+      catalogAt({ index });
+    expect(builtinPolicyConfig({ runtime })).toBe(first);
+
+    for (let index = 0; index < builtinCatalogCacheLimit; index++)
+      catalogAt({ index });
+    const rebuilt = builtinPolicyConfig({ runtime });
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt).toEqual(first);
+  });
 });
 
-// Each distinct catalog costs a ~1.1 s build, so every case builds at most
-// two (the base, shared through the cache, and one variant).
 describe("the built-in catalog cache key", () => {
   const runtime = piRuntimeInputs({});
   const sibling = ({ field }: { readonly field: string }) =>

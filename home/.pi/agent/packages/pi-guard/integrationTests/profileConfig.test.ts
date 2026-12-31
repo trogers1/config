@@ -219,6 +219,100 @@ describe("profile configuration", () => {
     );
   });
 
+  it("lints a profile whose rules all contradict each other, at the resolution limits", () => {
+    const warnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    const everyPath = [{ pattern: "*", decision: "allow" as const }];
+    const spareEntries = 100;
+    const ruleCount = profileResolutionLimits.profileEntries - spareEntries;
+    const profiles: ProfileConfigFile["profiles"] = {
+      torn: {
+        description: "Allows and denies one command by turns.",
+        tools: {
+          bash: Array.from({ length: ruleCount }, (_, index) => ({
+            pattern: "deploy *",
+            decision: index % 2 === 0 ? ("allow" as const) : ("deny" as const),
+          })),
+        },
+        readPaths: everyPath,
+        writePaths: everyPath,
+      },
+    };
+
+    const configPath = writeConfig(JSON.stringify({ profiles }));
+    const runtimeInputs = piRuntimeInputs({});
+
+    // CPU time, as below. Describing all 15 million pairs takes seconds and
+    // gigabytes; the warning needs one.
+    const before = process.cpuUsage();
+    loadProfileConfig({ runtimeInputs, configPath });
+    const { user, system } = process.cpuUsage(before);
+
+    expect(warnSpy.mock.calls).toEqual([
+      [formatPolicyRuleConflictSummary({ profileNames: ["torn"] })],
+    ]);
+    expect((user + system) / 1_000_000).toBeLessThan(1);
+  }, 120_000);
+
+  it("loads and lints a file at the resolution limits in a moment", () => {
+    const warnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    const spareEntries = 100;
+    const ruleCount = profileResolutionLimits.profileEntries - spareEntries;
+    const childNames = Array.from(
+      {
+        length:
+          Math.floor(
+            profileResolutionLimits.resolvedEntries /
+              profileResolutionLimits.profileEntries,
+          ) - 1,
+      },
+      (_, index) => `child-${index}`,
+    );
+    const everyPath = [{ pattern: "*", decision: "allow" }] as const;
+    const profiles: ProfileConfigFile["profiles"] = {
+      base: {
+        description: "Declares as many Bash rules as one profile may.",
+        tools: {
+          bash: Array.from({ length: ruleCount }, (_, index) => ({
+            pattern: `tool-${index} *`,
+            decision: "allow" as const,
+          })),
+        },
+        readPaths: [...everyPath],
+        writePaths: [...everyPath],
+      },
+      ...Object.fromEntries(
+        childNames.map((name) => [
+          name,
+          {
+            description: "Contradicts the first rule it inherits.",
+            extends: ["base"],
+            tools: {
+              bash: [{ pattern: "tool-0 *", decision: "deny" as const }],
+            },
+          },
+        ]),
+      ),
+    };
+    const configPath = writeConfig(JSON.stringify({ profiles }));
+    const runtimeInputs = piRuntimeInputs({});
+
+    // CPU time, so neither a busy machine nor one that sleeps fails this. A
+    // load takes about 0.3 s; checking each rule by walking the schema takes
+    // about 8 s, and linting by comparing every two rules over 30 s.
+    const before = process.cpuUsage();
+    loadProfileConfig({ runtimeInputs, configPath });
+    const { user, system } = process.cpuUsage(before);
+
+    expect(warnSpy.mock.calls).toEqual([
+      [formatPolicyRuleConflictSummary({ profileNames: childNames })],
+    ]);
+    expect((user + system) / 1_000_000).toBeLessThan(2.5);
+  }, 120_000);
+
   it("parses JSONC and extends a shipped profile", () => {
     const config = loadProfileConfig({
       runtimeInputs: piRuntimeInputs({}),

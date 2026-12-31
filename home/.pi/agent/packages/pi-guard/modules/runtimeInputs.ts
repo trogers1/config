@@ -47,7 +47,7 @@ export type RuntimeInputs = Required<Static<typeof runtimeInputsSchema>>;
  * each input: `keyed` inputs are read while they are built, so inputs
  * differing in one build another; `ignored` inputs are never read, so they
  * must not split the cache (each new session root would otherwise cost a
- * ~1.1 s catalog build). The record must name every input, so adding one
+ * catalog build). The record must name every input, so adding one
  * fails to compile until it is classified.
  */
 const runtimeInputCatalogUse = {

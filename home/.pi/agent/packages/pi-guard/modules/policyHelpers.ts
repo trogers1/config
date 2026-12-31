@@ -1,6 +1,7 @@
 import { ownHomeOnlyPattern } from "./canonicalPath";
 import { splitUnsandboxedTail, unsandboxedPattern } from "./shell/parse";
 import { Type, type Static, type TSchema } from "typebox";
+import { Compile, type Validator } from "typebox/compile";
 import { Value } from "typebox/value";
 import { directoryGlobsSchema, type DirectoryGlobs } from "./directoryGlobs";
 import {
@@ -363,13 +364,10 @@ export const bashRuleArraySchema = Type.Array(ruleSchema);
 export const toolsSchema = Type.Unsafe<ToolPolicies>({
   type: "object",
   properties: {
-    bash: { type: "array", items: ruleSchema },
+    bash: bashRuleArraySchema,
   },
   patternProperties: {
-    [customToolNamePattern]: {
-      type: "array",
-      items: customToolRuleSchema,
-    },
+    [customToolNamePattern]: customToolRuleArraySchema,
   },
   additionalProperties: false,
 });
@@ -922,6 +920,31 @@ export class PolicySchemaValidationError extends Error {
   }
 }
 
+const validators = new WeakMap<TSchema, Validator>();
+
+/**
+ * Narrows `{ value }` to what `schema` describes, by a validator compiled once
+ * per schema object: a profile load checks tens of thousands of rules several
+ * times, and walking the schema for each takes ten times as long. A schema
+ * built for one call would be compiled for one call, so keep schemas at module
+ * level.
+ *
+ * `value` must be plain data, such as parsed JSON. The compiled check can miss
+ * an unknown own key on an object that inherits a required one.
+ */
+function fitsSchema<Schema extends TSchema>(argument: {
+  readonly schema: Schema;
+  readonly value: unknown;
+}): argument is { readonly schema: Schema; readonly value: Static<Schema> } {
+  const { schema, value } = argument;
+  let validator = validators.get(schema);
+  if (!validator) {
+    validator = Compile(schema);
+    validators.set(schema, validator);
+  }
+  return validator.Check(value);
+}
+
 export function parseOrThrow<Schema extends TSchema>({
   unverifiedData,
   schema,
@@ -931,15 +954,14 @@ export function parseOrThrow<Schema extends TSchema>({
   readonly schema: Schema;
   readonly message: string;
 }): Static<Schema> {
+  const candidate = { schema, value: unverifiedData };
+  if (fitsSchema(candidate)) return candidate.value;
   const validationError = Value.Errors(schema, unverifiedData)[0];
-  if (validationError)
-    throw new PolicySchemaValidationError({
-      message: `${message} at ${validationError.instancePath || "/"}: ${validationError.message}`,
-      instancePath: validationError.instancePath,
-    });
-  if (!Value.Check(schema, unverifiedData))
-    throw new Error(`${message}: schema validation failed`);
-  return unverifiedData;
+  if (!validationError) throw new Error(`${message}: schema validation failed`);
+  throw new PolicySchemaValidationError({
+    message: `${message} at ${validationError.instancePath || "/"}: ${validationError.message}`,
+    instancePath: validationError.instancePath,
+  });
 }
 
 /** Validate an ordinary policy before it enters resolved state. */
@@ -1216,15 +1238,13 @@ function assertSandboxPath(value: string, label: string): void {
 function assertNoProtectedPathRuleConflicts(
   rules: readonly ProtectedPathRule[],
 ): void {
-  forEachConflictingPair(
+  for (const { first, second } of conflictingPairs({
     rules,
-    (rule) => rule.pattern,
-    (first, second) => {
-      throw new Error(
-        `Protected path rules conflict for pattern '${first.pattern}': '${first.decision}' conflicts with later '${second.decision}'.`,
-      );
-    },
-  );
+    conflictKey: (rule) => rule.pattern,
+  }))
+    throw new Error(
+      `Protected path rules conflict for pattern '${first.pattern}': '${first.decision}' conflicts with later '${second.decision}'.`,
+    );
 }
 
 export function withProtectedPathRules(policy: ProfilePolicy): ProfilePolicy {
@@ -1518,14 +1538,24 @@ export function collectPolicyRuleConflicts({
 }: {
   readonly policyConfig: Pick<PolicyConfig, "profiles">;
 }): PolicyRuleConflict[] {
-  const conflicts: PolicyRuleConflict[] = [];
-  for (const [profileName, profile] of Object.entries(policyConfig.profiles)) {
-    if (!shouldWarnForProfileRuleConflicts(profileName)) continue;
-    conflicts.push(
-      ...collectProfileRuleConflicts({ profileName, profile: profile.policy }),
-    );
-  }
-  return conflicts;
+  return Object.entries(policyConfig.profiles).flatMap(
+    ([profileName, { policy }]) =>
+      Array.from(profileRuleConflicts({ profileName, profile: policy })),
+  );
+}
+
+/** How many conflicts `collectPolicyRuleConflicts` lists for one profile. */
+export function countProfileRuleConflicts({
+  profileName,
+  profile,
+}: {
+  readonly profileName: string;
+  readonly profile: ProfilePolicy;
+}): number {
+  const conflicts = profileRuleConflicts({ profileName, profile });
+  let count = 0;
+  while (!conflicts.next().done) count++;
+  return count;
 }
 
 /**
@@ -1549,155 +1579,96 @@ export function formatDroppedProtectedRules({
 export function warnOnPolicyRuleConflicts(
   policyConfig: Pick<PolicyConfig, "profiles">,
 ): void {
-  const conflicts = collectPolicyRuleConflicts({ policyConfig });
   const summary = formatPolicyRuleConflictSummary({
-    profileNames: conflicts.map((conflict) => conflict.profileName),
+    profileNames: Object.entries(policyConfig.profiles)
+      .filter(
+        ([profileName, { policy }]) =>
+          !profileRuleConflicts({ profileName, profile: policy }).next().done,
+      )
+      .map(([profileName]) => profileName),
   });
   if (summary !== undefined) console.warn(summary);
 }
 
-export function warnOnProfileRuleConflicts(
-  profileName: string,
-  profile: Partial<ProfilePolicy>,
-): void {
-  const conflicts = collectProfileRuleConflicts({ profileName, profile });
-  const summary = formatPolicyRuleConflictSummary({
-    profileNames: conflicts.map((conflict) => conflict.profileName),
-  });
-  if (summary !== undefined) console.warn(summary);
-}
-
-export function collectProfileRuleConflicts({
+/**
+ * Each pair of rules in a profile that decide the same requests differently,
+ * found as it is asked for: rules that share one pattern make millions of
+ * pairs at the resolution limits, too many to hold when only the first or
+ * their number is needed.
+ */
+function* profileRuleConflicts({
   profileName,
   profile,
 }: {
   readonly profileName: string;
-  readonly profile: Partial<ProfilePolicy>;
-}): PolicyRuleConflict[] {
-  const conflicts: PolicyRuleConflict[] = [];
-  collectRuleConflicts({
-    profileName,
-    toolName: "bash",
-    rules: profile.tools?.bash ?? [],
-    conflicts,
-  });
+  readonly profile: ProfilePolicy;
+}): Generator<PolicyRuleConflict, void> {
+  if (!shouldWarnForProfileRuleConflicts(profileName)) return;
 
-  for (const [toolName, rules] of Object.entries(profile.tools ?? {})) {
+  // The key holds the fields that change a rule's specificity. Rules for
+  // different working directories decide different requests. `argumentPolicy`
+  // and `sandbox` narrow or relax matching without adding specificity, so
+  // same-pattern rules that differ only in them tie, and the later one wins.
+  for (const { first, second } of conflictingPairs({
+    rules: profile.tools.bash ?? [],
+    conflictKey: (rule) => JSON.stringify([rule.pattern, rule.cwd ?? null]),
+  }))
+    yield {
+      profileName,
+      message: `Profile '${profileName}' has conflicting bash rules for pattern '${first.pattern}'${first.cwd === undefined ? "" : ` in cwd '${first.cwd}'`}: '${first.decision}' conflicts with later '${second.decision}'.`,
+    };
+
+  for (const [toolName, rules] of Object.entries(profile.tools)) {
     if (toolName === "bash" || !rules) continue;
     assertCustomToolRuleArray(toolName, rules);
-    collectCustomToolRuleConflicts({
-      profileName,
-      toolName,
+    for (const { first, second } of conflictingPairs({
       rules,
-      conflicts,
-    });
+      conflictKey: customToolRuleKey,
+    }))
+      yield {
+        profileName,
+        message: `Profile '${profileName}' has conflicting custom-tool rules for '${toolName}' with match ${customToolRuleKey(first)}: '${first.decision}' conflicts with later '${second.decision}'.`,
+      };
   }
 
-  collectPathRuleConflicts({
-    profileName,
-    kind: "readPaths",
-    rules: profile.readPaths ?? [],
-    conflicts,
-  });
-  collectPathRuleConflicts({
-    profileName,
-    kind: "writePaths",
-    rules: profile.writePaths ?? [],
-    conflicts,
-  });
-  return conflicts;
-}
-
-function collectRuleConflicts({
-  profileName,
-  toolName,
-  rules,
-  conflicts,
-}: {
-  readonly profileName: string;
-  readonly toolName: string;
-  readonly rules: readonly Rule[];
-  readonly conflicts: PolicyRuleConflict[];
-}): void {
-  forEachConflictingPair(
-    rules,
-    // The key holds the fields that change a rule's specificity. Rules for
-    // different working directories decide different requests. `argumentPolicy`
-    // and `sandbox` narrow or relax matching without adding specificity, so
-    // same-pattern rules that differ only in them tie, and the later one wins.
-    (rule) => JSON.stringify([rule.pattern, rule.cwd ?? null]),
-    (first, second) => {
-      conflicts.push({
-        profileName,
-        message: `Profile '${profileName}' has conflicting ${toolName} rules for pattern '${first.pattern}'${first.cwd === undefined ? "" : ` in cwd '${first.cwd}'`}: '${first.decision}' conflicts with later '${second.decision}'.`,
-      });
-    },
-  );
-}
-
-function collectCustomToolRuleConflicts({
-  profileName,
-  toolName,
-  rules,
-  conflicts,
-}: {
-  readonly profileName: string;
-  readonly toolName: string;
-  readonly rules: readonly CustomToolRule[];
-  readonly conflicts: PolicyRuleConflict[];
-}): void {
-  forEachConflictingPair(rules, customToolRuleKey, (first, second) => {
-    conflicts.push({
-      profileName,
-      message: `Profile '${profileName}' has conflicting custom-tool rules for '${toolName}' with match ${customToolRuleKey(first)}: '${first.decision}' conflicts with later '${second.decision}'.`,
-    });
-  });
-}
-
-function collectPathRuleConflicts({
-  profileName,
-  kind,
-  rules,
-  conflicts,
-}: {
-  readonly profileName: string;
-  readonly kind: "readPaths" | "writePaths";
-  readonly rules: readonly PathRule[];
-  readonly conflicts: PolicyRuleConflict[];
-}): void {
-  forEachConflictingPair(
-    rules,
-    (rule) => rule.pattern,
-    (first, second) => {
-      if (!pathRuleContextsOverlap(first.contexts, second.contexts)) return;
-      conflicts.push({
+  for (const kind of ["readPaths", "writePaths"] as const) {
+    const rules: readonly PathRule[] = profile[kind];
+    for (const { first, second } of conflictingPairs({
+      rules,
+      conflictKey: (rule) => rule.pattern,
+    })) {
+      if (!pathRuleContextsOverlap(first.contexts, second.contexts)) continue;
+      yield {
         profileName,
         message: `Profile '${profileName}' has conflicting ${kind} rules for pattern '${first.pattern}': '${first.decision}' conflicts with later '${second.decision}'.`,
-      });
-    },
-  );
+      };
+    }
+  }
 }
 
-function forEachConflictingPair<T extends { decision: Decision }>(
-  rules: readonly T[],
-  conflictKey: (rule: T) => string,
-  report: (first: T, second: T) => void,
-): void {
-  for (let firstIndex = 0; firstIndex < rules.length; firstIndex++) {
-    const first = rules[firstIndex];
-    for (
-      let secondIndex = firstIndex + 1;
-      secondIndex < rules.length;
-      secondIndex++
-    ) {
-      const second = rules[secondIndex];
-      if (
-        conflictKey(first) === conflictKey(second) &&
-        first.decision !== second.decision
-      ) {
-        report(first, second);
-      }
-    }
+function* conflictingPairs<T extends { decision: Decision }>({
+  rules,
+  conflictKey,
+}: {
+  readonly rules: readonly T[];
+  readonly conflictKey: (rule: T) => string;
+}): Generator<{ readonly first: T; readonly second: T }, void> {
+  // Grouped by key, because comparing every rule with every other takes tens
+  // of seconds on the largest profiles allowed.
+  const groups = new Map<string, T[]>();
+  const grouped = rules.map((first) => {
+    const key = conflictKey(first);
+    const later = groups.get(key) ?? [];
+    groups.set(key, later);
+    later.push(first);
+    return { first, later };
+  });
+  // Pairs come in rule order. Each rule leaves its group when its turn comes,
+  // so only the rules after it remain.
+  for (const { first, later } of grouped) {
+    later.shift();
+    for (const second of later)
+      if (first.decision !== second.decision) yield { first, second };
   }
 }
 
@@ -1705,27 +1676,22 @@ function assertRuleArray(
   toolName: string,
   rules: Rule[] | CustomToolRule[],
 ): asserts rules is Rule[] {
-  const validationError = Value.Errors(Type.Array(ruleSchema), rules)[0];
-  if (validationError) {
-    throw new Error(
-      `Invalid rules for tool '${toolName}' at ${validationError.instancePath || "/"}: ${validationError.message}`,
-    );
-  }
+  parseOrThrow({
+    unverifiedData: rules,
+    schema: bashRuleArraySchema,
+    message: `Invalid rules for tool '${toolName}'`,
+  });
 }
 
 function assertCustomToolRuleArray(
   toolName: string,
   rules: Rule[] | CustomToolRule[],
 ): asserts rules is CustomToolRule[] {
-  const validationError = Value.Errors(
-    Type.Array(customToolRuleSchema),
-    rules,
-  )[0];
-  if (validationError) {
-    throw new Error(
-      `Invalid custom-tool rules for '${toolName}' at ${validationError.instancePath || "/"}: ${validationError.message}`,
-    );
-  }
+  parseOrThrow({
+    unverifiedData: rules,
+    schema: customToolRuleArraySchema,
+    message: `Invalid custom-tool rules for '${toolName}'`,
+  });
 }
 
 function pathRuleContextsOverlap(
