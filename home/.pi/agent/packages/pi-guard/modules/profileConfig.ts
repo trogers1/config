@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   applyEdits,
+  createScanner,
   modify,
   parseTree,
   printParseErrorCode,
@@ -75,10 +77,7 @@ import {
 } from "./directoryGlobs";
 import {
   decodeSandboxAuthoring,
-  serializeDirectoryGlobs,
   serializeSandboxAuthoring,
-  type DirectoryGlobsAuthoring,
-  type RawSandboxAuthoring,
 } from "./profileAuthoring";
 import {
   profileAuthoringSectionIds,
@@ -1304,23 +1303,17 @@ type MutationSource = {
 
 function readMutationSource({
   configPath,
+  readSource = readProfileConfigSnapshotSource,
 }: {
   readonly configPath: string;
+  readonly readSource?: ProfileConfigSnapshotRuntime["readSource"];
 }): MutationSource {
-  let source: string;
-  try {
-    if (!fs.existsSync(configPath))
-      return {
-        source: absentMutationSource,
-        revision: profileSourceRevision({ source: undefined }),
-      };
-    source = fs.readFileSync(configPath, "utf8");
-  } catch (error) {
-    throw new ProfileConfigUnreadableError(
-      configPath,
-      error instanceof Error ? error.message : String(error),
-    );
-  }
+  const source = readSource({ configPath });
+  if (source === undefined)
+    return {
+      source: absentMutationSource,
+      revision: profileSourceRevision({ source: undefined }),
+    };
   try {
     const { document: parsed } = parseProfileSource({ source, configPath });
     if (typeof parsed !== "object" || parsed === null)
@@ -1765,161 +1758,85 @@ type PrepareProfileRuleChangesOptions = ApplyProfileRuleChangesOptions & {
   readonly sourceOverride?: string;
 };
 
-type RuleSectionEdit<T> =
-  { readonly mode: "omit" } | { readonly mode: "set"; readonly value: T };
-type BashDeclaration = NonNullable<
-  NonNullable<ProfileConfigProfile["tools"]>["bash"]
->;
-type ReadPathDeclarations = NonNullable<ProfileConfigProfile["readPaths"]>;
-type WritePathDeclarations = NonNullable<ProfileConfigProfile["writePaths"]>;
-type ProtectedPathDeclarations = NonNullable<
-  ProfileConfigProfile["protectedPathRules"]
->;
+/** The fields an edit writes whole, when they differ. */
+const wholeFields = [
+  "description",
+  "promptFile",
+  "color",
+  "toolPathArguments",
+] as const satisfies readonly (keyof ProfileConfigProfile)[];
 
-/** A narrow raw-declaration edit. Omitted properties are never rewritten. */
-type AuthoringDeclarationEdit = {
-  /**
-   * Complete local tools snapshot; Bash is edited separately to retain
-   * siblings. It must name every custom-tool group in the file.
-   */
-  readonly customTools?: NonNullable<ProfileConfigProfile["tools"]>;
-  readonly sandbox?: RawSandboxAuthoring;
-  readonly directoryGlobs?: DirectoryGlobsAuthoring;
-  readonly bash?: RuleSectionEdit<BashDeclaration>;
-  readonly readPaths?: RuleSectionEdit<ReadPathDeclarations>;
-  readonly writePaths?: RuleSectionEdit<WritePathDeclarations>;
-  readonly protectedPathRules?: RuleSectionEdit<ProtectedPathDeclarations>;
-  readonly toolPathArguments?: RuleSectionEdit<
-    NonNullable<ProfileConfigProfile["toolPathArguments"]>
-  >;
-};
-type AuthoringDeclarationCandidateOptions = {
-  /** The runtime the shipped catalog a profile file resolves over is built for. */
-  readonly runtimeInputs: RuntimeInputs;
-  /** Revision obtained from the snapshot the user reviewed. */
-  readonly expectedRevision?: string;
-  readonly configPath?: string;
-  readonly profile: string;
-  readonly edit: AuthoringDeclarationEdit;
-};
-type PreparedAuthoringDeclarationCandidate = {
-  readonly configPath: string;
-  readonly sourceRevision: string;
-  readonly source: string;
-  readonly updated: string;
-};
+/** The lists an edit changes entry by entry; those under `tools` are more. */
+const listFields = [
+  "extends",
+  "transforms",
+  "directoryGlobs",
+  "readPaths",
+  "writePaths",
+  "protectedPathRules",
+] as const satisfies readonly (keyof ProfileConfigProfile)[];
 
-/** Reject ambiguous rows submitted by a declaration editor before writing. */
-function assertUnambiguousDeclarationRules(
-  rules: readonly { pattern: string; contexts?: readonly string[] }[],
-  kind: string,
-  configPath: string,
-): void {
-  const prior = new Map<string, Array<Set<string> | undefined>>();
-  for (const rule of rules) {
-    const contexts = rule.contexts ? new Set(rule.contexts) : undefined;
-    const existing = prior.get(rule.pattern) ?? [];
-    if (
-      existing.some(
-        (previous) =>
-          previous === undefined ||
-          contexts === undefined ||
-          [...previous].some((context) => contexts.has(context)),
-      )
-    )
-      throw new ProfileConfigLoadError(
-        configPath,
-        `overlapping ${kind} rules '${rule.pattern}'`,
-      );
-    existing.push(contexts);
-    prior.set(rule.pattern, existing);
-  }
-}
-
-/** Prepare a declaration-only UPDATE without writing the configuration. */
-function prepareAuthoringDeclarationCandidate({
-  options,
-  sourceOverride,
+/**
+ * `source` with `profile` declaring `definition`. Only what differs is
+ * written, so comments on everything else stay. The name and the emoji are
+ * `prepareAuthoringGeneralCandidate`'s.
+ */
+function applyDefinitionEdits({
+  source,
+  configPath,
+  profile,
+  definition,
 }: {
-  readonly options: AuthoringDeclarationCandidateOptions;
-  readonly sourceOverride?: string;
-}): PreparedAuthoringDeclarationCandidate {
-  const configPath = resolveProfileConfigPath({
-    configPath: options.configPath,
+  readonly source: string;
+  readonly configPath: string;
+  readonly profile: string;
+  readonly definition: ProfileAuthoringDraft["definition"];
+}): string {
+  const existing = profileDefinitionFromDocument({
+    source,
+    profile,
+    configPath,
   });
-  if (options.edit.bash?.mode === "set")
-    assertUnambiguousDeclarationRules(
-      options.edit.bash.value,
-      "Bash",
-      configPath,
-    );
-  if (options.edit.readPaths?.mode === "set")
-    assertUnambiguousDeclarationRules(
-      options.edit.readPaths.value,
-      "read-path",
-      configPath,
-    );
-  if (options.edit.writePaths?.mode === "set")
-    assertUnambiguousDeclarationRules(
-      options.edit.writePaths.value,
-      "write-path",
-      configPath,
-    );
-  if (options.edit.protectedPathRules?.mode === "set")
-    assertUnambiguousDeclarationRules(
-      options.edit.protectedPathRules.value,
-      "protected-path",
-      configPath,
-    );
-  const { source, revision } =
-    sourceOverride === undefined
-      ? readMutationSource({ configPath })
-      : {
-          source: sourceOverride,
-          revision: profileSourceRevision({ source: sourceOverride }),
-        };
-  const { document: parsed } = parseProfileSource({ source, configPath });
-  if (
-    !isMutationDocument(parsed) ||
-    !Object.hasOwn(parsed.profiles, options.profile)
-  )
-    throw new ProfileConfigLoadError(
-      configPath,
-      `profile '${options.profile}' does not exist`,
-    );
-  const profilePath = ["profiles", options.profile] as const;
+  const profilePath = ["profiles", profile] as const;
   let updated = source;
-  const apply = (key: string, value: unknown): void => {
+  /** Write one value whole, or delete it when it is `undefined`. */
+  const apply = ({
+    location,
+    value,
+  }: {
+    readonly location: readonly string[];
+    readonly value: unknown;
+  }): void => {
     updated = applyEdits(
       updated,
-      modify(updated, [...profilePath, key], value, {
+      modify(updated, [...profilePath, ...location], value, {
         formattingOptions: jsoncFormatting,
       }),
     );
   };
-  const applySandboxEdit = (authoring: RawSandboxAuthoring): void => {
-    const serialized = serializeSandboxAuthoring({ value: authoring });
+  const applySandboxEdit = (): void => {
+    const currentSandbox = existing.sandbox;
+    const serialized = serializeSandboxAuthoring({
+      value: decodeSandboxAuthoring({ raw: definition.sandbox }),
+    });
+    if (JSON.stringify(currentSandbox) === JSON.stringify(serialized)) return;
     // Omission deletes the declaration as a whole. A customization instead
     // edits only changed members, retaining comments/formatting on every
     // unchanged sandbox setting.
     if (serialized === undefined || serialized === false) {
-      apply("sandbox", serialized);
+      apply({ location: ["sandbox"], value: serialized });
       return;
     }
-    const { document: currentDocument } = parseProfileSource({
-      source: updated,
-      configPath,
-    });
-    const currentProfile = isRecord(currentDocument)
-      ? currentDocument.profiles
-      : undefined;
-    const currentProfileDefinition = isRecord(currentProfile)
-      ? ownRecordValue({ record: currentProfile, key: options.profile })
-      : undefined;
-    const currentSandbox = isRecord(currentProfileDefinition)
-      ? currentProfileDefinition.sandbox
-      : undefined;
-    const before = isRecord(currentSandbox) ? currentSandbox : {};
+    // There are no members to keep when the file declares none. Emptying a
+    // sandbox member by member can leave a lone comma, `{ , }`.
+    if (
+      !isRecord(currentSandbox) ||
+      (Object.keys(serialized).length === 0 &&
+        Object.keys(currentSandbox).length > 0)
+    ) {
+      apply({ location: ["sandbox"], value: serialized });
+      return;
+    }
     const keys = [
       "network",
       "allowLocalBinding",
@@ -1931,209 +1848,72 @@ function prepareAuthoringDeclarationCandidate({
       "kernelUnenforcedProtectedPaths",
       "overwritePathArrays",
     ] as const;
-    for (const key of keys) {
-      const next = serialized[key];
-      if (JSON.stringify(before[key]) !== JSON.stringify(next)) {
-        updated = applyEdits(
-          updated,
-          modify(updated, [...profilePath, "sandbox", key], next, {
-            formattingOptions: jsoncFormatting,
-          }),
-        );
-      }
-    }
-  };
-  if (options.edit.sandbox !== undefined)
-    applySandboxEdit(options.edit.sandbox);
-  if (options.edit.directoryGlobs !== undefined) {
-    const serialized = serializeDirectoryGlobs({
-      value: options.edit.directoryGlobs,
-    });
-    if (serialized === undefined) apply("directoryGlobs", undefined);
-    else {
-      const { document: current } = parseProfileSource({
-        source: updated,
-        configPath,
-      });
-      const profile = isRecord(current) ? current.profiles : undefined;
-      const definition = isRecord(profile)
-        ? profile[options.profile]
-        : undefined;
-      const existing = isRecord(definition)
-        ? definition.directoryGlobs
-        : undefined;
-      if (
-        existing !== undefined &&
-        (!Array.isArray(existing) ||
-          !existing.every((glob) => typeof glob === "string"))
-      )
-        throw new ProfileConfigLoadError(
-          configPath,
-          "directoryGlobs must be an array of strings",
-        );
-      updated = applyDirectoryGlobArrayEdit(
-        updated,
-        [...profilePath, "directoryGlobs"],
-        Array.isArray(existing) ? existing : [],
-        serialized,
-      );
-    }
-  }
-  if (options.edit.toolPathArguments !== undefined) {
-    const next =
-      options.edit.toolPathArguments.mode === "set"
-        ? options.edit.toolPathArguments.value
-        : undefined;
-    const { document: current } = parseProfileSource({
-      source: updated,
-      configPath,
-    });
-    const profiles = isRecord(current) ? current.profiles : undefined;
-    const definition = isRecord(profiles)
-      ? ownRecordValue({ record: profiles, key: options.profile })
-      : undefined;
-    const existing = isRecord(definition)
-      ? ownRecordValue({ record: definition, key: "toolPathArguments" })
-      : undefined;
-    // Rewrite only a changed declaration, keeping comments on an unchanged one.
-    if (JSON.stringify(existing) !== JSON.stringify(next))
-      apply("toolPathArguments", next);
-  }
-  const existingRuleArray = (
-    location: readonly string[],
-  ): readonly Record<string, unknown>[] => {
-    const { document: current } = parseProfileSource({
-      source: updated,
-      configPath,
-    });
-    const value = location.reduce<unknown>(
-      (parent, key) =>
-        isRecord(parent) ? ownRecordValue({ record: parent, key }) : undefined,
-      current,
+    const changed = keys.filter(
+      (key) =>
+        JSON.stringify(currentSandbox[key]) !== JSON.stringify(serialized[key]),
     );
-    if (value === undefined) return [];
-    if (!Array.isArray(value) || !value.every(isRecord))
+    // Sets go before deletes, so no delete empties the object on the way.
+    for (const key of [
+      ...changed.filter((name) => serialized[name] !== undefined),
+      ...changed.filter((name) => serialized[name] === undefined),
+    ])
+      apply({ location: ["sandbox", key], value: serialized[key] });
+  };
+
+  for (const key of wholeFields)
+    if (JSON.stringify(existing[key]) !== JSON.stringify(definition[key]))
+      apply({ location: [key], value: definition[key] });
+  applySandboxEdit();
+
+  const lists: ListEdit[] = [];
+  const editList = ({
+    parent,
+    location,
+    after,
+  }: {
+    /** The stored object that declares the list. */
+    readonly parent: Record<string, unknown>;
+    readonly location: readonly [...string[], string];
+    readonly after: readonly unknown[];
+  }): void => {
+    const before = ownRecordValue({
+      record: parent,
+      key: location[location.length - 1],
+    });
+    if (before !== undefined && !Array.isArray(before))
       throw new ProfileConfigLoadError(
         configPath,
-        `${location.join(".")} must be an array of rule objects`,
+        `${location.join(".")} must be an array`,
       );
-    return value;
+    lists.push({ location: [...profilePath, ...location], before, after });
   };
-  const applyRuleSection = (
-    location: readonly string[],
-    value: readonly unknown[],
-  ): void => {
-    if (!value.every(isRecord))
-      throw new ProfileConfigLoadError(
-        configPath,
-        `${location.join(".")} must be an array of rule objects`,
-      );
-    const destination = [...profilePath, ...location];
-    const existing = existingRuleArray(destination);
-    // An LCS edit has no insertion to make when both arrays are empty. Create
-    // an absent explicit-empty declaration directly, rather than silently
-    // treating it as equivalent to omission. Walk only own data properties so
-    // names such as "__proto__" cannot resolve through Object.prototype.
-    let current: unknown = parseProfileSource({
-      source: updated,
-      configPath,
-    }).document;
-    let declared = true;
-    for (const key of destination) {
-      if (!isRecord(current) || !Object.hasOwn(current, key)) {
-        declared = false;
-        break;
-      }
-      current = ownRecordValue({ record: current, key });
-    }
-    updated =
-      value.length === 0 && !declared
-        ? applyEdits(
-            updated,
-            modify(updated, destination, value, {
-              formattingOptions: jsoncFormatting,
-            }),
-          )
-        : applyRuleArrayEdit(updated, destination, existing, value);
-  };
-  const applySection = (
-    key: "bash" | "readPaths" | "writePaths" | "protectedPathRules",
-    section: RuleSectionEdit<readonly unknown[]> | undefined,
-  ): void => {
-    if (section === undefined) return;
-    if (key === "bash") {
-      const profile = parsed.profiles[options.profile];
-      const tools = isRecord(profile) ? profile.tools : undefined;
-      const hasCustomToolSibling = isRecord(tools)
-        ? Object.keys(tools).some((name) => name !== "bash")
-        : false;
-      if (section.mode === "omit") {
-        updated = applyEdits(
-          updated,
-          modify(
-            updated,
-            hasCustomToolSibling
-              ? [...profilePath, "tools", "bash"]
-              : [...profilePath, "tools"],
-            undefined,
-            { formattingOptions: jsoncFormatting },
-          ),
-        );
-      } else applyRuleSection(["tools", "bash"], section.value);
-      return;
-    }
-    if (section.mode === "omit") apply(key, undefined);
-    else applyRuleSection([key], section.value);
-  };
-  applySection("bash", options.edit.bash);
-  // Custom-tool declarations share `tools` with Bash. Apply only their named
-  // local groups after the Bash edit, so profile editing persists this
-  // section without flattening the ordinary rule layers.
-  if (options.edit.customTools !== undefined) {
-    const desiredCustomTools = Object.fromEntries(
-      Object.entries(options.edit.customTools).filter(
-        ([name]) => name !== "bash",
-      ),
-    );
-    const { document: currentDocument } = parseProfileSource({
-      source: updated,
-      configPath,
-    });
-    const currentProfile = isRecord(currentDocument)
-      ? currentDocument.profiles
-      : undefined;
-    const currentDefinition = isRecord(currentProfile)
-      ? ownRecordValue({ record: currentProfile, key: options.profile })
-      : undefined;
-    const currentTools = isRecord(currentDefinition)
-      ? currentDefinition.tools
-      : undefined;
-    // Authoring keeps an emptied group as `[]`, so a group in the file but not
-    // in the snapshot means the draft and the file disagree.
-    for (const name of isRecord(currentTools) ? Object.keys(currentTools) : [])
-      if (name !== "bash" && !Object.hasOwn(desiredCustomTools, name))
-        throw new ProfileConfigLoadError(
-          configPath,
-          `custom-tool group '${name}' is missing from the authoring draft`,
-        );
-    for (const [name, declarations] of Object.entries(desiredCustomTools)) {
-      if (!Array.isArray(declarations))
-        throw new ProfileConfigLoadError(
-          configPath,
-          `tools.${name} must be an array of custom-tool rules`,
-        );
-      applyRuleSection(["tools", name], declarations);
-    }
+  for (const key of listFields) {
+    const after = definition[key];
+    if (after !== undefined)
+      editList({ parent: existing, location: [key], after });
+    else if (Object.hasOwn(existing, key))
+      apply({ location: [key], value: undefined });
   }
-  applySection("readPaths", options.edit.readPaths);
-  applySection("writePaths", options.edit.writePaths);
-  applySection("protectedPathRules", options.edit.protectedPathRules);
-  return {
-    configPath,
-    sourceRevision: revision,
-    source,
-    updated,
-  };
+
+  // Every stored custom tool is in the draft (`missingToolIssues`), so Bash is
+  // the only group an edit can delete. When it is the only one there is,
+  // `tools` goes whole: deleting a sole member can leave `{ , }`.
+  const storedTools = isRecord(existing.tools) ? existing.tools : {};
+  const deletesBash =
+    Object.hasOwn(storedTools, "bash") && definition.tools?.bash === undefined;
+  if (
+    Object.hasOwn(existing, "tools") &&
+    (definition.tools === undefined ||
+      (deletesBash && Object.keys(storedTools).length === 1))
+  )
+    apply({ location: ["tools"], value: undefined });
+  else if (deletesBash)
+    apply({ location: ["tools", "bash"], value: undefined });
+  for (const [name, after] of Object.entries(definition.tools ?? {}))
+    if (after !== undefined)
+      editList({ parent: storedTools, location: ["tools", name], after });
+
+  return applyListEdits({ source: updated, configPath, lists });
 }
 
 type AuthoringGeneralCandidateOptions = {
@@ -2145,13 +1925,6 @@ type AuthoringGeneralCandidateOptions = {
   readonly edit: Pick<ProfileAuthoringDraft, "name"> & {
     readonly emoji?: ProfileAuthoringDraft["definition"]["emoji"];
   };
-};
-type PreparedAuthoringGeneralCandidate = {
-  readonly configPath: string;
-  readonly sourceRevision: string;
-  readonly source: string;
-  readonly updated: string;
-  readonly renamed: boolean;
 };
 
 /** Validate a profile key against the grammar enforced by profiles.schema.json. */
@@ -2195,41 +1968,38 @@ function propertyNode(
   );
 }
 
-function applySourceTextEdits(
-  source: string,
-  edits: readonly SourceTextEdit[],
-): string {
-  const ordered = [...edits].sort((left, right) => right.offset - left.offset);
-  for (let index = 1; index < ordered.length; index++) {
-    const previous = ordered[index - 1];
-    const current = ordered[index];
-    if (current.offset + current.length > previous.offset)
-      throw new Error("overlapping JSONC token edits");
-  }
-  return ordered.reduce(
-    (candidate, edit) =>
-      `${candidate.slice(0, edit.offset)}${edit.content}${candidate.slice(edit.offset + edit.length)}`,
-    source,
+/** Apply edits that all give their offsets in `source` as it is. */
+function applySourceTextEdits({
+  source,
+  edits,
+}: {
+  readonly source: string;
+  readonly edits: readonly SourceTextEdit[];
+}): string {
+  const ordered = [...edits].sort(
+    (left, right) => left.offset - right.offset || left.length - right.length,
   );
+  const pieces: string[] = [];
+  let end = 0;
+  for (const { offset, length, content } of ordered) {
+    if (offset < end) throw new Error("overlapping JSONC token edits");
+    pieces.push(source.slice(end, offset), content);
+    end = offset + length;
+  }
+  pieces.push(source.slice(end));
+  return pieces.join("");
 }
 
 function prepareAuthoringGeneralCandidate({
   options,
-  sourceOverride,
+  source,
 }: {
   readonly options: AuthoringGeneralCandidateOptions;
-  readonly sourceOverride?: string;
-}): PreparedAuthoringGeneralCandidate {
+  readonly source: string;
+}): string {
   const configPath = resolveProfileConfigPath({
     configPath: options.configPath,
   });
-  const { source, revision } =
-    sourceOverride === undefined
-      ? readMutationSource({ configPath })
-      : {
-          source: sourceOverride,
-          revision: profileSourceRevision({ source: sourceOverride }),
-        };
   const { document: parsed } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(parsed))
     throw new ProfileConfigLoadError(
@@ -2311,7 +2081,7 @@ function prepareAuthoringGeneralCandidate({
           content: JSON.stringify(options.edit.name),
         });
   }
-  let updated = applySourceTextEdits(source, edits);
+  let updated = applySourceTextEdits({ source, edits });
   const existingDefinition = parsed.profiles[options.profile];
   if (!isRecord(existingDefinition))
     throw new ProfileConfigMalformedError(
@@ -2331,22 +2101,42 @@ function prepareAuthoringGeneralCandidate({
         },
       ),
     );
-  return {
-    configPath,
-    sourceRevision: revision,
-    source,
-    updated,
-    renamed: options.edit.name !== options.profile,
-  };
+  return updated;
 }
 
-export type ProfileAuthoringCommitOptions = {
-  /** Defaults to the lockfile writer. */
-  readonly writer?: ProfileSourceWriter;
+/**
+ * How authoring checks the prompt file a draft declares. The default reads
+ * the user's own file. A caller that keeps prompt files elsewhere supplies
+ * its own.
+ */
+type AuthoringPromptFiles = {
+  /** Throws when the file cannot be used; `undefined` leaves none to create. */
+  readonly validate: (
+    input: Omit<Parameters<typeof validatePromptFile>[0], "allowMissing">,
+  ) => PromptFileValidation | undefined;
+};
+
+const declaredPromptFiles: AuthoringPromptFiles = {
+  validate: (input) => validatePromptFile({ ...input, allowMissing: true }),
+};
+
+/** What computing a draft's change needs; it writes nothing. */
+type ProfileAuthoringValidationOptions = {
   /** The runtime the shipped catalog a profile file resolves over is built for. */
   readonly runtimeInputs: RuntimeInputs;
   readonly draft: ProfileAuthoringDraft;
   readonly configPath?: string;
+  /** The source the draft changes; the file at `configPath` by default. */
+  readonly readSource?: ProfileConfigSnapshotRuntime["readSource"];
+  readonly promptFiles?: AuthoringPromptFiles;
+};
+
+export type ProfileAuthoringCommitOptions = Omit<
+  ProfileAuthoringValidationOptions,
+  "promptFiles"
+> & {
+  /** Defaults to the lockfile writer. */
+  readonly writer?: ProfileSourceWriter;
   readonly expectedRevision?: string;
 };
 
@@ -2359,40 +2149,6 @@ export type PreparedProfileAuthoringCommit = {
   readonly promptFile: PromptFileValidation | undefined;
   readonly resolvedConfig: PolicyConfig;
 };
-
-function ruleSectionFromDefinition<T>({
-  value,
-}: {
-  readonly value: T | undefined;
-}): RuleSectionEdit<T> {
-  return value === undefined ? { mode: "omit" } : { mode: "set", value };
-}
-
-function authoringDeclarationEdit({
-  definition,
-}: {
-  readonly definition: ProfileAuthoringDraft["definition"];
-}): AuthoringDeclarationEdit {
-  return {
-    ...(definition.tools === undefined
-      ? {}
-      : { customTools: definition.tools }),
-    sandbox: decodeSandboxAuthoring({ raw: definition.sandbox }),
-    directoryGlobs:
-      definition.directoryGlobs === undefined
-        ? { mode: "omit" }
-        : { mode: "set", value: definition.directoryGlobs },
-    bash: ruleSectionFromDefinition({ value: definition.tools?.bash }),
-    readPaths: ruleSectionFromDefinition({ value: definition.readPaths }),
-    writePaths: ruleSectionFromDefinition({ value: definition.writePaths }),
-    protectedPathRules: ruleSectionFromDefinition({
-      value: definition.protectedPathRules,
-    }),
-    toolPathArguments: ruleSectionFromDefinition({
-      value: definition.toolPathArguments,
-    }),
-  };
-}
 
 function authoringRuleIdentities({
   definition,
@@ -2486,80 +2242,32 @@ function profileDefinitionFromDocument({
   return definition;
 }
 
-function applyProfileScalarEdit({
-  source,
-  profile,
-  key,
-  value,
-  configPath,
+/**
+ * The stored custom tools a draft leaves out. Authoring keeps an emptied one
+ * as `[]`, so leaving one out means the draft and the file disagree.
+ */
+function missingToolIssues({
+  stored,
+  definition,
 }: {
-  readonly source: string;
-  readonly profile: string;
-  readonly key: "description" | "promptFile" | "color";
-  readonly value: unknown;
-  readonly configPath: string;
-}): string {
-  const definition = profileDefinitionFromDocument({
-    source,
-    profile,
-    configPath,
-  });
-  return JSON.stringify(definition[key]) === JSON.stringify(value)
-    ? source
-    : applyEdits(
-        source,
-        modify(source, ["profiles", profile, key], value, {
-          formattingOptions: jsoncFormatting,
-        }),
-      );
-}
-
-function applyProfileStringArrayEdit({
-  source,
-  profile,
-  key,
-  value,
-  configPath,
-}: {
-  readonly source: string;
-  readonly profile: string;
-  readonly key: "extends" | "transforms";
-  readonly value: readonly string[] | undefined;
-  readonly configPath: string;
-}): string {
-  const definition = profileDefinitionFromDocument({
-    source,
-    profile,
-    configPath,
-  });
-  const existing = definition[key];
-  if (existing === undefined && value === undefined) return source;
-  if (
-    existing !== undefined &&
-    (!Array.isArray(existing) ||
-      !existing.every((entry) => typeof entry === "string"))
-  )
-    throw new ProfileConfigLoadError(
-      configPath,
-      `${key} must be an array of strings`,
-    );
-  if (!Array.isArray(existing) || value === undefined)
-    return applyEdits(
-      source,
-      modify(source, ["profiles", profile, key], value, {
-        formattingOptions: jsoncFormatting,
-      }),
-    );
-  if (
-    existing.length === value.length &&
-    existing.every((entry, index) => entry === value[index])
-  )
-    return source;
-  return applyDirectoryGlobArrayEdit(
-    source,
-    ["profiles", profile, key],
-    existing,
-    value,
+  /** The stored declaration the draft edits. */
+  readonly stored: unknown;
+  readonly definition: ProfileAuthoringDraft["definition"];
+}): readonly ProfileAuthoringValidationIssue[] {
+  const storedTools = isRecord(stored) ? stored.tools : undefined;
+  if (!isRecord(storedTools)) return [];
+  const tools = definition.tools ?? {};
+  return Object.keys(storedTools).flatMap((name) =>
+    name === "bash" ||
+    ownRecordValue({ record: tools, key: name }) !== undefined
+      ? []
+      : [
+          {
+            section: "customTools",
+            code: "invalid-rule",
+            message: `custom-tool group '${name}' is missing from the authoring draft`,
+          },
+        ],
   );
 }
 
@@ -2645,11 +2353,13 @@ export function validateProfileAuthoringCommit({
   runtimeInputs,
   draft,
   configPath: requestedConfigPath,
-}: ProfileAuthoringCommitOptions): PreparedProfileAuthoringCommit {
+  readSource,
+  promptFiles = declaredPromptFiles,
+}: ProfileAuthoringValidationOptions): PreparedProfileAuthoringCommit {
   const configPath = resolveProfileConfigPath({
     configPath: requestedConfigPath,
   });
-  const { source, revision } = readMutationSource({ configPath });
+  const { source, revision } = readMutationSource({ configPath, readSource });
   const { document: parsed } = parseProfileSource({ source, configPath });
   if (!isMutationDocument(parsed))
     throw new ProfileConfigLoadError(
@@ -2658,6 +2368,15 @@ export function validateProfileAuthoringCommit({
     );
   const issues: ProfileAuthoringValidationIssue[] = [
     ...profileRuleIdentityIssues({ definition: draft.definition }),
+    ...(draft.mode === "edit"
+      ? missingToolIssues({
+          stored: ownRecordValue({
+            record: parsed.profiles,
+            key: draft.originalName,
+          }),
+          definition: draft.definition,
+        })
+      : []),
   ];
   try {
     validateCustomProfileName({
@@ -2687,10 +2406,9 @@ export function validateProfileAuthoringCommit({
   let promptFile: PromptFileValidation | undefined;
   if (typeof draft.definition.promptFile === "string") {
     try {
-      promptFile = validatePromptFile({
+      promptFile = promptFiles.validate({
         profile: draft.name,
         declaredPath: draft.definition.promptFile,
-        allowMissing: true,
         home: runtimeInputs.home,
       });
     } catch (error) {
@@ -2704,7 +2422,6 @@ export function validateProfileAuthoringCommit({
   if (issues.length > 0) throwAuthoringIssues({ configPath, issues });
 
   let updated = source;
-  let profile = draft.name;
   if (draft.mode === "create") {
     if (Object.hasOwn(parsed.profiles, draft.name))
       throw new ProfileConfigLoadError(
@@ -2718,61 +2435,21 @@ export function validateProfileAuthoringCommit({
       }),
     );
   } else {
-    const renamed = prepareAuthoringGeneralCandidate({
+    updated = prepareAuthoringGeneralCandidate({
       options: {
         runtimeInputs,
         configPath,
         profile: draft.originalName,
         edit: { name: draft.name, emoji: draft.definition.emoji },
       },
-      sourceOverride: updated,
-    });
-    updated = renamed.updated;
-    profile = draft.name;
-    updated = applyProfileScalarEdit({
       source: updated,
-      profile,
-      key: "description",
-      value: draft.definition.description,
-      configPath,
     });
-    updated = applyProfileScalarEdit({
+    updated = applyDefinitionEdits({
       source: updated,
-      profile,
-      key: "promptFile",
-      value: draft.definition.promptFile,
       configPath,
+      profile: draft.name,
+      definition: draft.definition,
     });
-    updated = applyProfileScalarEdit({
-      source: updated,
-      profile,
-      key: "color",
-      value: draft.definition.color,
-      configPath,
-    });
-    updated = applyProfileStringArrayEdit({
-      source: updated,
-      profile,
-      key: "extends",
-      value: draft.definition.extends,
-      configPath,
-    });
-    updated = applyProfileStringArrayEdit({
-      source: updated,
-      profile,
-      key: "transforms",
-      value: draft.definition.transforms,
-      configPath,
-    });
-    updated = prepareAuthoringDeclarationCandidate({
-      options: {
-        runtimeInputs,
-        configPath,
-        profile,
-        edit: authoringDeclarationEdit({ definition: draft.definition }),
-      },
-      sourceOverride: updated,
-    }).updated;
   }
 
   const { document: candidateDocument } = parseProfileSource({
@@ -2826,7 +2503,7 @@ export function validateProfileAuthoringCommit({
     sourceRevision: revision,
     source,
     updated,
-    profile,
+    profile: draft.name,
     promptFile,
     resolvedConfig,
   };
@@ -2874,144 +2551,328 @@ export function applyProfileAuthoringCommit(
   });
 }
 
-/**
- * Update directory declarations element-wise. As with rules, identical rows
- * are left as their original JSONC syntax nodes so neighboring comments stay
- * attached when a glob is changed, removed, or inserted.
- */
-function longestCommonSubsequence<T>(
-  before: readonly T[],
-  after: readonly T[],
-  equal: (left: T, right: T) => boolean,
-): ReadonlyMap<number, number> {
-  const lengths = Array.from({ length: before.length + 1 }, () =>
-    Array<number>(after.length + 1).fill(0),
+/** One entry two lists share: where it is in each. */
+type KeptEntry = { readonly before: number; readonly after: number };
+
+/** The most entries, in order, that two lists share. */
+function longestCommonSubsequence({
+  before,
+  after,
+}: {
+  readonly before: readonly string[];
+  readonly after: readonly string[];
+}): readonly KeptEntry[] {
+  // The ends the lists share cost nothing below, so small edits are cheap.
+  const shortest = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shortest && before[start] === after[start]) start++;
+  let ending = 0;
+  while (
+    ending < shortest - start &&
+    before[before.length - 1 - ending] === after[after.length - 1 - ending]
+  )
+    ending++;
+  const beforeEnd = before.length - ending;
+  const afterEnd = after.length - ending;
+
+  // Typed rows: the daemon runs this for lists as long as a profile may hold.
+  const lengths = Array.from(
+    { length: beforeEnd - start + 1 },
+    () => new Uint32Array(afterEnd - start + 1),
   );
-  for (let left = before.length - 1; left >= 0; left--)
-    for (let right = after.length - 1; right >= 0; right--)
-      lengths[left][right] = equal(before[left], after[right])
-        ? lengths[left + 1][right + 1] + 1
-        : Math.max(lengths[left + 1][right], lengths[left][right + 1]);
-  const matches = new Map<number, number>();
-  for (let left = 0, right = 0; left < before.length && right < after.length;) {
-    if (equal(before[left], after[right])) {
-      matches.set(right++, left++);
-    } else if (lengths[left + 1][right] >= lengths[left][right + 1]) left++;
+  for (let left = beforeEnd - start - 1; left >= 0; left--)
+    for (let right = afterEnd - start - 1; right >= 0; right--)
+      lengths[left][right] =
+        before[start + left] === after[start + right]
+          ? lengths[left + 1][right + 1] + 1
+          : Math.max(lengths[left + 1][right], lengths[left][right + 1]);
+
+  const kept: KeptEntry[] = [];
+  for (let index = 0; index < start; index++)
+    kept.push({ before: index, after: index });
+  for (
+    let left = 0, right = 0;
+    start + left < beforeEnd && start + right < afterEnd;
+  ) {
+    if (before[start + left] === after[start + right])
+      kept.push({ before: start + left++, after: start + right++ });
+    else if (lengths[left + 1][right] >= lengths[left][right + 1]) left++;
     else right++;
   }
-  return matches;
+  for (let index = 0; index < ending; index++)
+    kept.push({ before: beforeEnd + index, after: afterEnd + index });
+  return kept;
+}
+
+/** A list to change entry by entry. */
+type ListEdit = {
+  /** Where it is in the document. */
+  readonly location: readonly string[];
+  /** What it holds; `undefined` when it is not declared. */
+  readonly before: readonly unknown[] | undefined;
+  readonly after: readonly unknown[];
+};
+
+/** Members to add to an object, by name. */
+type NewMembers = Map<string, NewMembers | readonly unknown[]>;
+const noMembers = (): NewMembers =>
+  new Map<string, NewMembers | readonly unknown[]>();
+
+function newMembersRecord({
+  members,
+}: {
+  readonly members: NewMembers;
+}): Record<string, unknown> {
+  return Object.fromEntries(
+    [...members].map(([name, value]) => [
+      name,
+      value instanceof Map ? newMembersRecord({ members: value }) : value,
+    ]),
+  );
+}
+
+/** The indentation of the line `offset` is on. */
+function indentationAt({
+  source,
+  offset,
+}: {
+  readonly source: string;
+  readonly offset: number;
+}): string {
+  const lineStart = source.lastIndexOf("\n", offset) + 1;
+  return source.slice(lineStart, offset).match(/^\s*/u)?.[0] ?? "";
+}
+
+function indentedJson({
+  value,
+  indentation,
+}: {
+  readonly value: unknown;
+  readonly indentation: string;
+}): string {
+  return JSON.stringify(value, undefined, jsoncFormatting.tabSize).replaceAll(
+    "\n",
+    `\n${indentation}`,
+  );
+}
+
+const nodeEnd = ({ offset, length }: Node): number => offset + length;
+
+/** Finds the comma after an entry or a member, past any comment. */
+function createCommaFinder({
+  source,
+}: {
+  readonly source: string;
+}): (node: Node) => number | undefined {
+  const scanner = createScanner(source, true);
+  return (node) => {
+    scanner.setPosition(nodeEnd(node));
+    scanner.scan();
+    const offset = scanner.getTokenOffset();
+    return source[offset] === "," ? offset : undefined;
+  };
+}
+
+/** The edit that adds `values` at the end of an array or an object. */
+function appendEdit({
+  source,
+  container,
+  commaAfter,
+  values,
+}: {
+  readonly source: string;
+  readonly container: Node;
+  readonly commaAfter: ReturnType<typeof createCommaFinder>;
+  /** Each value's text, given the indentation it is written at. */
+  readonly values: readonly ((indentation: string) => string)[];
+}): SourceTextEdit {
+  const last = container.children?.at(-1);
+  const outer = indentationAt({
+    source,
+    offset: last?.offset ?? container.offset,
+  });
+  const indentation =
+    last === undefined
+      ? `${outer}${" ".repeat(jsoncFormatting.tabSize)}`
+      : outer;
+  const text = `\n${indentation}${values
+    .map((value) => value(indentation))
+    .join(`,\n${indentation}`)}`;
+  if (last === undefined)
+    return {
+      offset: container.offset + 1,
+      length: 0,
+      content: `${text}\n${outer}`,
+    };
+  const comma = commaAfter(last);
+  return comma === undefined
+    ? { offset: nodeEnd(last), length: 0, content: `,${text}` }
+    : { offset: comma + 1, length: 0, content: text };
 }
 
 /**
- * Rebuild an array in candidate order, preserving only LCS-matched source
- * nodes. Insertions/deletions move retained JSONC syntax (and its comments)
- * rather than pairing unrelated old indexes with candidate values.
+ * The edits that make a stored array hold `after`. An entry in both keeps its
+ * text. Entries and commas are deleted apart, so that no edit covers a
+ * comment, and no two edits overlap.
  */
-function insertArrayValue(
-  source: string,
-  location: readonly (string | number)[],
-  index: number,
-  value: unknown,
-): string {
-  let node = parseTree(source, [], { allowTrailingComma: true });
-  for (const segment of location) {
-    if (typeof segment === "number") node = node?.children?.[segment];
-    else {
-      const property = node?.children?.find(
-        (child) => child.children?.[0]?.value === segment,
-      );
-      node = property?.children?.[1];
-    }
-  }
-  const child = node?.children?.[index];
-  if (!child)
-    return applyEdits(
-      source,
-      modify(source, [...location, index], value, {
-        formattingOptions: jsoncFormatting,
-      }),
-    );
-  const lineStart = source.lastIndexOf("\n", child.offset) + 1;
+function arrayEdits({
+  source,
+  array,
+  commaAfter,
+  after,
+  kept,
+}: {
+  readonly source: string;
+  readonly array: Node;
+  readonly commaAfter: ReturnType<typeof createCommaFinder>;
+  readonly after: readonly unknown[];
+  readonly kept: readonly KeptEntry[];
+}): readonly SourceTextEdit[] {
+  const nodes = array.children ?? [];
+  const edits: SourceTextEdit[] = [];
+  const remove = (node: Node): void => {
+    edits.push({ offset: node.offset, length: node.length, content: "" });
+    const comma = commaAfter(node);
+    if (comma !== undefined)
+      edits.push({ offset: comma, length: 1, content: "" });
+  };
   const indentation =
-    source.slice(lineStart, child.offset).match(/^\s*/u)?.[0] ?? "";
-  const serialized = JSON.stringify(value, undefined, 2).replace(
-    /\n/g,
-    `\n${indentation}`,
-  );
-  return `${source.slice(0, child.offset)}${serialized},\n${indentation}${source.slice(child.offset)}`;
-}
-
-function removeArrayValue(
-  source: string,
-  location: readonly (string | number)[],
-  index: number,
-): string {
-  let node = parseTree(source, [], { allowTrailingComma: true });
-  for (const segment of location) {
-    if (typeof segment === "number") node = node?.children?.[segment];
-    else {
-      const property = node?.children?.find(
-        (child) => child.children?.[0]?.value === segment,
-      );
-      node = property?.children?.[1];
-    }
-  }
-  const child = node?.children?.[index];
-  if (!child) return source;
-  let end = child.offset + child.length;
-  // Remove the following delimiter for middle entries. For the final entry,
-  // leave a permitted trailing comma so comments before it remain untouched.
-  const comma = source.slice(end).match(/^\s*,/u);
-  if (comma && index < (node?.children?.length ?? 0) - 1)
-    end += comma[0].length;
-  return `${source.slice(0, child.offset)}${source.slice(end)}`;
-}
-
-function applyOrderedArrayEdit<T>(
-  source: string,
-  location: readonly (string | number)[],
-  before: readonly T[],
-  after: readonly T[],
-  equal: (left: T, right: T) => boolean,
-): string {
-  const retained = longestCommonSubsequence(before, after, equal);
-  let updated = source;
-  let sourceIndex = 0;
-  let outputIndex = 0;
-  for (const [afterIndex, value] of after.entries()) {
-    const retainedSourceIndex = retained.get(afterIndex);
-    if (retainedSourceIndex === undefined) {
-      updated = insertArrayValue(updated, location, outputIndex, value);
-      outputIndex++;
+    nodes.length === 0
+      ? ""
+      : indentationAt({ source, offset: nodes[0].offset });
+  let nextBefore = 0;
+  let nextAfter = 0;
+  // Each gap before a kept entry, then the one after the last.
+  for (const end of [...kept, { before: nodes.length, after: after.length }]) {
+    const removed = nodes.slice(nextBefore, end.before);
+    const added = after.slice(nextAfter, end.after);
+    nextBefore = end.before + 1;
+    nextAfter = end.after + 1;
+    if (added.length === 0) {
+      removed.forEach(remove);
       continue;
     }
-    while (sourceIndex < retainedSourceIndex) {
-      updated = removeArrayValue(updated, location, outputIndex);
-      sourceIndex++;
-    }
-    sourceIndex++;
-    outputIndex++;
+    const separator = `,\n${indentation}`;
+    const text = added
+      .map((value) => indentedJson({ value, indentation }))
+      .join(separator);
+    if (removed.length > 0) {
+      // The first one's comma stays, for what follows.
+      const [first, ...rest] = removed;
+      edits.push({ offset: first.offset, length: first.length, content: text });
+      rest.forEach(remove);
+    } else if (end.before < nodes.length)
+      edits.push({
+        offset: nodes[end.before].offset,
+        length: 0,
+        content: `${text}${separator}`,
+      });
+    else
+      edits.push(
+        appendEdit({
+          source,
+          container: array,
+          commaAfter,
+          values: added.map(
+            (value) => (at: string) => indentedJson({ value, indentation: at }),
+          ),
+        }),
+      );
   }
-  while (sourceIndex < before.length) {
-    updated = removeArrayValue(updated, location, outputIndex);
-    sourceIndex++;
-  }
-  return updated;
+  return edits;
 }
 
-function applyDirectoryGlobArrayEdit(
-  source: string,
-  location: readonly (string | number)[],
-  before: readonly string[],
-  after: readonly string[],
-): string {
-  return applyOrderedArrayEdit(
-    source,
-    location,
-    before,
-    after,
-    (left, right) => left === right,
-  );
+/**
+ * `source` with each list changed, from one parse however many there are; an
+ * unchanged one costs none. Replacing a whole array would lose the comments
+ * on its unchanged entries. Throws `ProfileConfigMalformedError` when a list
+ * is not in the source as `before` has it.
+ */
+function applyListEdits({
+  source,
+  configPath,
+  lists,
+}: {
+  readonly source: string;
+  readonly configPath: string;
+  readonly lists: readonly ListEdit[];
+}): string {
+  const changed = lists
+    .map(({ location, before, after }) => ({
+      location,
+      after,
+      beforeKeys: before?.map(canonicalSerialization),
+      afterKeys: after.map(canonicalSerialization),
+    }))
+    .filter(
+      ({ beforeKeys, afterKeys }) => !isDeepStrictEqual(beforeKeys, afterKeys),
+    );
+  if (changed.length === 0) return source;
+
+  const root = parseTree(source, [], { allowTrailingComma: true });
+  const commaAfter = createCommaFinder({ source });
+  const edits: SourceTextEdit[] = [];
+  const newMembers = new Map<Node, NewMembers>();
+  for (const { location, after, beforeKeys, afterKeys } of changed) {
+    const malformed = () =>
+      new ProfileConfigMalformedError(
+        configPath,
+        `${location.join(".")} is not the list it was read as`,
+      );
+    let node = root;
+    let depth = 0;
+    for (; depth < location.length; depth++) {
+      const member = propertyNode(node, location[depth])?.children?.[1];
+      if (member === undefined) break;
+      node = member;
+    }
+    if (node === undefined) throw malformed();
+    if (depth === location.length) {
+      if (
+        node.type !== "array" ||
+        beforeKeys === undefined ||
+        node.children?.length !== beforeKeys.length
+      )
+        throw malformed();
+      edits.push(
+        ...arrayEdits({
+          source,
+          array: node,
+          commaAfter,
+          after,
+          kept: longestCommonSubsequence({
+            before: beforeKeys,
+            after: afterKeys,
+          }),
+        }),
+      );
+      continue;
+    }
+    if (node.type !== "object" || beforeKeys !== undefined) throw malformed();
+    let members: NewMembers = newMembers.get(node) ?? noMembers();
+    newMembers.set(node, members);
+    for (const name of location.slice(depth, -1)) {
+      const known = members.get(name);
+      const inner: NewMembers = known instanceof Map ? known : noMembers();
+      members.set(name, inner);
+      members = inner;
+    }
+    members.set(location[location.length - 1], after);
+  }
+  for (const [container, members] of newMembers)
+    edits.push(
+      appendEdit({
+        source,
+        container,
+        commaAfter,
+        values: Object.entries(newMembersRecord({ members })).map(
+          ([name, value]) =>
+            (indentation: string) =>
+              `${JSON.stringify(name)}: ${indentedJson({ value, indentation })}`,
+        ),
+      }),
+    );
+  return applySourceTextEdits({ source, edits });
 }
 
 function removeRuleIdentity({
@@ -3061,31 +2922,16 @@ function removeRuleIdentity({
   return retained;
 }
 
-/**
- * Apply only the changed array elements. Replacing the whole array with
- * jsonc-parser would discard comments attached to otherwise unchanged rules.
- */
-function canonicalRuleSerialization(rule: Record<string, unknown>): string {
+/** Equal for two list entries that are the same, however keys are ordered. */
+function canonicalSerialization(entry: unknown): string {
   return JSON.stringify(
-    Object.fromEntries(
-      Object.entries(rule).sort(([left], [right]) => left.localeCompare(right)),
-    ),
-  );
-}
-
-function applyRuleArrayEdit(
-  source: string,
-  location: readonly (string | number)[],
-  before: readonly Record<string, unknown>[],
-  after: readonly Record<string, unknown>[],
-): string {
-  return applyOrderedArrayEdit(
-    source,
-    location,
-    before,
-    after,
-    (left, right) =>
-      canonicalRuleSerialization(left) === canonicalRuleSerialization(right),
+    isRecord(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
+        )
+      : entry,
   );
 }
 
@@ -3158,9 +3004,7 @@ function prepareProfileRuleChanges(
       `profile '${options.target.profile}' does not exist`,
     );
   const profilePath = ["profiles", options.target.profile];
-  let updated = source;
-  const { document } = parseProfileSource({ source: updated, configPath });
-  const locationFor = (kind: RuleKind): Array<string | number> =>
+  const locationFor = (kind: RuleKind): readonly string[] =>
     kind === "bash"
       ? [...profilePath, "tools", "bash"]
       : kind === "protected"
@@ -3169,8 +3013,8 @@ function prepareProfileRuleChanges(
   const collections = new Map<
     string,
     {
-      location: Array<string | number>;
-      before: Array<Record<string, unknown>>;
+      location: readonly string[];
+      before: Array<Record<string, unknown>> | undefined;
       after: Array<Record<string, unknown>>;
     }
   >();
@@ -3184,7 +3028,7 @@ function prepareProfileRuleChanges(
         typeof value === "object" && value !== null
           ? Reflect.get(value, segment)
           : undefined,
-      document,
+      parsed,
     );
     const before: Array<Record<string, unknown>> = [];
     if (Array.isArray(current)) {
@@ -3198,7 +3042,11 @@ function prepareProfileRuleChanges(
         before.push(record);
       }
     }
-    const collection = { location, before, after: [...before] };
+    const collection = {
+      location,
+      before: current === undefined ? undefined : before,
+      after: [...before],
+    };
     collections.set(key, collection);
     return collection;
   };
@@ -3241,8 +3089,11 @@ function prepareProfileRuleChanges(
       rule.contexts = [...new Set(change.contexts)];
     collection.after.push(rule);
   }
-  for (const { location, before, after } of collections.values())
-    updated = applyRuleArrayEdit(updated, location, before, after);
+  const updated = applyListEdits({
+    source,
+    configPath,
+    lists: [...collections.values()],
+  });
   // Validate even a byte-identical candidate. An invalid existing source must
   // never be reported as a successful no-op authoring operation.
   return {
@@ -3269,8 +3120,7 @@ function commitPreparedProfileRuleChanges({
   /** Off when the host has no terminal for the conflict lint to warn on. */
   readonly lintConflicts?: boolean;
 }): { readonly revision: string } {
-  // Validate before opening a temporary file; this is the same core used by
-  // Declaration edits use the same validation-before-write invariant.
+  // Validate before anything is written.
   loadProfileConfigSource({
     runtimeInputs,
     configPath: prepared.configPath,
@@ -3387,9 +3237,9 @@ function sourceWithCustomToolRules({
   // Bracket lookup would read Object.prototype for a valid JSON key such
   // as "__proto__". Only an own declaration is authoritative.
   const existing =
-    tools && Object.hasOwn(tools, toolName) ? tools[toolName] : [];
+    tools && Object.hasOwn(tools, toolName) ? tools[toolName] : undefined;
   const existingRules = parseOrThrow({
-    unverifiedData: existing,
+    unverifiedData: existing ?? [],
     schema: customToolRuleArraySchema,
     message: `tools.${toolName} must be an array of custom-tool rules`,
   });
@@ -3398,12 +3248,17 @@ function sourceWithCustomToolRules({
     schema: customToolRuleArraySchema,
     message: "invalid custom-tool rules",
   });
-  return applyRuleArrayEdit(
+  return applyListEdits({
     source,
-    ["profiles", profile, "tools", toolName],
-    existingRules,
-    [...existingRules, ...appendedRules],
-  );
+    configPath,
+    lists: [
+      {
+        location: ["profiles", profile, "tools", toolName],
+        before: existing === undefined ? undefined : existingRules,
+        after: [...existingRules, ...appendedRules],
+      },
+    ],
+  });
 }
 
 /** Append validated custom-tool declarations without replacing existing local rules. */

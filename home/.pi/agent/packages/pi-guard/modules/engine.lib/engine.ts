@@ -40,6 +40,7 @@ import type {
   Approver,
   GuardOperationObserver,
   PromptFileFailurePolicy,
+  ReadPromptFile,
   RecordGateDecision,
   SessionHost,
   SessionSurface,
@@ -54,6 +55,13 @@ export type SessionEngineOptions<TPrepared extends PreparedSandboxSummary> = {
   readonly readProfileSource?: Parameters<
     typeof createProfileStore
   >[0]["readSource"];
+  /**
+   * Reads the prompt file a user's profile declares; the file at that path
+   * when absent (Pi). The daemon reads the copy its store keeps, so the path
+   * is only a name to it. A prompt file shipped with the package is never
+   * asked for here.
+   */
+  readonly readPromptFile?: ReadPromptFile | undefined;
   readonly subagentProfile: string | undefined;
   /**
    * A profile a refresh re-selects before directory globs, persisted
@@ -103,6 +111,7 @@ export function createSessionEngine<TPrepared extends PreparedSandboxSummary>({
   runtime,
   profileConfigPath,
   readProfileSource,
+  readPromptFile,
   subagentProfile,
   pinnedProfile,
   onSourceChange,
@@ -234,13 +243,14 @@ export function createSessionEngine<TPrepared extends PreparedSandboxSummary>({
     sandbox: sandboxSession,
     configurationErrorReason,
   });
-  const promptSection = createPromptSection({
+  const { promptSection, isPromptFileUnavailable } = createPromptSection({
     state,
     adoption,
     refresh,
     sandbox: sandboxSession,
     sessionRoot: runtime.sessionRoot,
     packageRoot,
+    readPromptFile,
     onPromptFileFailure,
     home: runtime.home,
   });
@@ -385,6 +395,7 @@ export function createSessionEngine<TPrepared extends PreparedSandboxSummary>({
         startupCwd: runtime.sessionRoot,
       }),
     promptSection,
+    isPromptFileUnavailable,
   };
 }
 

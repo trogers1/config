@@ -55,6 +55,7 @@ export const sessionView = {
   harness: "pi",
   harnessVersion: "1.3.0",
   ...sessionState,
+  promptUnavailable: false,
 } satisfies EventData<"session.added">["session"];
 const shellOperation = { kind: "shell", command: "npm test" } as const;
 const askView = {
@@ -457,6 +458,8 @@ export const invalidExecSpecs = [
 
 const reviewId = "review-1";
 const backupRevision = "policy-revision-0";
+const promptFile = "~/prompts/team.md";
+const promptText = "The team's guidance";
 const storeState = {
   status: "usable",
   revision: policyRevision,
@@ -568,8 +571,31 @@ export const methodSamples: MethodSamples = {
     result: {},
     errorCode: "stale_view",
   },
+  "profile.openDraft": {
+    params: { mode: "create", profile: sessionState.profile },
+    result: {
+      draft: {
+        mode: "create",
+        name: profileChange.profile,
+        definition: { description: "", extends: [sessionState.profile] },
+      },
+      revision: policyRevision,
+    },
+    errorCode: "profile_not_editable",
+  },
+  "profile.commit": {
+    params: storeCommit,
+    result: { revision: "policy-revision-2" },
+    errorCode: "stale_review",
+  },
   "store.review": {
-    params: { change: { kind: "import", source: "{}" } },
+    params: {
+      change: {
+        kind: "import",
+        source: "{}",
+        prompts: [{ declaredPath: promptFile, content: promptText }],
+      },
+    },
     result: {
       reviewId,
       state: storeState,
@@ -598,8 +624,9 @@ export const methodSamples: MethodSamples = {
           changedFields: ["description"],
         },
       ],
+      prompts: [{ declaredPath: promptFile, change: "added", missing: false }],
       promptFiles: [
-        { profile: profileChange.profile, declaredPath: "./team.md" },
+        { profile: profileChange.profile, declaredPath: promptFile },
       ],
       sessions: [
         {
@@ -635,6 +662,11 @@ export const methodSamples: MethodSamples = {
       ],
       fields: [{ field: "description", before: null, after: "The team's" }],
     },
+    errorCode: "unknown_review",
+  },
+  "store.reviewPrompt": {
+    params: { reviewId, declaredPath: promptFile },
+    result: { declaredPath: promptFile, before: null, after: promptText },
     errorCode: "unknown_review",
   },
   "store.import": {

@@ -5,6 +5,7 @@ import {
   operationSchema,
   postureOff,
   postureSchema,
+  profileAuthoringDraftSchema,
   toolOwnerSchema,
 } from "../core.lib/index";
 import {
@@ -55,7 +56,7 @@ const requestedPostureSchema = Type.Union([
   Type.Literal(postureOff),
 ]);
 
-/** What committing a reviewed import or restore takes. */
+/** What committing a reviewed change to the store takes. */
 const storeCommitProperties = {
   reviewId: identifierSchema,
   /** The `state` the approver was shown. */
@@ -315,10 +316,35 @@ export const protocolMethods = {
     ],
   },
   /**
-   * Review a change to the whole profile source, before `store.import` or
-   * `store.restore` commits it. The connection holds one review: a new one,
-   * even one that is refused, drops the last, and so does closing. Changes
-   * nothing.
+   * A draft to edit and send whole to `store.review`: a new profile that
+   * extends `profile`, or `profile` itself as the user's file declares it.
+   * The daemon keeps no draft. `revision` is the store's when it was opened:
+   * a review whose `state` has another is against a newer source.
+   */
+  "profile.openDraft": {
+    role: "approver",
+    params: Type.Object(
+      {
+        mode: Type.Index(profileAuthoringDraftSchema, ["mode"]),
+        profile: identifierSchema,
+      },
+      { additionalProperties: false },
+    ),
+    result: Type.Object(
+      { draft: profileAuthoringDraftSchema, revision: revisionSchema },
+      { additionalProperties: false },
+    ),
+    errorCodes: [
+      "store_unavailable",
+      "unknown_profile",
+      "profile_not_editable",
+    ],
+  },
+  /**
+   * Review a change to the profile store, before `store.import`,
+   * `store.restore` or `profile.commit` commits it. The connection holds one
+   * review: a new one, even one that is refused, drops the last, and so does
+   * closing. Changes nothing.
    */
   "store.review": {
     role: "approver",
@@ -327,7 +353,17 @@ export const protocolMethods = {
       { additionalProperties: false },
     ),
     result: storeReviewSchema,
-    errorCodes: ["source_refused", "backup_unavailable", "review_too_large"],
+    errorCodes: [
+      "source_refused",
+      "prompt_missing",
+      "prompt_refused",
+      "backup_unavailable",
+      "review_too_large",
+      "store_unavailable",
+      "draft_refused",
+      "unknown_profile",
+      "profile_not_editable",
+    ],
   },
   /** One profile the held review lists as changed, in full. */
   "store.reviewProfile": {
@@ -339,8 +375,28 @@ export const protocolMethods = {
     result: profileChangeSchema,
     errorCodes: ["unknown_review"],
   },
+  /** One prompt file the held review lists, in full on both sides. */
+  "store.reviewPrompt": {
+    role: "approver",
+    params: Type.Object(
+      { reviewId: identifierSchema, declaredPath: Type.String() },
+      { additionalProperties: false },
+    ),
+    result: Type.Object(
+      {
+        declaredPath: Type.String(),
+        /** The text sessions are given now; `null` for none. */
+        before: Type.Union([Type.String(), Type.Null()]),
+        /** The text they will be given; `null` for none. */
+        after: Type.Union([Type.String(), Type.Null()]),
+      },
+      { additionalProperties: false },
+    ),
+    errorCodes: ["unknown_review"],
+  },
   /**
-   * Install exactly the source the held import review was given. A readable
+   * Install exactly what the held import review was given: the source, and
+   * the text of the prompt files it declares. A readable
    * source it replaces becomes the backup. A refusal that wrote nothing
    * keeps the review.
    */
@@ -362,6 +418,16 @@ export const protocolMethods = {
     ),
     result: storeCommitResultSchema,
     errorCodes: [...storeCommitErrorCodes, "backup_unavailable"],
+  },
+  /**
+   * Install exactly the source and prompt text the held draft review showed,
+   * not the draft applied again. The source it replaces becomes the backup.
+   */
+  "profile.commit": {
+    role: "approver",
+    params: Type.Object(storeCommitProperties, { additionalProperties: false }),
+    result: storeCommitResultSchema,
+    errorCodes: storeCommitErrorCodes,
   },
 } as const satisfies Record<string, MethodDefinition>;
 

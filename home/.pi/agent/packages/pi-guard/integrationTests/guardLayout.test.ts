@@ -32,6 +32,7 @@ describe("guard layout", () => {
       promptsDirectory: `${installedRoot}/store/prompts`,
       stateDirectory: `${installedRoot}/state`,
       storeManifest: `${installedRoot}/state/store.json`,
+      promptIndex: `${installedRoot}/state/prompts.json`,
       auditDirectory: `${installedRoot}/audit`,
     });
   });

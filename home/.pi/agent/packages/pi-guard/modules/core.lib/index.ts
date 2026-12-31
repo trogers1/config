@@ -124,13 +124,18 @@ export {
   createProfileAuthoringDraft,
   createProfileEditDraft,
   editProfileDraft,
+  profileAuthoringDraftSchema,
+  profileDefinitionEntries,
+  type ProfileAuthoringDraft,
 } from "../profileAuthoringModel";
+export { profileResolutionLimits } from "../profileResolutionLimits";
 export {
   appendCustomToolRules,
   applyProfileAuthoringCommit,
   applyProfileRuleChanges,
   applyProfileRuleEdits,
   loadProfileConfigSnapshot,
+  ProfileAuthoringValidationError,
   ProfileConfigConflictError,
   ProfileConfigLoadError,
   ProfileSourceReplacedError,

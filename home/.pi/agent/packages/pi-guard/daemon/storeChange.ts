@@ -28,10 +28,10 @@ import {
 } from "./storeReview";
 import { provesUserPresence } from "./userPresence";
 
-// `store.import` and `store.restore`: commit the change this connection
-// reviewed. The store checks again, in the tick it writes, that it is still
-// as reviewed. Approvers hear of the new state from the store's own report
-// (`store.changed`), after a failed write too.
+// `store.import`, `store.restore` and `profile.commit`: commit the change this
+// connection reviewed. The store checks again, in the tick it writes, that it
+// is still as reviewed. Approvers hear of the new state from the store's own
+// report (`store.changed`), after a failed write too.
 
 /** The lifecycle code logged when a store change fails part way. */
 const storeChangeFailedCode = "store_change_failed";
@@ -215,7 +215,7 @@ function commitReviewed<Code extends RestoreOnlyCode>({
   return { ok: true, result };
 }
 
-/** Answer `store.import`: install exactly the source that was reviewed. */
+/** Answer `store.import`: install exactly what was reviewed. */
 export function handleStoreImport({
   request,
   connection,
@@ -235,6 +235,40 @@ export function handleStoreImport({
           install: () =>
             services.store.replaceFromImport({
               source: change.source,
+              prompts: change.prompts,
+              runtimeInputs: storeRuntimeInputs({ services }),
+              reviewed: review.reviewed,
+              attestation,
+            }),
+        });
+  return outcome.ok
+    ? succeeded({ request, result: outcome.result })
+    : failed({ request, code: outcome.code, message: outcome.message });
+}
+
+/** Answer `profile.commit`: install what the reviewed draft made. */
+export function handleProfileCommit({
+  request,
+  connection,
+}: HandlerInput<"profile.commit">): ResponseMessage<"profile.commit"> {
+  const { services } = connection;
+  const { reviewId, attestation } = request.params;
+  const review = connection.review.find({ reviewId });
+  const change = review?.change;
+  const outcome =
+    review === undefined || change?.kind !== "draft"
+      ? unknownReview({ kind: "draft", reviewId })
+      : commitReviewed<never>({
+          params: request.params,
+          connection,
+          review,
+          refusalOf: sourceRefusal,
+          install: () =>
+            services.store.replaceFromDraft({
+              source: change.source,
+              prompts: change.prompts,
+              missing: change.missing,
+              profile: change.profile,
               runtimeInputs: storeRuntimeInputs({ services }),
               reviewed: review.reviewed,
               attestation,
@@ -275,6 +309,7 @@ export function handleStoreRestore({
           install: () =>
             services.store.restoreBackup({
               expectedBackupRevision,
+              expectedBackupPrompts: change.backupPrompts,
               runtimeInputs: storeRuntimeInputs({ services }),
               reviewed: review.reviewed,
               attestation,

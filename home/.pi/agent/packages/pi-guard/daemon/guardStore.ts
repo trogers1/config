@@ -6,6 +6,8 @@ import {
   ProfileSourceReplacedError,
   loadProfileConfigSnapshot,
   profileSourceRevision,
+  validateProfileAuthoringCommit,
+  type ProfileAuthoringDraft,
   type ProfileConfigSnapshot,
   type ProfileSourceWriter,
   type RuntimeInputs,
@@ -29,11 +31,22 @@ import {
 } from "./guardStoreErrors";
 import { type Limits } from "./limits";
 import { appendOrLog, logLifecycle } from "./log";
+import {
+  assertPromptContents,
+  createPromptStore,
+  promptNames,
+  promptRevisions,
+  sameStoredPrompts,
+  type PromptChange,
+  type PromptContent,
+  type PromptStore,
+  type StoredPrompt,
+} from "./promptStore";
 import { UnsafeDirectoryError, assertPrivateDirectory } from "./runDirectory";
 import { StateFileError, readStateFile, stageStateFile } from "./stateFiles";
 import {
-  asidePath,
   isPresent,
+  makeWayFor,
   pinUnread,
   readStoreFile,
   replacedSource,
@@ -41,6 +54,7 @@ import {
   setFileAside,
   type FileRead,
   type PinnedSource,
+  type ReplacedFile,
 } from "./storeFiles";
 
 // D21, D31: the daemon's profile store. `store/profiles.jsonc` is the source
@@ -57,13 +71,6 @@ import {
 // and is single-threaded, so each commit runs synchronously end to end and
 // needs no lock. Two daemons on one store are excluded by the live-socket
 // refusal, not here.
-
-/**
- * The second name the old backup keeps until a change is complete: this, a
- * time, then random bytes. Only a crash, or a change that failed part way,
- * leaves one behind, and then it may be the only copy.
- */
-const keptBackupSuffix = ".kept-";
 
 /** The manifest's file version (D22). */
 export const storeManifestVersion = 1;
@@ -91,6 +98,8 @@ export type GuardStoreState = StoreStatus;
 export type ReviewedStore = {
   readonly state: GuardStoreState;
   readonly replaces: PinnedSource;
+  /** The prompt files kept for the source it replaces. */
+  readonly prompts: readonly StoredPrompt[];
 };
 
 /**
@@ -142,7 +151,17 @@ export type GuardStore = {
    * or `GuardStoreBackupUnsafeError` when there is none it can read, and
    * `UnsafeDirectoryError` as a restore does.
    */
-  readonly backup: () => { readonly source: string; readonly revision: string };
+  readonly backup: () => {
+    readonly source: string;
+    readonly revision: string;
+    readonly prompts: readonly StoredPrompt[];
+  };
+  /**
+   * The reviewed text of a prompt file the source with `sourceRevision`
+   * declares. Throws `ProfilePromptFileError` when there is none to use,
+   * which leaves the store itself usable.
+   */
+  readonly readPrompt: PromptStore["readPrompt"];
   /**
    * Load a source of this store, verified by the caller, as a profile file;
    * `undefined` is a first run's. Throws `ProfileConfigLoadError`.
@@ -165,6 +184,21 @@ export type GuardStore = {
     readonly source: string;
     readonly runtimeInputs: RuntimeInputs;
   }) => ProfileConfigSnapshot;
+  /**
+   * The source a draft makes of `source`, this store's own as the caller
+   * verified it. Writes nothing, and opens no prompt file. Throws
+   * `ProfileAuthoringValidationError`, or another `ProfileConfigLoadError`,
+   * for a draft that does not make a valid profile file.
+   */
+  readonly applyDraft: ({
+    draft,
+    source,
+    runtimeInputs,
+  }: {
+    readonly draft: ProfileAuthoringDraft;
+    readonly source: string | undefined;
+    readonly runtimeInputs: RuntimeInputs;
+  }) => string;
   /** The verified source; throws `GuardStoreFailedError` when failed. */
   readonly verifiedSource: () => VerifiedSource;
   /**
@@ -180,13 +214,18 @@ export type GuardStore = {
   /**
    * Replace the source with a reviewed import, from any state, keeping the
    * source it replaces as the backup. The import must load as a profile file
-   * for `runtimeInputs`. Recovers a failed store. A source that cannot be
+   * for `runtimeInputs`, and `prompts` must hold the text of each prompt file
+   * it declares, and no other. Recovers a failed store. A source that cannot be
    * read safely is renamed aside unread (`profiles.jsonc.unsafe-<time>-<id>`)
    * and the backup is left as it is.
    *
    * Throws `UnsafeDirectoryError`, changing nothing, while the state root,
    * `store/` or `state/` is not private or a directory is in the manifest's
    * place: Guard never repairs a directory, so that is done by hand first.
+   * `store/prompts/` is not one of those. A missing one is created. While it
+   * is not private, an import that carries prompt files throws
+   * `UnsafeDirectoryError` before anything is recorded; any other change
+   * succeeds, and its clean-up fails and is logged.
    *
    * Throws `ProfileSourceReplacedError` when the source was replaced and a
    * later step failed: putting the manifest in place, or the audit record of
@@ -195,7 +234,25 @@ export type GuardStore = {
    * unreadable source had been set aside.
    */
   readonly replaceFromImport: (
-    input: ReplacementInput & { readonly source: string },
+    input: ReplacementInput & {
+      readonly source: string;
+      readonly prompts: readonly PromptContent[];
+    },
+  ) => Replacement;
+  /**
+   * Replace the source with the one a reviewed draft made of it, recorded as
+   * `store.committed` with the `profile` it is about. `prompts` holds the text
+   * of each prompt file the source declares, but for those the review showed
+   * as `missing`. The store must be usable, as it was when reviewed.
+   * Throws the errors `replaceFromImport` does.
+   */
+  readonly replaceFromDraft: (
+    input: ReplacementInput & {
+      readonly source: string;
+      readonly prompts: readonly PromptContent[];
+      readonly missing: readonly string[];
+      readonly profile: string;
+    },
   ) => Replacement;
   /**
    * Replace the source with the backup, from any state, recorded as
@@ -203,11 +260,16 @@ export type GuardStore = {
    * second restore undoes the first. When there is no readable source (it is
    * missing, or was set aside as unsafe) the backup stays as it is. Recovers a
    * failed store. The backup must still be the one reviewed
-   * (`expectedBackupRevision`; `GuardStoreStateChangedError` otherwise).
+   * (`expectedBackupRevision`; `GuardStoreStateChangedError` otherwise), with
+   * the prompt files reviewed with it. One with no usable text does not
+   * prevent the restore.
    * Throws the other errors `replaceFromImport` does.
    */
   readonly restoreBackup: (
-    input: ReplacementInput & { readonly expectedBackupRevision: string },
+    input: ReplacementInput & {
+      readonly expectedBackupRevision: string;
+      readonly expectedBackupPrompts: readonly StoredPrompt[];
+    },
   ) => Replacement;
 };
 
@@ -216,6 +278,11 @@ type StoreChangeRecord = Extract<
   AuditEvent,
   { readonly kind: "store.committed" | "store.imported" | "store.restored" }
 >;
+
+/** Which reviewed change a replacement is, as its record says. */
+type ReplacementRecord =
+  | { readonly kind: "store.imported" | "store.restored" }
+  | { readonly kind: "store.committed"; readonly profile: string };
 
 /** Whether two states are the same to an approver: revision, or code. */
 export function sameState({
@@ -275,6 +342,7 @@ export function openGuardStore({
   };
   assertStoreDirectories();
   const { stateFileBytes, storeSourceBytes } = limits;
+  const promptStore = createPromptStore({ layout });
 
   function readManifest(): { readonly revision: string } | undefined {
     try {
@@ -485,9 +553,16 @@ export function openGuardStore({
    */
   function reviewed(): ReturnType<GuardStore["reviewed"]> {
     const { state: current, verified } = inspectedForChange();
+    const pinned =
+      verified === undefined ? unverifiedSource() : pinRead(verified);
+    const { replaces } = pinned;
     return {
       state: current,
-      ...(verified === undefined ? unverifiedSource() : pinRead(verified)),
+      ...pinned,
+      prompts:
+        replaces.kind === "readable"
+          ? promptStore.promptsOf({ sourceRevision: replaces.revision })
+          : [],
     };
   }
 
@@ -525,6 +600,20 @@ export function openGuardStore({
     assertStorable({ source });
     return loadSource({ source, runtimeInputs });
   };
+
+  const applyDraft: GuardStore["applyDraft"] = ({
+    draft,
+    source,
+    runtimeInputs,
+  }) =>
+    validateProfileAuthoringCommit({
+      runtimeInputs,
+      draft,
+      configPath: layout.profilesFile,
+      readSource: () => source,
+      // A declared path is only a name here: the store keeps the text.
+      promptFiles: { validate: () => undefined },
+    }).updated;
 
   /**
    * Report what a failed `persist` left (a commit's, an import's or a
@@ -586,16 +675,23 @@ export function openGuardStore({
   }
 
   /**
-   * Give the old backup a second name, so replacing it cannot lose it. A
-   * hard link: the backup is never absent, and no disk space is needed.
+   * The revisions of the source and the backup on disk, whatever the state;
+   * `undefined` when either cannot be read.
    */
-  function keepBackup(): string {
-    const keptPath = asidePath({
-      filePath: layout.profilesBackup,
-      suffix: keptBackupSuffix,
-    });
-    fs.linkSync(layout.profilesBackup, keptPath);
-    return keptPath;
+  function sourcesOnDisk(): readonly string[] | undefined {
+    try {
+      return [layout.profilesFile, layout.profilesBackup].flatMap(
+        (filePath) => {
+          const file = readStoreFile({ filePath, maxBytes: storeSourceBytes });
+          return file.found
+            ? [profileSourceRevision({ source: file.source })]
+            : [];
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof UnsafeStoreFileError)) throw error;
+      return undefined;
+    }
   }
 
   /**
@@ -605,11 +701,14 @@ export function openGuardStore({
    * and is renamed aside instead.
    *
    * The order is what makes every failure safe:
-   * 1. The new source, backup and manifest are written and flushed beside
-   *    their targets, so a full disk changes nothing.
+   * 1. The new source, backup, manifest and prompt files are written and
+   *    flushed beside their targets, so a full disk changes nothing.
    * 2. The audit record states the intent; a failed one applies nothing.
-   * 3. The backup is replaced, the old one keeping a second name. Anything
-   *    but a file in its place is set aside.
+   * 3. The prompt files go in first, those of the old source and backup
+   *    staying listed, so no source on disk is without its own (one installed
+   *    again with other text can be left with the new: see
+   *    `PromptStore.stage`). The backup is replaced, the old one keeping a
+   *    second name. Anything but a file in its place is set aside.
    * 4. An unreadable source is set aside. If there is no manifest, the new
    *    one is put in place first: with neither file the store would read as a
    *    first run, usable on the shipped profiles, where it had failed closed.
@@ -625,23 +724,28 @@ export function openGuardStore({
   function persist({
     source,
     record,
+    promptChange,
     previous,
     setAside = false,
   }: {
     readonly source: string;
     readonly record: StoreChangeRecord;
+    readonly promptChange: PromptChange;
     readonly previous: string | undefined;
     readonly setAside?: boolean;
   }): void {
     const { revision } = record;
     const { profilesBackup, profilesFile, storeManifest } = layout;
-    const staged: StagedFile[] = [];
-    const toDiscard = (file: StagedFile): StagedFile => {
+    const staged: Pick<StagedFile, "discard">[] = [];
+    const toDiscard = <Staged extends Pick<StagedFile, "discard">>(
+      file: Staged,
+    ): Staged => {
       staged.push(file);
       return file;
     };
     const undo: (() => void)[] = [];
-    let keptPath: string | undefined;
+    let oldBackup: ReplacedFile | undefined;
+    let newPrompts: ReturnType<PromptStore["stage"]>;
     let recorded = false;
     let sourceMoved = false;
     let replacing = false;
@@ -658,27 +762,25 @@ export function openGuardStore({
               stageFile({ filePath: profilesBackup, content: previous }),
             );
       const newManifest = toDiscard(stageManifest({ revision }));
+      newPrompts = toDiscard(
+        promptStore.stage({
+          sourceRevision: revision,
+          change: promptChange,
+          referenced: sourcesOnDisk,
+        }),
+      );
       let manifestPublished = false;
       reporting?.audit.append({ event: record });
       recorded = true;
+      undo.push(newPrompts.undo);
+      newPrompts.publish();
       if (newBackup !== undefined) {
-        const oldBackup = fs.lstatSync(profilesBackup, {
-          throwIfNoEntry: false,
+        const current = fs.lstatSync(profilesBackup, { throwIfNoEntry: false });
+        oldBackup = makeWayFor({
+          filePath: profilesBackup,
+          usable: current?.isFile() === true,
         });
-        if (oldBackup?.isFile() !== true) {
-          // A directory would block the rename, and so every change.
-          if (oldBackup !== undefined)
-            undo.push(setFileAside({ filePath: profilesBackup }));
-          undo.push(() => fs.rmSync(profilesBackup, { force: true }));
-        } else {
-          const kept = keepBackup();
-          keptPath = kept;
-          undo.push(() => {
-            fs.renameSync(kept, profilesBackup);
-            // While both still name one file, that rename does nothing.
-            fs.rmSync(kept, { force: true });
-          });
-        }
+        undo.push(oldBackup.undo);
         newBackup.publish();
       }
       if (setAside) {
@@ -726,10 +828,8 @@ export function openGuardStore({
     } finally {
       for (const { discard } of staged) tidy({ run: discard });
     }
-    if (keptPath !== undefined) {
-      const kept = keptPath;
-      tidy({ run: () => fs.rmSync(kept, { force: true }) });
-    }
+    if (oldBackup !== undefined) tidy({ run: oldBackup.remove });
+    tidy({ run: newPrompts.tidy });
   }
 
   const writer: ProfileSourceWriter = {
@@ -760,6 +860,7 @@ export function openGuardStore({
               kind: "store.committed",
               revision: profileSourceRevision({ source }),
             },
+            promptChange: { kind: "carry", from: current.revision },
             previous: current.source,
           });
         },
@@ -768,8 +869,7 @@ export function openGuardStore({
   };
 
   /**
-   * Replace from any state, after the source loads as a profile file. The
-   * record is `store.imported` or, for the backup, `store.restored`.
+   * Replace from any state, after the source loads as a profile file.
    *
    * A readable source becomes the backup, so an external edit is not lost.
    * One that cannot be read safely is set aside unread, so the store can
@@ -778,16 +878,20 @@ export function openGuardStore({
    */
   function replaceSource({
     source,
+    prompts,
     runtimeInputs,
     reviewed: expected,
     attestation,
-    recordKind,
+    record,
   }: ReplacementInput & {
     readonly source: string;
-    readonly recordKind: Extract<
-      AuditEvent["kind"],
-      "store.imported" | "store.restored"
-    >;
+    /** An import's or a draft's; a restore's are the backup's, if usable. */
+    readonly prompts:
+      | Extract<PromptChange, { readonly kind: "install" }>
+      | (Extract<PromptChange, { readonly kind: "keep" }> & {
+          readonly prompts: readonly StoredPrompt[];
+        });
+    readonly record: ReplacementRecord;
   }): Replacement {
     // Checks the directories first, before anything is recorded or written:
     // in an unsafe one the source could be replaced and its manifest then
@@ -799,30 +903,40 @@ export function openGuardStore({
       !samePinnedSource({
         expected: expected.replaces,
         actual: actual.replaces,
+      }) ||
+      !sameStoredPrompts({
+        expected: expected.prompts,
+        actual: actual.prompts,
       })
     )
       throw new GuardStoreStateChangedError({
         expected: {
           state: expected.state,
           replaces: replacedSource({ pinned: expected.replaces }),
+          prompts: promptNames({ prompts: expected.prompts }),
         },
         actual: {
           state: actual.state,
           replaces: replacedSource({ pinned: actual.replaces }),
+          prompts: promptNames({ prompts: actual.prompts }),
         },
       });
-    loadCandidate({ source, runtimeInputs });
+    const snapshot = loadCandidate({ source, runtimeInputs });
+    if (prompts.kind === "install")
+      assertPromptContents({ snapshot, ...prompts });
     const { replaces } = actual;
     const revision = profileSourceRevision({ source });
     persist({
       source,
       record: {
-        kind: recordKind,
+        ...record,
         revision,
         attestation: attestation.kind,
         replacedRevision:
           replaces.kind === "readable" ? replaces.revision : null,
+        prompts: promptRevisions(prompts),
       },
+      promptChange: prompts,
       previous,
       setAside: replaces.kind === "unreadable",
     });
@@ -845,9 +959,11 @@ export function openGuardStore({
     }
     if (!file.found)
       throw new GuardStoreBackupMissingError({ backupPath: profilesBackup });
+    const revision = profileSourceRevision({ source: file.source });
     return {
       source: file.source,
-      revision: profileSourceRevision({ source: file.source }),
+      revision,
+      prompts: promptStore.promptsOf({ sourceRevision: revision }),
     };
   }
 
@@ -857,18 +973,56 @@ export function openGuardStore({
     commit: ({ apply }) => apply({ configPath: layout.profilesFile, writer }),
     reviewed,
     backup,
+    readPrompt: promptStore.readPrompt,
     loadSource,
     loadCandidate,
-    replaceFromImport: (input) =>
-      replaceSource({ ...input, recordKind: "store.imported" }),
-    restoreBackup: ({ expectedBackupRevision, ...input }) => {
-      const { source, revision } = backup();
+    applyDraft,
+    replaceFromImport: ({ prompts, ...input }) =>
+      replaceSource({
+        ...input,
+        prompts: { kind: "install", prompts, missing: [] },
+        record: { kind: "store.imported" },
+      }),
+    replaceFromDraft: ({ prompts, missing, profile, ...input }) => {
+      // Only a source the store verified has profiles to edit.
+      const { state: expected } = input.reviewed;
+      if (expected.status !== "usable")
+        throw new GuardStoreFailedError({
+          code: expected.code,
+          detail: "a draft cannot be installed over a failed store",
+        });
+      return replaceSource({
+        ...input,
+        prompts: { kind: "install", prompts, missing },
+        record: { kind: "store.committed", profile },
+      });
+    },
+    restoreBackup: ({
+      expectedBackupRevision,
+      expectedBackupPrompts,
+      ...input
+    }) => {
+      const { source, revision, prompts } = backup();
       if (revision !== expectedBackupRevision)
         throw new GuardStoreStateChangedError({
           expected: { backupRevision: expectedBackupRevision },
           actual: { backupRevision: revision },
         });
-      return replaceSource({ ...input, source, recordKind: "store.restored" });
+      if (
+        !sameStoredPrompts({ expected: expectedBackupPrompts, actual: prompts })
+      )
+        throw new GuardStoreStateChangedError({
+          expected: {
+            backupPrompts: promptNames({ prompts: expectedBackupPrompts }),
+          },
+          actual: { backupPrompts: promptNames({ prompts }) },
+        });
+      return replaceSource({
+        ...input,
+        source,
+        prompts: { kind: "keep", prompts },
+        record: { kind: "store.restored" },
+      });
     },
   };
 }

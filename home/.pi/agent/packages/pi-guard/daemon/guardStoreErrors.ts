@@ -135,6 +135,28 @@ export class GuardStoreSourceNotWellFormedError extends Error {
   }
 }
 
+/** A source declares prompt files that an import carries no text for. */
+export class GuardStorePromptMissingError extends Error {
+  constructor({
+    declaredPaths,
+  }: {
+    readonly declaredPaths: readonly string[];
+  }) {
+    super(
+      `The change has no text for prompt files it needs: ${declaredPaths.join(", ")}`,
+    );
+    this.name = "GuardStorePromptMissingError";
+  }
+}
+
+/** A prompt file of a change cannot be stored; `detail` never quotes it. */
+export class GuardStorePromptRefusedError extends Error {
+  constructor({ detail }: { readonly detail: string }) {
+    super(detail);
+    this.name = "GuardStorePromptRefusedError";
+  }
+}
+
 /** A commit named a file other than the store's own. */
 export class GuardStorePathError extends Error {
   constructor({

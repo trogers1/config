@@ -308,6 +308,7 @@ describe("the store as it is reviewed", () => {
     expect(store.reviewed()).toEqual({
       state: { status: "usable", revision },
       replaces: { kind: "readable", revision },
+      prompts: [],
       source: secondSource,
     });
   });

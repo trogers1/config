@@ -1,6 +1,6 @@
 import type { RuntimeInputs } from "../core.lib/index";
-import type { ProfilePolicy } from "../policyHelpers";
 import {
+  isUserDeclaredPath,
   ProfilePromptFileError,
   readRuntimePromptFile,
 } from "../profilePromptFile";
@@ -15,6 +15,7 @@ import type { SessionState } from "./state";
 import type {
   ProfileName,
   PromptFileFailurePolicy,
+  ReadPromptFile,
   SessionSurface,
 } from "./types";
 
@@ -28,7 +29,8 @@ import type {
  * before the sandbox resolve, the one whose policy the section composes,
  * so a switch during the resolve cannot pair the new profile's name with
  * the old profile's prompt-file path (D-a). The label appears only in
- * prompt-file error messages.
+ * prompt-file error messages. The source revision is taken with them, so a
+ * refresh during the resolve cannot pair the path with another source's file.
  */
 export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
   state,
@@ -37,6 +39,7 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
   sandbox,
   sessionRoot,
   packageRoot,
+  readPromptFile,
   onPromptFileFailure,
   home,
 }: {
@@ -55,16 +58,20 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
   >;
   readonly sessionRoot: string;
   readonly packageRoot: string;
+  /** See `SessionEngineOptions.readPromptFile`. */
+  readonly readPromptFile: ReadPromptFile | undefined;
   /** See `SessionEngineOptions.onPromptFileFailure`. */
   readonly onPromptFileFailure: PromptFileFailurePolicy;
   readonly home: RuntimeInputs["home"];
 }) {
   const promptFileSection = createPromptFileSection({
     packageRoot,
+    readPromptFile,
     onPromptFileFailure,
     home,
   });
-  return async function promptSection({
+  let fileUnavailable = false;
+  async function promptSection({
     surface,
   }: {
     readonly surface: SessionSurface;
@@ -73,25 +80,41 @@ export function createPromptSection<TPrepared extends PreparedSandboxSummary>({
       return undefined;
     const headerProfile = state.activeProfile;
     const policy = adoption.activePolicy({ profile: headerProfile });
+    const sourceRevision = state.profileConfigRevision;
     const resolution = await sandbox.resolveActiveSandbox({
       cwd: surface.cwd ?? sessionRoot,
     });
+    const promptFile = policy.promptFile
+      ? promptFileSection({
+          profile: headerProfile,
+          declaredPath: policy.promptFile,
+          sourceRevision,
+        })
+      : undefined;
+    fileUnavailable = promptFile?.available === false;
     return composePromptSection({
       headerProfile,
-      policy,
       resolution,
-      promptFileSection,
+      promptFileText: promptFile?.text,
     });
+  }
+  return {
+    promptSection,
+    /**
+     * Whether the last section composed says its profile's prompt file is
+     * unavailable; `false` before the first.
+     */
+    isPromptFileUnavailable: () => fileUnavailable,
   };
 }
 
-type PromptFileSection = ({
-  profile,
-  declaredPath,
-}: Pick<
-  Parameters<typeof readRuntimePromptFile>[0],
-  "profile" | "declaredPath"
->) => string;
+/** A prompt file to read, and the source loaded when its path was read. */
+type DeclaredPromptFile = Omit<
+  Parameters<ReadPromptFile>[0],
+  "sourceRevision"
+> & {
+  readonly sourceRevision: SessionState["profileConfigRevision"];
+};
 
 /**
  * One session's reader of prompt files: the file's text, or what the host's
@@ -102,25 +125,43 @@ type PromptFileSection = ({
  */
 function createPromptFileSection({
   packageRoot,
+  readPromptFile,
   onPromptFileFailure,
   home,
 }: {
   readonly packageRoot: string;
+  readonly readPromptFile: ReadPromptFile | undefined;
   readonly onPromptFileFailure: PromptFileFailurePolicy;
   readonly home: RuntimeInputs["home"];
-}): PromptFileSection {
+}): (declared: DeclaredPromptFile) => {
+  readonly text: string;
+  readonly available: boolean;
+} {
   let lastReported: string | undefined;
-  return ({ profile, declaredPath }) => {
-    try {
-      const text = readRuntimePromptFile({
+  const read = ({
+    profile,
+    declaredPath,
+    sourceRevision,
+  }: DeclaredPromptFile): string => {
+    if (readPromptFile === undefined || !isUserDeclaredPath({ declaredPath }))
+      return readRuntimePromptFile({
         profile,
         declaredPath,
         allowPackageRelative: true,
         packageRoot,
         home,
       });
+    if (sourceRevision === undefined)
+      throw new Error(
+        `The prompt file of profile '${profile}' was declared by no profile source the engine loaded`,
+      );
+    return readPromptFile({ profile, declaredPath, sourceRevision }).trim();
+  };
+  return (declared) => {
+    try {
+      const text = read(declared);
       lastReported = undefined;
-      return text;
+      return { text, available: true };
     } catch (error) {
       if (
         onPromptFileFailure.kind === "fail" ||
@@ -129,21 +170,20 @@ function createPromptFileSection({
         throw error;
       if (error.message !== lastReported) onPromptFileFailure.report({ error });
       lastReported = error.message;
-      return guardPromptLines.promptFileUnavailable;
+      return { text: guardPromptLines.promptFileUnavailable, available: false };
     }
   };
 }
 
 function composePromptSection<TPrepared extends PreparedSandboxSummary>({
   headerProfile,
-  policy,
   resolution,
-  promptFileSection,
+  promptFileText,
 }: {
   readonly headerProfile: ProfileName;
-  readonly policy: ProfilePolicy;
   readonly resolution: SandboxResolution<TPrepared>;
-  readonly promptFileSection: PromptFileSection;
+  /** `undefined` when the profile declares no prompt file. */
+  readonly promptFileText: string | undefined;
 }): string {
   const promptSections = [
     guardPromptLines.activeProfile({ profile: headerProfile }),
@@ -167,14 +207,7 @@ function composePromptSection<TPrepared extends PreparedSandboxSummary>({
     );
   }
 
-  if (policy.promptFile) {
-    promptSections.push(
-      promptFileSection({
-        profile: headerProfile,
-        declaredPath: policy.promptFile,
-      }),
-    );
-  }
+  if (promptFileText !== undefined) promptSections.push(promptFileText);
 
   return promptSections.join("\n\n");
 }

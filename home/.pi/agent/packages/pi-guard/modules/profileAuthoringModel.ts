@@ -3,10 +3,12 @@ import { Type, type Static } from "typebox";
 import { validateDirectoryGlobs } from "./directoryGlobs";
 import {
   customProfileNamePattern,
+  maxCustomProfileNameLength,
   parseOrThrow,
   profileConfigProfileSchema,
   type ProfileConfigProfile,
 } from "./policyHelpers";
+import { policyEntries } from "./profileResolutionLimits";
 
 export const profileAuthoringSectionIds = [
   "general",
@@ -74,9 +76,34 @@ const profileAuthoringEditDraftSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ProfileAuthoringDraft =
-  | Static<typeof profileAuthoringCreateDraftSchema>
-  | Static<typeof profileAuthoringEditDraftSchema>;
+/** A draft as plain data, which a client may hold, edit and send back. */
+export const profileAuthoringDraftSchema = Type.Union([
+  profileAuthoringCreateDraftSchema,
+  profileAuthoringEditDraftSchema,
+]);
+export type ProfileAuthoringDraft = Static<typeof profileAuthoringDraftSchema>;
+
+/**
+ * How much a profile declares, stored or drafted, in the entries
+ * `profileResolutionLimits` counts, with each profile, transform and glob it
+ * lists as one more. Comparing a list with the one it replaces takes time and
+ * memory by the product of their lengths, less what they share at each end,
+ * so an edit bounds both.
+ */
+export function profileDefinitionEntries({
+  definition,
+}: {
+  readonly definition: ProfileConfigProfile;
+}): number {
+  return [
+    definition.extends,
+    definition.transforms,
+    definition.directoryGlobs,
+  ].reduce(
+    (total, listed) => total + (listed?.length ?? 0),
+    policyEntries({ policy: definition }),
+  );
+}
 
 type ProfileGeneralDraftFor<Draft extends ProfileAuthoringDraft> = {
   readonly mode: Draft["mode"];
@@ -114,28 +141,37 @@ function suggestedNameStem({
   return value.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "") || fallback;
 }
 
-/** Existing child-profile suggestion rules, parameterized for shared CREATE. */
+/**
+ * Existing child-profile suggestion rules, parameterized for shared CREATE.
+ * Without a `cwd` the name comes from the profile alone.
+ */
 export function suggestedProfileName({
   profile,
   cwd,
   existingNames,
 }: {
   readonly profile: string;
-  readonly cwd: string;
+  readonly cwd?: string;
   readonly existingNames: ReadonlySet<string>;
 }): string {
   const profileStem = suggestedNameStem({
     value: profile.replace(/^builtin:/, ""),
     fallback: suggestedNameFallbacks.profile,
   });
-  const directoryStem = suggestedNameStem({
-    value: path.basename(path.resolve(cwd)),
-    fallback: suggestedNameFallbacks.directory,
-  });
-  const base = `${profileStem}-${directoryStem}`;
-  let name = base;
+  const base =
+    cwd === undefined
+      ? profileStem
+      : `${profileStem}-${suggestedNameStem({
+          value: path.basename(path.resolve(cwd)),
+          fallback: suggestedNameFallbacks.directory,
+        })}`;
+  // Shortened to what a name may hold. The stems are ASCII, so no character
+  // is cut in two.
+  const suggestion = ({ ending }: { readonly ending: string }) =>
+    `${base.slice(0, maxCustomProfileNameLength - ending.length)}${ending}`;
+  let name = suggestion({ ending: "" });
   let suffix = firstCollisionSuffix;
-  while (existingNames.has(name)) name = `${base}-${suffix++}`;
+  while (existingNames.has(name)) name = suggestion({ ending: `-${suffix++}` });
   return name;
 }
 
@@ -154,7 +190,11 @@ export function createProfileAuthoringDraft({
   existingNames,
 }: {
   readonly activeProfile: string;
-  readonly startupCwd: string;
+  /**
+   * Where the user started, which the profile is then selected for. Absent
+   * when there is no such directory: the draft declares none.
+   */
+  readonly startupCwd?: string;
   readonly existingNames: ReadonlySet<string>;
 }): Extract<ProfileAuthoringDraft, { readonly mode: "create" }> {
   return parseOrThrow({
@@ -169,7 +209,10 @@ export function createProfileAuthoringDraft({
         description: "",
         emoji: defaultCustomProfileEmoji,
         extends: [activeProfile],
-        directoryGlobs: startupDirectoryDeclaration({ startupCwd }),
+        directoryGlobs:
+          startupCwd === undefined
+            ? undefined
+            : startupDirectoryDeclaration({ startupCwd }),
       },
     },
     schema: profileAuthoringCreateDraftSchema,

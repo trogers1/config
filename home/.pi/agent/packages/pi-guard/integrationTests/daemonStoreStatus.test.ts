@@ -317,7 +317,8 @@ describe("replacing the source while a store directory is unsafe", () => {
       importSource({ source: externalEdit });
       // Reviewed while they were private, so it is the replacement that refuses.
       const reviewed = store.reviewed();
-      const backupRevision = store.backup().revision;
+      const { revision: backupRevision, prompts: backupPrompts } =
+        store.backup();
       const files = () =>
         [layout.profilesFile, layout.profilesBackup, layout.storeManifest].map(
           (filePath) => fs.readFileSync(filePath, "utf8"),
@@ -328,7 +329,8 @@ describe("replacing the source while a store directory is unsafe", () => {
       try {
         fs.chmodSync(layout[directory], mode);
         error = thrownBy({
-          run: () => replace({ store, reviewed, backupRevision }),
+          run: () =>
+            replace({ store, reviewed, backupRevision, backupPrompts }),
         });
       } finally {
         fs.chmodSync(layout[directory], privateDirectoryMode);

@@ -396,7 +396,8 @@
                   "harnessVersion",
                   "profile",
                   "posture",
-                  "revisions"
+                  "revisions",
+                  "promptUnavailable"
                 ],
                 "properties": {
                   "sessionId": {
@@ -445,7 +446,8 @@
                       "posture": { "type": "string", "minLength": 1 }
                     },
                     "additionalProperties": false
-                  }
+                  },
+                  "promptUnavailable": { "type": "boolean" }
                 },
                 "additionalProperties": false
               }
@@ -793,7 +795,8 @@
                 "harnessVersion",
                 "profile",
                 "posture",
-                "revisions"
+                "revisions",
+                "promptUnavailable"
               ],
               "properties": {
                 "sessionId": {
@@ -842,7 +845,8 @@
                     "posture": { "type": "string", "minLength": 1 }
                   },
                   "additionalProperties": false
-                }
+                },
+                "promptUnavailable": { "type": "boolean" }
               },
               "additionalProperties": false
             }
@@ -873,7 +877,8 @@
                 "harnessVersion",
                 "profile",
                 "posture",
-                "revisions"
+                "revisions",
+                "promptUnavailable"
               ],
               "properties": {
                 "sessionId": {
@@ -922,7 +927,8 @@
                     "posture": { "type": "string", "minLength": 1 }
                   },
                   "additionalProperties": false
-                }
+                },
+                "promptUnavailable": { "type": "boolean" }
               },
               "additionalProperties": false
             }

@@ -59,6 +59,15 @@ function errorDetail({ error }: { readonly error: unknown }): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Whether a declared path is a user's own; the package's are relative. */
+export function isUserDeclaredPath({
+  declaredPath,
+}: {
+  readonly declaredPath: string;
+}): boolean {
+  return declaredPath.startsWith("~/") || path.isAbsolute(declaredPath);
+}
+
 export function resolveUserPromptFilePath({
   declaredPath,
   home,
@@ -67,10 +76,9 @@ export function resolveUserPromptFilePath({
   /** The session's home a `~/` prompt file expands under. */
   readonly home: RuntimeInputs["home"];
 }): string {
-  if (declaredPath.startsWith("~/"))
-    return expandHome({ value: declaredPath, home });
-  if (path.isAbsolute(declaredPath)) return declaredPath;
-  throw new Error("promptFile must be absolute or begin with ~/");
+  if (!isUserDeclaredPath({ declaredPath }))
+    throw new Error("promptFile must be absolute or begin with ~/");
+  return expandHome({ value: declaredPath, home });
 }
 
 /** Open, verify, and bounded-read one immutable descriptor to avoid path races. */
@@ -290,9 +298,7 @@ export function readRuntimePromptFile({
   readonly home: RuntimeInputs["home"];
 }): string {
   const resolvedPath =
-    allowPackageRelative &&
-    !declaredPath.startsWith("~/") &&
-    !path.isAbsolute(declaredPath)
+    allowPackageRelative && !isUserDeclaredPath({ declaredPath })
       ? path.resolve(packageRoot, declaredPath)
       : resolveUserPromptFilePath({ declaredPath, home });
   return readVerifiedPromptFile({ profile, resolvedPath }).trim();

@@ -45,9 +45,9 @@ function recordKind<Kind extends string, Fields extends TProperties>({
 const revisionField = { revision: Type.String({ minLength: 1 }) };
 
 /**
- * What an import or a restore records besides its revision. Both are absent
- * only on a record written before the fields existed: version 1 reads those
- * still. Every writer sets them.
+ * What a reviewed change records besides its revision. On an import or a
+ * restore each is absent only on a record written before the fields existed:
+ * version 1 reads those still. Every writer sets them.
  */
 const storeReplacementFields = {
   ...revisionField,
@@ -56,6 +56,18 @@ const storeReplacementFields = {
   /** The source it replaced; `null` when there was none it could read. */
   replacedRevision: Type.Optional(
     Type.Union([revisionField.revision, Type.Null()]),
+  ),
+  /**
+   * The prompt files it installed: the path a profile declares, and the
+   * sha256 of the text. Never the text.
+   */
+  prompts: Type.Optional(
+    Type.Array(
+      Type.Object(
+        { declaredPath: Type.String({ minLength: 1 }), ...revisionField },
+        { additionalProperties: false },
+      ),
+    ),
   ),
 };
 
@@ -105,7 +117,18 @@ export const auditRecordSchema = Type.Union([
     kind: "session.ended",
     fields: { sessionId: Type.String({ minLength: 1 }) },
   }),
-  recordKind({ kind: "store.committed", fields: revisionField }),
+  /**
+   * A profile was created or edited, or an ASK saved rules. A save has the
+   * revision only: its `ask.resolved` record has the attestation.
+   */
+  recordKind({
+    kind: "store.committed",
+    fields: {
+      ...storeReplacementFields,
+      /** The profile created or edited, by its new name. */
+      profile: Type.Optional(Type.String({ minLength: 1 })),
+    },
+  }),
   recordKind({ kind: "store.imported", fields: storeReplacementFields }),
   recordKind({ kind: "store.restored", fields: storeReplacementFields }),
   /**

@@ -6,6 +6,7 @@ import {
   denialReasons,
   injectRipgrepProtectedPathGlobs,
   parseRuntimeInputs,
+  profileSourceRevision,
   searchToolBlockedReason,
   type RuntimeInputs,
 } from "../modules/core.lib";
@@ -45,6 +46,7 @@ import {
   setSandboxBackendForTesting,
   type PreparedSandbox,
 } from "../modules/sandbox.lib";
+import { shippedPromptFile } from "./support/promptFiles";
 import { recordingSandboxBackend } from "./support/profileUpdateTestSupport";
 
 // The session engine driven without Pi: a real runtime, a real profile store
@@ -120,6 +122,7 @@ function startEngine({
   sessionRuntime = runtime,
   onSourceChange = "keep-active",
   onPromptFileFailure = { kind: "fail" },
+  readPromptFile,
 }: {
   readonly shellExecutorOwned?: boolean;
   /** The session's runtime inputs; this file's fixture runtime by default. */
@@ -127,6 +130,9 @@ function startEngine({
   readonly subagentProfile?: string;
   readonly onSourceChange?: SourceChangePolicy;
   readonly onPromptFileFailure?: PromptFileFailurePolicy;
+  readonly readPromptFile?: Parameters<
+    typeof createSessionEngine<PreparedSandbox>
+  >[0]["readPromptFile"];
   /** Replaces the no-op host members, e.g. to record publishes. */
   readonly hostOverrides?: Partial<SessionHost>;
   readonly readStartupProfileRequest?: Parameters<
@@ -153,6 +159,7 @@ function startEngine({
     readStartupProfileRequest,
     packageRoot: root,
     onPromptFileFailure,
+    readPromptFile,
     host,
     sandbox,
   });
@@ -1133,6 +1140,105 @@ describe("session engine prompt section", () => {
     expect(engine.view.activeProfile).toBe(otherProfileName);
     await expect(section).rejects.toThrow(
       `Profile '${promptedProfileName}' prompt file`,
+    );
+  });
+
+  it("takes a user's prompt file from the host's reader, never from the declared path, when the host has one", async () => {
+    const promptFile = path.join(root, "prompted.md");
+    fs.writeFileSync(promptFile, "The text at the declared path.");
+    writeProfileConfig({
+      sandbox: false,
+      extraProfiles: { prompted: { ...secondProfile, promptFile } },
+    });
+    const asked: unknown[] = [];
+    const { engine } = startEngine({
+      readStartupProfileRequest: () => "prompted",
+      readPromptFile: (input) => {
+        asked.push(input);
+        return "The host's reviewed text.\n";
+      },
+    });
+
+    const section = await engine.promptSection({ surface: surface() });
+
+    expect(asked).toEqual([
+      {
+        profile: "prompted",
+        declaredPath: promptFile,
+        sourceRevision: engine.view.profileConfigRevision,
+      },
+    ]);
+    expect(section?.split("\n\n").at(-1)).toBe("The host's reviewed text.");
+  });
+
+  it.each<{
+    readonly outcome: string;
+    readonly rewrite: () => void;
+    readonly refreshed: boolean;
+  }>([
+    {
+      outcome: "changes",
+      rewrite: () => fs.appendFileSync(configPath, "\n"),
+      refreshed: true,
+    },
+    {
+      outcome: "fails",
+      rewrite: () => fs.writeFileSync(configPath, "{"),
+      refreshed: false,
+    },
+  ])(
+    "asks the host's reader for the prompt file of the source whose policy it composes, when a refresh $outcome during the sandbox resolve",
+    async ({ rewrite, refreshed }) => {
+      const promptFile = path.join(root, "prompted.md");
+      writeProfileConfig({
+        sandbox: false,
+        extraProfiles: { prompted: { ...secondProfile, promptFile } },
+      });
+      const sourceRevision = profileSourceRevision({
+        source: fs.readFileSync(configPath, "utf8"),
+      });
+      const asked: unknown[] = [];
+      const sandbox = holdingSandboxPort();
+      const { engine } = startEngine({
+        sandbox: sandbox.port,
+        readStartupProfileRequest: () => "prompted",
+        readPromptFile: (input) => {
+          asked.push(input);
+          return "The host's reviewed text.";
+        },
+      });
+
+      const held = sandbox.holdNext();
+      const section = engine.promptSection({ surface: surface() });
+      await held;
+      rewrite();
+      expect(
+        await engine.refreshOrPreserveConfiguration({ surface: surface() }),
+      ).toBe(refreshed);
+      expect(engine.view.profileConfigRevision).not.toBe(sourceRevision);
+      sandbox.release();
+      await section;
+
+      expect(asked).toEqual([
+        { profile: "prompted", declaredPath: promptFile, sourceRevision },
+      ]);
+    },
+  );
+
+  it("still reads a prompt file shipped with the package itself when the host has a reader", async () => {
+    const shipped = "The shipped instructions.";
+    const { profile, shippedPath } = shippedPromptFile({ runtime });
+    fs.mkdirSync(path.dirname(path.join(root, shippedPath)));
+    fs.writeFileSync(path.join(root, shippedPath), shipped);
+    const { engine } = startEngine({
+      readStartupProfileRequest: () => profile,
+      readPromptFile: () => {
+        throw new Error("A shipped prompt file is not the host's to read");
+      },
+    });
+
+    expect(await engine.promptSection({ surface: surface() })).toContain(
+      shipped,
     );
   });
 

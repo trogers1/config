@@ -29,7 +29,7 @@ type SessionState = EventData<"session.changed">;
 /** What the engine reads of a prepared sandbox: the daemon prepares none. */
 type SpecOnlySandbox = { readonly backend: "guard-exec" };
 
-/** The package directory profile prompt files resolve against. */
+/** The package directory the prompt files shipped with it resolve against. */
 const packageRoot = path.resolve(import.meta.dirname, "..");
 
 /** The scratch directories' name prefix, under the OS temp directory. */
@@ -186,7 +186,7 @@ export function startSessionEngine({
   readonly pinnedProfile?: string | undefined;
   readonly runtimeInputs: RuntimeInputs;
   readonly stateRoot: string;
-  readonly store: Pick<GuardStore, "verifiedSource">;
+  readonly store: Pick<GuardStore, "verifiedSource" | "readPrompt">;
 }): DaemonSessionEngine {
   let disposed = false;
   let scratch: string | undefined;
@@ -200,6 +200,9 @@ export function startSessionEngine({
     runtime: runtimeInputs,
     profileConfigPath: guardLayoutFor({ stateRoot }).profilesFile,
     readProfileSource: () => store.verifiedSource().source,
+    // The copy reviewed with the source that declares it: the declared path
+    // is only a name, and is never opened.
+    readPromptFile: store.readPrompt,
     subagentProfile: undefined,
     ...(pinnedProfile !== undefined && { pinnedProfile }),
     onSourceChange: "re-select",

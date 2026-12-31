@@ -64,6 +64,21 @@ export type PromptFileFailurePolicy =
       }) => void;
     };
 
+/**
+ * Reads the prompt file `profile` declares as `declaredPath` in the source
+ * with `sourceRevision`, the one whose policy the section composes. Throws
+ * `ProfilePromptFileError` for one that cannot be used.
+ */
+export type ReadPromptFile = ({
+  profile,
+  declaredPath,
+  sourceRevision,
+}: {
+  readonly profile: ProfileName;
+  readonly declaredPath: string;
+  readonly sourceRevision: string;
+}) => string;
+
 export type RefreshAfterUiAwait = () => Promise<Freshness>;
 
 export type PendingRuleChangeDraft =

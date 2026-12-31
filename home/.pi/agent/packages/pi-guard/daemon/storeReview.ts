@@ -18,6 +18,8 @@ import { replacedSource } from "./storeFiles";
 import {
   GuardStoreBackupMissingError,
   GuardStoreBackupUnsafeError,
+  GuardStorePromptMissingError,
+  GuardStorePromptRefusedError,
   GuardStoreSourceNotWellFormedError,
   GuardStoreSourceTooLargeError,
 } from "./guardStoreErrors";
@@ -28,15 +30,30 @@ import {
   type HandlerInput,
 } from "./handler";
 import { agentDirectoryFor } from "./harnesses";
-import { maxStoreErrorTextLength, reviewResponseBytes } from "./limits";
+import { DraftRefusedError, draftedSource } from "./profileDraft";
+import {
+  maxStoreErrorTextLength,
+  promptReviewBytes,
+  reviewResponseBytes,
+} from "./limits";
+import {
+  assertPromptContents,
+  declaredPromptFiles,
+  diffPrompts,
+  draftPromptContents,
+  type PromptContent,
+  type PromptDiff,
+  type StoredPrompt,
+} from "./promptStore";
 import { type HeldReview } from "./reviewSlot";
 import { UnsafeDirectoryError } from "./runDirectory";
 import { profilesUnderSnapshot } from "./sessions";
 
-// `store.review` and `store.reviewProfile`: what an import or a restore would
-// change, computed here from the sources themselves, never taken from the
-// approver's client or from text in the source. The review is held on the
-// connection, and the commit (`storeChange.ts`) installs exactly what it saw.
+// `store.review`, `store.reviewProfile` and `store.reviewPrompt`: what an
+// import, a restore or a draft would change, computed here from the sources and
+// prompt files themselves, never taken from the approver's client or from text
+// in the source. The review is held on the connection, and the commit
+// (`storeChange.ts`) installs exactly what it saw.
 
 type Review = MethodResult<"store.review">;
 type ProfileChange = MethodResult<"store.reviewProfile">;
@@ -82,6 +99,29 @@ export function sourceRefusal({ error }: { readonly error: unknown }) {
     : undefined;
 }
 
+/** The answer to a change's prompt files, if `error` refuses them. */
+function promptRefusal({ error }: { readonly error: unknown }) {
+  if (
+    !(error instanceof GuardStorePromptMissingError) &&
+    !(error instanceof GuardStorePromptRefusedError)
+  )
+    return undefined;
+  return {
+    code:
+      error instanceof GuardStorePromptMissingError
+        ? "prompt_missing"
+        : "prompt_refused",
+    message: storeErrorText({ error }),
+  } as const;
+}
+
+/** The answer to a draft that cannot be installed, if `error` is one. */
+function draftRefusal({ error }: { readonly error: unknown }) {
+  return error instanceof DraftRefusedError
+    ? { code: error.code, message: storeErrorText({ error }) }
+    : undefined;
+}
+
 /** The answer to a backup that cannot be read, if `error` is one. */
 export function backupRefusal({ error }: { readonly error: unknown }) {
   return error instanceof GuardStoreBackupMissingError ||
@@ -94,28 +134,36 @@ export function backupRefusal({ error }: { readonly error: unknown }) {
 }
 
 /**
- * What makes a review too large to show, if anything does. Each profile's
- * detail is an answer of its own, so it counts here: a change that cannot be
- * shown in full must not be committable.
+ * What makes a review too large to show, if anything does. The detail of each
+ * profile and prompt file is an answer of its own, so it counts here: a
+ * change that cannot be shown in full must not be committable.
  */
 function overBudget({
   result,
   profiles,
+  prompts,
 }: {
   readonly result: Review;
   readonly profiles: readonly ProfileChange[];
+  readonly prompts: readonly PromptDiff[];
 }): string | undefined {
   const parts = [
-    { part: "The review", value: result },
+    { part: "The review", value: result, maxBytes: reviewResponseBytes },
     ...profiles.map((value) => ({
       part: `The change to profile '${value.profile}'`,
       value,
+      maxBytes: reviewResponseBytes,
+    })),
+    ...prompts.map((value) => ({
+      part: `The prompt file '${value.declaredPath}', before and after,`,
+      value,
+      maxBytes: promptReviewBytes,
     })),
   ];
-  for (const { part, value } of parts) {
+  for (const { part, value, maxBytes } of parts) {
     const bytes = Buffer.byteLength(JSON.stringify(value));
-    if (bytes > reviewResponseBytes)
-      return `${part} is ${bytes} bytes, over the ${reviewResponseBytes} it may take`;
+    if (bytes > maxBytes)
+      return `${part} is ${bytes} bytes, over the ${maxBytes} it may take`;
   }
   return undefined;
 }
@@ -134,30 +182,70 @@ function backupRevision({
   }
 }
 
-/** The source a change installs, and what the commit is held to. */
+/** The source a change installs, loaded, and what the commit is held to. */
 function changeToReview({
   change,
+  reviewed,
+  before,
   store,
+  runtimeInputs,
 }: {
   readonly change: MethodParams<"store.review">["change"];
+  readonly reviewed: ReturnType<GuardStore["reviewed"]>;
+  readonly before: ProfileConfigSnapshot | undefined;
   readonly store: GuardStore;
+  readonly runtimeInputs: RuntimeInputs;
 }): {
-  readonly source: string;
+  readonly after: ProfileConfigSnapshot;
+  readonly prompts: readonly (PromptContent | StoredPrompt)[];
   readonly held: HeldReview["change"];
   readonly backupRevision: string | null;
 } {
   switch (change.kind) {
-    case "import":
+    case "import": {
+      const { source, prompts } = change;
+      const after = store.loadCandidate({ source, runtimeInputs });
+      assertPromptContents({ snapshot: after, prompts, missing: [] });
       return {
-        source: change.source,
+        after,
+        prompts,
         held: change,
         backupRevision: backupRevision({ store }),
       };
-    case "restore": {
-      const { source, revision } = store.backup();
+    }
+    case "draft": {
+      const { draft } = change;
+      const source = draftedSource({
+        draft,
+        source: reviewed.source,
+        baseline: before,
+        store,
+        runtimeInputs,
+      });
+      const after = store.loadCandidate({ source, runtimeInputs });
+      const installed = draftPromptContents({
+        snapshot: after,
+        profile: draft.name,
+        given: change.prompts,
+        stored: reviewed.prompts,
+      });
       return {
-        source,
-        held: { kind: "restore", backupRevision: revision },
+        after,
+        prompts: installed.prompts,
+        held: { kind: "draft", source, profile: draft.name, ...installed },
+        backupRevision: backupRevision({ store }),
+      };
+    }
+    case "restore": {
+      const { source, revision, prompts } = store.backup();
+      return {
+        after: store.loadCandidate({ source, runtimeInputs }),
+        prompts,
+        held: {
+          kind: "restore",
+          backupRevision: revision,
+          backupPrompts: prompts,
+        },
         backupRevision: revision,
       };
     }
@@ -269,6 +357,15 @@ function profileSummary({
   };
 }
 
+function promptChange({
+  before,
+  after,
+}: PromptDiff): Review["prompts"][number]["change"] {
+  if (before === after) return "unchanged";
+  if (before === null) return "added";
+  return after === null ? "removed" : "changed";
+}
+
 function globDeclarations({
   declarations,
 }: {
@@ -291,12 +388,18 @@ export function handleStoreReview({
   connection.review.drop();
   const runtimeInputs = storeRuntimeInputs({ services });
   let reviewed: ReturnType<GuardStore["reviewed"]>;
+  let before: ProfileConfigSnapshot | undefined;
   let change: ReturnType<typeof changeToReview>;
-  let after: ProfileConfigSnapshot;
   try {
     reviewed = store.reviewed();
-    change = changeToReview({ change: request.params.change, store });
-    after = store.loadCandidate({ source: change.source, runtimeInputs });
+    before = loadBaseline({ reviewed, store, runtimeInputs });
+    change = changeToReview({
+      change: request.params.change,
+      reviewed,
+      before,
+      store,
+      runtimeInputs,
+    });
   } catch (error) {
     // Nothing the approver sent is wrong, and no store code fits: Guard never
     // repairs a directory, so the text says which one to fix by hand.
@@ -306,11 +409,14 @@ export function handleStoreReview({
             code: "internal_error",
             message: storeErrorText({ error }),
           } as const)
-        : (sourceRefusal({ error }) ?? backupRefusal({ error }));
+        : (sourceRefusal({ error }) ??
+          promptRefusal({ error }) ??
+          draftRefusal({ error }) ??
+          backupRefusal({ error }));
     if (refusal === undefined) throw error;
     return failed({ request, ...refusal });
   }
-  const before = loadBaseline({ reviewed, store, runtimeInputs });
+  const { after } = change;
   const diff = profileSourceDiff({ before, after });
   const profiles = diff.profiles.map((each) => profileChange({ change: each }));
   const profileBefore =
@@ -318,7 +424,14 @@ export function handleStoreReview({
       ? undefined
       : profilesUnderSnapshot({ snapshot: before });
   const profileAfter = profilesUnderSnapshot({ snapshot: after });
-  const { state, replaces } = reviewed;
+  const { state, replaces, prompts: promptsBefore } = reviewed;
+  const promptFiles = declaredPromptFiles({ snapshot: after });
+  const prompts = diffPrompts({
+    // Without a baseline nothing is served, so nothing is there before.
+    before: before === undefined ? [] : promptsBefore,
+    after: change.prompts,
+    snapshot: after,
+  });
   const reviewId = randomUUID();
   const result: Review = {
     reviewId,
@@ -345,11 +458,16 @@ export function handleStoreReview({
     profiles: profiles.map((each) =>
       profileSummary({ change: each, before, after }),
     ),
-    promptFiles: after.declarations.flatMap(({ profile, definition }) =>
-      typeof definition.promptFile === "string"
-        ? [{ profile, declaredPath: definition.promptFile }]
-        : [],
-    ),
+    prompts: prompts.map((prompt) => ({
+      declaredPath: prompt.declaredPath,
+      change: promptChange(prompt),
+      missing:
+        prompt.after === null &&
+        promptFiles.some(
+          ({ declaredPath }) => declaredPath === prompt.declaredPath,
+        ),
+    })),
+    promptFiles,
     sessions: services.registry.list().map((session) => ({
       sessionId: session.sessionId,
       before: profileBefore?.({ session }) ?? null,
@@ -358,15 +476,16 @@ export function handleStoreReview({
     pendingAsks: services.asks.pending().length,
   };
   // A review the approver cannot be given cannot be committed.
-  const tooLarge = overBudget({ result, profiles });
+  const tooLarge = overBudget({ result, profiles, prompts });
   if (tooLarge !== undefined)
     return failed({ request, code: "review_too_large", message: tooLarge });
   connection.review.hold({
     review: {
       reviewId,
       change: change.held,
-      reviewed: { state, replaces },
+      reviewed: { state, replaces, prompts: promptsBefore },
       profiles: new Map(profiles.map((each) => [each.profile, each])),
+      prompts: new Map(prompts.map((each) => [each.declaredPath, each])),
     },
   });
   return succeeded({ request, result });
@@ -390,4 +509,24 @@ export function handleStoreReviewProfile({
           : `Review ${reviewId} lists no change to profile '${profile}'`,
     });
   return succeeded({ request, result: change });
+}
+
+/** Answer `store.reviewPrompt` from the held review, which fits its budget. */
+export function handleStoreReviewPrompt({
+  request,
+  connection,
+}: HandlerInput<"store.reviewPrompt">): ResponseMessage<"store.reviewPrompt"> {
+  const { reviewId, declaredPath } = request.params;
+  const review = connection.review.find({ reviewId });
+  const prompt = review?.prompts.get(declaredPath);
+  if (prompt === undefined)
+    return failed({
+      request,
+      code: "unknown_review",
+      message:
+        review === undefined
+          ? `This connection holds no review ${reviewId}`
+          : `Review ${reviewId} lists no such prompt file`,
+    });
+  return succeeded({ request, result: prompt });
 }

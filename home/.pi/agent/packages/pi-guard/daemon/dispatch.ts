@@ -6,6 +6,7 @@ import { handleCallBegin } from "./beginCall";
 import { handleCallCancel, handleCallRequest } from "./calls";
 import { handleAskDecide } from "./decideAsk";
 import { type HandlerConnection } from "./handler";
+import { handleProfileOpenDraft } from "./openDraft";
 import { handleSessionOpenUi } from "./openUi";
 import { handlePostureSet } from "./posture";
 import { handleExecRedeem } from "./redeem";
@@ -15,8 +16,16 @@ import {
   handleSessionPrompt,
   handleSessionStatus,
 } from "./sessionQueries";
-import { handleStoreImport, handleStoreRestore } from "./storeChange";
-import { handleStoreReview, handleStoreReviewProfile } from "./storeReview";
+import {
+  handleProfileCommit,
+  handleStoreImport,
+  handleStoreRestore,
+} from "./storeChange";
+import {
+  handleStoreReview,
+  handleStoreReviewProfile,
+  handleStoreReviewPrompt,
+} from "./storeReview";
 
 // What the daemon does with a request that has passed the protocol checks,
 // which include the role check: each method goes to its own handler.
@@ -51,10 +60,16 @@ function handle({
       return handlePostureSet({ request, connection });
     case "ask.decide":
       return handleAskDecide({ request, connection });
+    case "profile.openDraft":
+      return handleProfileOpenDraft({ request, connection });
+    case "profile.commit":
+      return handleProfileCommit({ request, connection });
     case "store.review":
       return handleStoreReview({ request, connection });
     case "store.reviewProfile":
       return handleStoreReviewProfile({ request, connection });
+    case "store.reviewPrompt":
+      return handleStoreReviewPrompt({ request, connection });
     case "store.import":
       return handleStoreImport({ request, connection });
     case "store.restore":

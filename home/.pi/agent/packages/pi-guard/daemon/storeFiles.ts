@@ -14,6 +14,13 @@ import { PrivateFileError, readPrivateRegularFile } from "./privateFile";
  */
 export const unsafeSourceSuffix = ".unsafe-";
 
+/**
+ * The second name an old file keeps until a change is complete: this, a
+ * time, then random bytes. Only a crash, or a change that failed part way,
+ * leaves one behind, and then it may be the only copy.
+ */
+const keptFileSuffix = ".kept-";
+
 const asideSuffixBytes = 4;
 
 /**
@@ -122,7 +129,7 @@ export function samePinnedSource({
 }
 
 /** A path beside `filePath` that nothing else uses. */
-export function asidePath({
+function asidePath({
   filePath,
   suffix,
 }: {
@@ -145,6 +152,66 @@ export function setFileAside({
   const unsafePath = asidePath({ filePath, suffix: unsafeSourceSuffix });
   fs.renameSync(filePath, unsafePath);
   return () => fs.renameSync(unsafePath, filePath);
+}
+
+/** What was in a file's place, while a change puts a new one there. */
+export type ReplacedFile = {
+  /** Remove the new file, if it is there, and put back what was. */
+  readonly undo: () => void;
+  /** After the change: remove the second name. Never what was set aside. */
+  readonly remove: () => void;
+};
+
+/**
+ * Make `filePath` ready for a new file to be renamed there, losing nothing:
+ * a `usable` file keeps a second name, and anything else there is set aside,
+ * since a directory would block the rename. The caller registers `undo`
+ * before it puts the new file in place, and flushes the directory after it.
+ */
+export function makeWayFor({
+  filePath,
+  usable,
+}: {
+  readonly filePath: string;
+  /** Whether what is there, if anything is, is a file worth keeping. */
+  readonly usable: boolean;
+}): ReplacedFile {
+  const removeNew = () => fs.rmSync(filePath, { force: true });
+  const keepNothing = () => undefined;
+  if (!isPresent({ filePath })) return { undo: removeNew, remove: keepNothing };
+  if (usable) return keepSecondName({ filePath });
+  const putBack = setFileAside({ filePath });
+  return {
+    undo: () => {
+      // First, because a directory cannot be renamed over a file. If this
+      // throws, what was set aside stays there.
+      removeNew();
+      putBack();
+    },
+    remove: keepNothing,
+  };
+}
+
+/**
+ * Give a file a second name, so replacing it cannot lose it. A hard link:
+ * the file is never absent, and no disk space is needed.
+ */
+function keepSecondName({
+  filePath,
+}: {
+  readonly filePath: string;
+}): ReplacedFile {
+  const keptPath = asidePath({ filePath, suffix: keptFileSuffix });
+  fs.linkSync(filePath, keptPath);
+  const remove = () => fs.rmSync(keptPath, { force: true });
+  return {
+    undo: () => {
+      fs.renameSync(keptPath, filePath);
+      // While both still name one file, that rename does nothing.
+      remove();
+    },
+    remove,
+  };
 }
 
 export function isPresent({

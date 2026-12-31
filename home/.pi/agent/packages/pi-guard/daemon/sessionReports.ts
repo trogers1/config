@@ -10,6 +10,8 @@ import { sessionView, type Session } from "./sessions";
 // throws into the engine, the broker or a close handler, and a failed send
 // changes no decision. A store change is reported when the session's engine
 // adopts it, on its next call or query, not when the store commits.
+// Approvers are also told when the session's prompt file becomes unavailable
+// or usable again; its owner is not, because its prompt section says so.
 //
 // One session at a time: a posture cascade from a session to its
 // descendants (posture.ts) calls it for each session it changed.
@@ -19,12 +21,8 @@ type SessionState = EventData<"session.changed">;
 /** The lifecycle code logged when a session's change cannot be sent. */
 const sessionReportFailedCode = "session_report_failed";
 
-/** The state a session's view reports. */
-export function stateOfView({
-  view,
-}: {
-  readonly view: SessionState;
-}): SessionState {
+/** The part of a session's view its owner is told of. */
+function stateOfView({ view }: { readonly view: SessionState }): SessionState {
   const { profile, posture, revisions } = view;
   return { profile, posture, revisions };
 }
@@ -54,9 +52,9 @@ function sendOrLog({ send }: { readonly send: () => void }): void {
 }
 
 /**
- * Tell the session's owner and the approvers its state, if it differs from
- * what they were last told; nothing for an ended session or an unchanged
- * state. Synchronous, and it never throws.
+ * Tell the session's owner its state and the approvers its view, each if it
+ * differs from what they were last told; nothing for an ended session.
+ * Synchronous, and it never throws.
  */
 export function reportSessionChange({
   session,
@@ -69,15 +67,25 @@ export function reportSessionChange({
     send: () => {
       if (!services.registry.list().includes(session)) return;
       const view = sessionView({ session });
-      const state = stateOfView({ view });
-      if (sameState({ a: state, b: session.reportedState })) return;
-      session.reportedState = state;
-      sendOrLog({
-        send: () =>
-          session.sendToOwner({
-            message: { type: "event", event: "session.changed", data: state },
-          }),
-      });
+      const reported = session.reportedView;
+      const stateChanged = !sameState({ a: view, b: reported });
+      if (
+        !stateChanged &&
+        view.promptUnavailable === reported.promptUnavailable
+      )
+        return;
+      session.reportedView = view;
+      if (stateChanged)
+        sendOrLog({
+          send: () =>
+            session.sendToOwner({
+              message: {
+                type: "event",
+                event: "session.changed",
+                data: stateOfView({ view }),
+              },
+            }),
+        });
       sendOrLog({
         send: () =>
           services.approvers.broadcast({

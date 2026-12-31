@@ -11,7 +11,7 @@ import {
 } from "../daemon/storeChange";
 import { handleStoreReview } from "../daemon/storeReview";
 import { profileSourceRevision } from "../modules/core.lib";
-import { type EventMessage, type MethodParams } from "../modules/protocol.lib";
+import { type EventMessage } from "../modules/protocol.lib";
 import {
   auditLogFullMessage,
   breakManifest,
@@ -70,11 +70,7 @@ async function reviewing() {
     role: "approver",
     services: { ...real.connection.services, audit, store },
   };
-  const review = ({
-    change,
-  }: {
-    readonly change: MethodParams<"store.review">["change"];
-  }) => {
+  const review = ({ change }: Parameters<typeof reviewRequest>[0]) => {
     const answer = handleStoreReview({
       request: reviewRequest({ change }),
       connection,

@@ -3,6 +3,7 @@ import {
   protocolMethods,
   type MethodParams,
   type MethodResult,
+  type ProtocolErrorCode,
   type RequestMessage,
 } from "../../modules/protocol.lib";
 import { request, type DaemonClient } from "./daemonClient";
@@ -16,16 +17,42 @@ type StoreReview = MethodResult<"store.review">;
 type StoreRequest =
   | RequestMessage<"store.review">
   | RequestMessage<"store.reviewProfile">
+  | RequestMessage<"store.reviewPrompt">
   | RequestMessage<"store.import">
-  | RequestMessage<"store.restore">;
+  | RequestMessage<"store.restore">
+  | RequestMessage<"profile.openDraft">
+  | RequestMessage<"profile.commit">;
 
 /** Reused: each request here is answered before the next is sent. */
 const requestId = 1;
 
-export function reviewRequest(
-  params: MethodParams<"store.review">,
-): RequestMessage<"store.review"> {
-  return { ...requestMessage({ method: "store.review", requestId }), params };
+type WireChange = MethodParams<"store.review">["change"];
+type WireImport = Extract<WireChange, { readonly kind: "import" }>;
+/** A change to review; an import declares no prompt file unless it says so. */
+type ChangeToReview =
+  | Exclude<WireChange, WireImport>
+  | (Omit<WireImport, "prompts"> & Partial<Pick<WireImport, "prompts">>);
+
+export function reviewRequest({
+  change,
+}: {
+  readonly change: ChangeToReview;
+}): RequestMessage<"store.review"> {
+  return {
+    ...requestMessage({ method: "store.review", requestId }),
+    params: {
+      change: change.kind === "import" ? { prompts: [], ...change } : change,
+    },
+  };
+}
+
+export function reviewPromptRequest(
+  params: MethodParams<"store.reviewPrompt">,
+): RequestMessage<"store.reviewPrompt"> {
+  return {
+    ...requestMessage({ method: "store.reviewPrompt", requestId }),
+    params,
+  };
 }
 
 export function reviewProfileRequest(
@@ -49,6 +76,27 @@ export function importRequest({
   };
 }
 
+export function openDraftRequest(
+  params: MethodParams<"profile.openDraft">,
+): RequestMessage<"profile.openDraft"> {
+  return {
+    ...requestMessage({ method: "profile.openDraft", requestId }),
+    params,
+  };
+}
+
+/** Commit a draft as `review` showed it. */
+export function commitRequest({
+  review: { reviewId, state },
+}: {
+  readonly review: Pick<StoreReview, "reviewId" | "state">;
+}): RequestMessage<"profile.commit"> {
+  return {
+    ...requestMessage({ method: "profile.commit", requestId }),
+    params: { reviewId, expectedState: state, attestation },
+  };
+}
+
 /** Commit a restore as `review` showed it. */
 export function restoreRequest({
   review: { reviewId, state, backupRevision },
@@ -67,6 +115,17 @@ export function restoreRequest({
   };
 }
 
+/** What a refused store request is answered with, to match an answer to. */
+export const refusedWith = ({
+  code,
+}: {
+  readonly code: ProtocolErrorCode;
+}) => ({
+  type: "response",
+  ok: false,
+  error: { code },
+});
+
 /** Send a store request and read its answer; earlier events stay queued. */
 export function ask({
   approver,
@@ -84,7 +143,7 @@ export async function review({
   change,
 }: {
   readonly approver: DaemonClient;
-  readonly change: MethodParams<"store.review">["change"];
+  readonly change: ChangeToReview;
 }): Promise<StoreReview> {
   const answer = await ask({ approver, message: reviewRequest({ change }) });
   return parseOrThrow({

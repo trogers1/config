@@ -19,7 +19,6 @@ import { failed, succeeded, type HandlerConnection } from "./handler";
 import { reservedSessionViewBytes, sessionViewAllowanceBytes } from "./limits";
 import { LineageUnavailableError, parentSessionOf } from "./lineage";
 import { startSessionEngine } from "./sessionEngine";
-import { stateOfView } from "./sessionReports";
 import {
   initialPostureRevision,
   rootSessionProfile,
@@ -331,7 +330,7 @@ export function registerSession({
   // The registration answer is the owner's first report of its state.
   const session: Session = {
     ...unreported,
-    reportedState: stateOfView({ view }),
+    reportedView: view,
     sendToOwner: connection.sendEvent,
   };
   // Before the session exists: if the record cannot be written, no session

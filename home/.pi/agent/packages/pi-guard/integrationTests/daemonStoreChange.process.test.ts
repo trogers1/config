@@ -38,6 +38,8 @@ import {
   type DaemonClient,
 } from "./support/daemonClient";
 import {
+  addedSessions,
+  approverOn,
   connect,
   importSource,
   registeredWithApprover,
@@ -50,6 +52,7 @@ import { spawnVias, startSessionProcessTree } from "./support/sessionProcess";
 import {
   ask,
   importRequest,
+  refusedWith,
   restoreRequest,
   review,
   reviewProfileRequest,
@@ -96,13 +99,6 @@ const first = teamSource({ description: "First" });
 const second = teamSource({ description: "Second" });
 const third = teamSource({ description: "Third" });
 
-/** An approver on `target` that has read its snapshot. */
-async function approverOn({ target }: { readonly target: DevDaemon }) {
-  const approver = await connect({ target, role: "approver" });
-  await approverSnapshot({ approver });
-  return approver;
-}
-
 /** Review and import `source`, expecting both to succeed. */
 async function importAsApprover({
   approver,
@@ -139,12 +135,6 @@ async function storeHolding({
 
 const read = ({ filePath }: { readonly filePath: string }) =>
   fs.readFileSync(filePath, "utf8");
-
-const refusedWith = ({ code }: { readonly code: ProtocolErrorCode }) => ({
-  type: "response",
-  ok: false,
-  error: { code },
-});
 
 describe("importing a reviewed source", { timeout: storeTestTimeoutMs }, () => {
   it("installs exactly the reviewed bytes on first run, records the attestation, and spends the review", async () => {
@@ -771,6 +761,7 @@ describe("what a review shows", { timeout: storeTestTimeoutMs }, () => {
             guided: { directoryGlobs: globs, promptFile: declaredPath },
           },
         }),
+        prompts: [{ declaredPath, content: "" }],
       },
     });
 
@@ -917,7 +908,13 @@ describe("what a review shows", { timeout: storeTestTimeoutMs }, () => {
     expect(
       await ask({
         approver,
-        message: reviewRequest({ change: { kind: "import", source: wide } }),
+        message: reviewRequest({
+          change: {
+            kind: "import",
+            source: wide,
+            prompts: [{ declaredPath: promptFile, content: "" }],
+          },
+        }),
       }),
     ).toMatchObject(refusedWith({ code: "review_too_large" }));
 
@@ -991,14 +988,10 @@ describe("live sessions", { timeout: storeTestTimeoutMs }, () => {
     await tree.register({ path: [], startupCwd: project });
     const child = [await tree.spawnChild({ path: [], via: spawnVias.direct })];
     await tree.register({ path: child, startupCwd: project });
-    const registered = [];
-    for (let count = 0; count < 2; count++) {
-      const added = await nextMessage({ client: approver, role: "approver" });
-      if (added.type !== "event" || added.event !== "session.added")
-        throw new Error(`Not session.added: ${JSON.stringify(added)}`);
-      registered.push(added.data.session);
-    }
-    const [rootSession, childSession] = registered;
+    const [rootSession, childSession] = await addedSessions({
+      approver,
+      count: 2,
+    });
 
     const { sessions } = await importAsApprover({
       approver,

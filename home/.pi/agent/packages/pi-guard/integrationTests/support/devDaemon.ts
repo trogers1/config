@@ -20,7 +20,13 @@ import { piRuntimeInputs } from "../../modules/piRuntimeInputs";
 import { parseOrThrow } from "../../modules/policyHelpers";
 import { builtinPolicyConfig } from "../../modules/profiles.lib";
 import { protocolMethods, type ProtocolRole } from "../../modules/protocol.lib";
-import { handshake, request, type DaemonClient } from "./daemonClient";
+import {
+  approverSnapshot,
+  handshake,
+  nextMessage,
+  request,
+  type DaemonClient,
+} from "./daemonClient";
 import { requestMessage } from "./protocolSamples";
 import { importInto } from "./storeReplacement";
 
@@ -131,12 +137,12 @@ export function teamPolicySource({
 export function importSource({
   stateRoot,
   source,
-}: {
+  prompts,
+}: Pick<Parameters<typeof importInto>[0], "source" | "prompts"> & {
   readonly stateRoot: string;
-  readonly source: string;
 }): void {
   const store = openGuardStore({ stateRoot, limits: defaultLimits });
-  importInto({ store, source });
+  importInto({ store, source, prompts });
 }
 
 /** Import `teamPolicySource` into the store under `stateRoot`. */
@@ -316,16 +322,20 @@ export async function startTestDaemon({
  * approver. Call it inside a test. A `pendingAsksPerSession` sets the
  * lineage and total caps too, so a session's share is the whole ASK view
  * budget: a smaller
- * share than one maximal view is refused at startup.
+ * share than one maximal view is refused at startup. A `home` apart from the
+ * state root is for what `~` names outside Guard's own paths.
  */
 export function startApprovingDaemon({
   pendingAsksPerSession,
+  home,
 }: Partial<
-  Pick<DaemonConfig["limits"], "pendingAsksPerSession">
+  Pick<DaemonConfig["limits"], "pendingAsksPerSession"> &
+    Pick<DaemonConfig, "home">
 > = {}): Promise<DevDaemon> {
   return startTestDaemon({
     overrides: {
       approvers: [{ executablePath: fs.realpathSync(process.execPath) }],
+      ...(home === undefined ? {} : { home }),
       ...(pendingAsksPerSession === undefined
         ? {}
         : {
@@ -358,6 +368,37 @@ export async function connect({
   onTestFinished(() => client.destroy());
   expect(reply.type).toBe("welcome");
   return client;
+}
+
+/**
+ * An approver on `target` that has read its snapshot. Call it inside a test.
+ */
+export async function approverOn({
+  target,
+}: {
+  readonly target: DevDaemon;
+}): Promise<DaemonClient> {
+  const approver = await connect({ target, role: "approver" });
+  await approverSnapshot({ approver });
+  return approver;
+}
+
+/** The next `count` sessions `approver` is told of, and nothing else. */
+export async function addedSessions({
+  approver,
+  count,
+}: {
+  readonly approver: DaemonClient;
+  readonly count: number;
+}) {
+  const sessions = [];
+  while (sessions.length < count) {
+    const added = await nextMessage({ client: approver, role: "approver" });
+    if (added.type !== "event" || added.event !== "session.added")
+      throw new Error(`Not session.added: ${JSON.stringify(added)}`);
+    sessions.push(added.data.session);
+  }
+  return sessions;
 }
 
 /**

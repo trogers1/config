@@ -1164,22 +1164,40 @@ Recorded during Phase 4:
 - **An unreadable prompt file no longer ends a daemon session (M7, done):**
   `session.prompt` says in one fixed line that the file is unavailable, and
   the reason is logged by the daemon. Each engine host states its policy
-  (`onPromptFileFailure`); Pi's still fails the section with the error. The
-  daemon still reads the declared path live: stored prompt copies come with
-  prompt-file import. Approvers are not told that a session has lost its
-  prompt guidance; only stderr shows it. Prompt-file import (slice 3) puts it
-  on the session view. Decided: a stored prompt copy changed outside the
-  daemon is ignored on its own and approvers are told; the store does not
-  fail, because prompts are guidance and the rules still apply.
-- **Prompt-file writes bypass the store (M5 review, for M7):** they are not
-  durable, not audited and not in the manifest. M7 routes them through the
-  store. The core's private-file readers (`workerProfileAuthority`,
-  `profilePromptFile`) also need the daemon's checks then.
+  (`onPromptFileFailure`); Pi's still fails the section with the error.
+  Approvers see it as `promptUnavailable` on the session view, sent when it
+  changes. Decided (Taylor): a stored prompt copy that is changed, missing or
+  unreadable disables that prompt file only; the store does not fail, because
+  prompts are guidance and the rules still apply.
+- **Prompt files are the store's own (M7 slice 3, done):** the daemon never
+  opens a declared path. An import carries each prompt file's text, an
+  approver reviews it (`store.reviewPrompt`), and `session.prompt` serves
+  that copy from `store/prompts/<sha256>.md`, checked against its hash.
+  `state/prompts.json` ties the copies to the current source and its backup,
+  so a restore brings its own back and a rule save keeps them. One known gap:
+  if a source already on disk is installed again with other prompt text, a
+  crash or a failed undo can leave it with the new reviewed text. Pi still reads
+  declared paths itself. Limits: an import with all its prompt text fits one
+  frame, and a change to prompt text alone has no backup. For M6: the approver
+  UI must show each added or changed prompt's text before it offers the
+  commit, show a file's resolved path when it differs from the declared one,
+  and mark non-ASCII characters in a declared path.
+- **Prompt files written by authoring (M5 review, done in M7 slice 4):** the
+  daemon's authoring methods give the text to the store, durable and audited,
+  and never open or create a declared path. In Pi, until M8, the core's
+  authoring commit still creates a missing prompt file at its declared path,
+  neither durable nor audited.
+- **Profiles over the entry limit (M7 slice 4 review):** the daemon does not
+  open or edit a stored profile that declares more than `profileEntries`
+  (`profile_not_editable`). It is changed by importing a source.
 - **Slow policy loading (M7 slice 2 review; before M8):** a load of Taylor's
   own profile file takes over a second, so registering on a custom profile
   does too. A file at every cap in `profileResolutionLimits` holds the
-  daemon's one thread for about 6 s a load. A review can load two such files
-  and then match globs: about 14 s, added up and not measured. Pi, which also
+  daemon's one thread for about 6 s a load. An import review can load two such
+  files and then match globs: about 14 s. A draft review loads three (the
+  baseline, the draft's validation and the result), about 20 s. Both are added
+  up, not measured. Either outlasts `handshakeTimeoutMs`, so a client that
+  connects just before may be dropped and have to reconnect. Pi, which also
   lints, took 48 s on one such file. Candidates: group rules by key in the
   pairwise linter and protected-rule check, and parse each unsandboxed
   pattern once per load. All of it is code Pi shares. Also check
@@ -1195,8 +1213,8 @@ Recorded during Phase 4:
 - **A failed manifest write (M5 review):** if it fails after the source was
   replaced, the commit throws `ProfileSourceReplacedError` and the store is
   failed (`source_changed`, or `source_unmanaged` on a first commit). The
-  prompt file the commit created is kept, because the source on disk
-  references it.
+  prompt copies and index the change wrote are kept, because the source on
+  disk references them.
 - **Limits no test pins (M5):**
   - The catalog cache's production bound (64 runtimes) is tested on the
     cache with a small limit, not at 64, because a catalog build takes about
@@ -1218,9 +1236,9 @@ Recorded during Phase 4:
     with its revision, or failed with its code) is on the wire too, built in
     M7: `approver.snapshot.store` and the `store.changed` event. So are
     `store.review`, `store.reviewProfile`, `store.import` and
-    `store.restore` (M7 slice 2). Not yet: prompt-file import (slice 3; a
-    review only lists the declared paths) and the authoring methods
-    (slice 4).
+    `store.restore` (M7 slice 2), and `store.reviewPrompt` with an import's
+    prompt text (slice 3), and `profile.openDraft`, a draft's
+    `store.review` and `profile.commit` (slice 4).
   - _Later, needs Taylor's decision:_ an edit outside the daemon that changes
     the source and the manifest together keeps the store usable. Approvers
     are sent the same `store.changed` as for the daemon's own commit, and no
@@ -1237,8 +1255,7 @@ Recorded during Phase 4:
     it adds the `guard-exec`-launched lineage clause. M7 also takes
     dispatch with connection services (`unbuiltMethods`), the audit `append`
     with the typed union to extend, `RuntimeInputs.guardPaths`, and the two
-    open items above (the D14 channel and the D23 floor), plus prompt-file
-    import.
+    open items above (the D14 channel and the D23 floor).
 - **M4 review (2026-12-13):** two independent reviewers (correctness and
   security; reuse, types and tests) reviewed the frozen M4 diff
   (`7391e73..8345e655`) and cross-checked each other's findings. Neither found

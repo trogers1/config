@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ProfileConfigProfile } from "./policyHelpers";
+import {
+  maxCustomProfileNameLength,
+  type ProfileConfigProfile,
+} from "./policyHelpers";
 import {
   createProfileAuthoringDraft,
   createProfileEditDraft,
@@ -42,6 +45,31 @@ describe("profile authoring model", () => {
         existingNames: new Set([fixture.baseName, `${fixture.baseName}-2`]),
       }),
     ).toBe(`${fixture.baseName}-3`);
+  });
+
+  it("names a draft from the profile alone, and declares no glob, without a startup directory", () => {
+    const draft = createProfileAuthoringDraft({
+      activeProfile: fixture.activeProfile,
+      existingNames: new Set(),
+    });
+
+    expect(draft.name).toBe("default");
+    expect(draft.definition.directoryGlobs).toBeUndefined();
+  });
+
+  it("shortens a suggestion to what a name may hold, collision suffix included", () => {
+    const longest = "p".repeat(maxCustomProfileNameLength);
+    const suggest = ({ existing }: { readonly existing: readonly string[] }) =>
+      suggestedProfileName({
+        profile: longest,
+        cwd: fixture.startupCwd,
+        existingNames: new Set(existing),
+      });
+
+    expect(suggest({ existing: [] })).toBe(longest);
+    const second = suggest({ existing: [longest] });
+    expect(second).toHaveLength(maxCustomProfileNameLength);
+    expect(second).toMatch(/p-2$/u);
   });
 
   it("initializes CREATE as one raw declaration draft", () => {

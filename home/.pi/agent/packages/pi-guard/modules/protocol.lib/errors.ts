@@ -36,7 +36,10 @@ const protocolErrorCodes = [
   "session_root_invalid",
   /** The registration's harness label has no mapping in this daemon. */
   "harness_unsupported",
-  /** The profile store is failed, so no session can be given a policy. */
+  /**
+   * The profile store is failed, or its source no longer loads, so no session
+   * can be given a policy and no profile can be authored. Import or restore.
+   */
   "store_unavailable",
   /**
    * The process ancestry walk failed. The daemon refuses rather than treat
@@ -113,11 +116,34 @@ const protocolErrorCodes = [
    * written.
    */
   "source_refused",
+  /**
+   * An import declares a prompt file it carries no text for, or a draft's own
+   * profile declares one with neither text nor a usable stored copy.
+   */
+  "prompt_missing",
+  /**
+   * A prompt file given is over the size cap or not well-formed Unicode, is
+   * declared by no profile (for a draft, not by its own) or given twice, or
+   * there are too many.
+   */
+  "prompt_refused",
+  /**
+   * The draft does not make a valid profile file. The message lists what is
+   * wrong by section of the draft. Nothing was written.
+   */
+  "draft_refused",
+  /** No profile has this name. */
+  "unknown_profile",
+  /**
+   * The profile is not one the user's own file declares (a built-in, say), or
+   * is too large to send as a draft. An import can still change the file.
+   */
+  "profile_not_editable",
   /** There is no backup, or it cannot be read safely. Nothing was written. */
   "backup_unavailable",
   /**
-   * The review, or the detail of one profile in it, would be over its byte
-   * budget. Nothing is held to commit, and nothing was written.
+   * The review, or the detail of one profile or prompt file in it, would be
+   * over its byte budget. Nothing is held to commit, and nothing was written.
    */
   "review_too_large",
   /**

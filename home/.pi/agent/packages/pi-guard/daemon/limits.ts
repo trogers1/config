@@ -83,6 +83,13 @@ export const limitOverridesSchema = Type.Partial(limitsSchema, {
 export const reviewResponseBytes = maxFrameBytes / 2;
 
 /**
+ * The most bytes one reviewed prompt file may take, both sides as JSON. Over
+ * `reviewResponseBytes`, so that two of the largest prompt files fit with
+ * room for JSON's escapes, and still clear of the frame cap.
+ */
+export const promptReviewBytes = (maxFrameBytes * 3) / 4;
+
+/**
  * The longest failure text a store review or commit answers with, in UTF-16
  * units. A profile file's error can quote the file (a name, a list of names),
  * and an answer past the frame cap would end the connection.

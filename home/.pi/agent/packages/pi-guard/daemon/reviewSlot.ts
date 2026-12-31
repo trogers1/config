@@ -1,14 +1,30 @@
 import { type MethodParams, type MethodResult } from "../modules/protocol.lib";
 import { type ReviewedStore } from "./guardStore";
+import { type PromptContent, type StoredPrompt } from "./promptStore";
 
 /**
- * What a review will install. An import keeps the source it was given, so the
- * commit installs exactly what was reviewed; a restore names the backup's
- * revision, which the store checks again when it reads the backup.
+ * What a review will install. An import keeps the source and the prompt files
+ * it was given, so the commit installs exactly what was reviewed; a restore
+ * names the backup's revision and prompt files, which the store checks again
+ * when it reads the backup. A draft is kept as what it makes, never applied
+ * a second time: the whole source, and every prompt file with its text.
  */
 type ReviewedChange =
   | Extract<MethodParams<"store.review">["change"], { kind: "import" }>
-  | { readonly kind: "restore"; readonly backupRevision: string };
+  | {
+      readonly kind: "restore";
+      readonly backupRevision: string;
+      readonly backupPrompts: readonly StoredPrompt[];
+    }
+  | {
+      readonly kind: "draft";
+      readonly source: string;
+      readonly prompts: readonly PromptContent[];
+      /** Declared paths the review showed as having no text. */
+      readonly missing: readonly string[];
+      /** The profile it creates or edits, by its new name. */
+      readonly profile: string;
+    };
 
 /** A review an approver was given and may commit. */
 export type HeldReview = {
@@ -17,6 +33,8 @@ export type HeldReview = {
   readonly reviewed: ReviewedStore;
   /** Each changed profile in full, as `store.reviewProfile` answers it. */
   readonly profiles: ReadonlyMap<string, MethodResult<"store.reviewProfile">>;
+  /** Each prompt file, as `store.reviewPrompt` answers it, by declared path. */
+  readonly prompts: ReadonlyMap<string, MethodResult<"store.reviewPrompt">>;
 };
 
 /**

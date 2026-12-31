@@ -211,11 +211,16 @@ exhaustively.
   mismatch denies, with the reason.
 - `session.status {}`, `session.explain { operation }`, and
   `session.prompt {}` return the status line, the explanation, and the
-  rendered prompt section. When the profile's prompt file is missing, too
-  large, not UTF-8 or unreadable, the section says in one fixed line that it
-  is unavailable and is otherwise complete. The request succeeds and the
-  session lives on; the path and the reason are logged on stderr as
-  `prompt_file_unavailable`, never sent to the adapter. A session logs a
+  rendered prompt section. The text of a user's prompt file is the store's
+  reviewed copy for the source the session's engine is on: the declared path
+  is only a name, and the daemon never opens it. A prompt file shipped with
+  the package (a package-relative path) is read from the package. When the
+  copy is missing, changed or unreadable, the section says in one fixed line
+  that the prompt file is unavailable and is otherwise complete. The request
+  succeeds, the rules still apply and the session lives on; the declared path
+  and the reason are logged on stderr as `prompt_file_unavailable`, never
+  sent to the adapter, and approvers see `promptUnavailable` on the session's
+  view (below). A session logs a
   failure once, however often it prompts, until a prompt file is read again
   or the failure's message changes. (Pi's in-process engine still fails the section with the file's
   error.)
@@ -251,7 +256,11 @@ exhaustively.
   revisions differ from what that connection was last told; the
   registration answer is the first report, and an unchanged state sends
   nothing. Each approver receives `session.updated` with the session's view
-  at the same moments. When it is sent:
+  at the same moments, and also when the view's `promptUnavailable` changes:
+  whether the last prompt section the session was given said its prompt file
+  is unavailable (`false` before the first). The owner gets no event for
+  that, because its prompt section already says so. It is sent when it
+  changes, not on every prompt. When `session.changed` is sent:
   - a posture change, once it is audited and applied: before the answer to
     a `deny` or `off`, and when an approver's allow applies a pending
     `allow`;
@@ -374,48 +383,121 @@ event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
   `ask.resolved` audit record of a save must carry `savedRevision`, the
   policy revision the save left the store at; the record of any other
   resolution must not.
-- **Changing the whole store.** An approver reviews an import or a restore,
-  then commits it:
+- **Changing the store.** An approver reviews an import, a restore or the
+  draft of one profile, then commits it:
 
-  | Method                | Params                                                              | Result                     |
-  | --------------------- | ------------------------------------------------------------------- | -------------------------- |
-  | `store.review`        | `{ change }`: `{ kind: "import", source }` or `{ kind: "restore" }` | the review, see below      |
-  | `store.reviewProfile` | `{ reviewId, profile }`                                             | that profile's full change |
-  | `store.import`        | `{ reviewId, expectedState, attestation }`                          | `{ revision }`             |
-  | `store.restore`       | the same and `expectedBackupRevision`                               | `{ revision }`             |
+  | Method                | Params                                                                                                            | Result                            |
+  | --------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+  | `profile.openDraft`   | `{ mode: "create" \| "edit", profile }`                                                                           | `{ draft, revision }`             |
+  | `store.review`        | `{ change }`: `{ kind: "import", source, prompts }`, `{ kind: "restore" }` or `{ kind: "draft", draft, prompts }` | the review, see below             |
+  | `profile.commit`      | `{ reviewId, expectedState, attestation }`                                                                        | `{ revision }`                    |
+  | `store.reviewProfile` | `{ reviewId, profile }`                                                                                           | that profile's full change        |
+  | `store.reviewPrompt`  | `{ reviewId, declaredPath }`                                                                                      | `{ declaredPath, before, after }` |
+  | `store.import`        | `{ reviewId, expectedState, attestation }`                                                                        | `{ revision }`                    |
+  | `store.restore`       | the same and `expectedBackupRevision`                                                                             | `{ revision }`                    |
   - The daemon holds the review, one per approver connection, and the commit
-    installs exactly the bytes it was made from. A new review drops the last
+    installs exactly the source and prompt text it was made from. A new review drops the last
     one, even if the new one is refused. So do a successful commit, a
     `store_change_unrecorded` and the connection closing. A commit that wrote
     nothing keeps it, with one exception: one that failed after an unreadable
     source was set aside. The source is put back, but the move changed what
     pins it, so the answer (`internal_error`) says to review again.
+  - **Drafts.** `profile.openDraft` answers a draft that creates a profile
+    extending `profile`, or that edits `profile` as the user's own file
+    declares it. The client edits its copy and sends it whole: the daemon
+    keeps none, so there is no `edit` method, and a review checks all of it
+    as untrusted input. A new draft declares no directory globs, since an
+    approver has no startup directory. A new `name` renames the profile, and
+    the names that refer to it in the file follow; a child session pinned to
+    the old name is blocked, which the review's sessions show. A draft cannot
+    delete a profile: import a source for that.
+    - The review applies the draft to the source the store verified, and holds
+      the whole resulting source and every prompt text. `profile.commit`
+      installs those; the draft is not applied again. Comments and formatting
+      outside what changed are kept, and so is a comment between a removed
+      list entry and its comma.
+    - `draft_refused` lists what is wrong, each issue after the section of the
+      draft it is in (`bash: `, `customTools: `), or `general: ` when it is in
+      none. Two rules of one identity are refused; rules that share a pattern
+      and differ in scope are not. A draft that leaves out a custom tool the
+      profile declares is refused, not read as deleting it. A draft
+      with more entries than a profile may hold (`profileResolutionLimits`)
+      is refused before it is applied. One that does not match the draft
+      schema, such as a reserved name, is an `invalid_message`.
+    - `unknown_profile` is a name the store does not have.
+      `profile_not_editable` is a built-in, or a profile too large to edit:
+      one whose draft is over half a frame (`reviewResponseBytes`), or which
+      already declares more entries than a profile may hold, whether it is
+      opened or a draft of it is reviewed. Import a source to change those.
+    - A failed store, or a source that no longer loads, is `store_unavailable`
+      to both methods. Only an import or a restore recovers it.
   - The review is computed from the sources, for a Pi session's runtime inputs
     at the daemon's home. It carries the store's `state`, what is replaced
     (`replaces`), the candidate's and the backup's revision, the default
     profile before and after, the directory globs when they changed, a summary
-    of each profile whose resolved policy changes, each declared prompt path
-    (not its content), every live session's profile before and after (`null`
+    of each profile whose resolved policy changes, each prompt file's change,
+    the prompt path each profile declares itself, every live session's profile before and after (`null`
     where blocked), and how many ASKs are pending.
   - `store.reviewProfile` lists each added and removed rule as
     `{ rule, index }`, its place in the resolved section (the new one for an
     added rule, the old one for a removed one). Between rules of equal
     specificity the later one wins, so the UI must show where a rule lands.
-  - What an approver's UI must not hide: `baseline: "none"` means the store has
+  - **Prompt files.** An import's `prompts` is `[{ declaredPath, content }]`:
+    the approver's client reads the files, as the user, and sends their text.
+    There must be exactly one for each distinct path the source declares,
+    spelled as declared (paths are never normalized). A declared path with no
+    text is `prompt_missing`. Text for a path no profile declares, two texts
+    for one path, text over 256 KiB (`maximumPromptFileBytes`) or not
+    well-formed Unicode, a path over 1,024 characters, and more than 32
+    prompt files (`maxPromptFiles`) are `prompt_refused`. The whole request
+    must also fit one frame (1 MiB), so many large files cannot be imported
+    together.
+  - A draft's `prompts` may hold only the text of the path its own profile
+    declares. With none given, the stored text of that path is kept; if there
+    is no usable one, the draft is `prompt_missing`. Text for any other path
+    is `prompt_refused`. Every other profile keeps its stored text, and one
+    with no usable copy is listed as `missing`. The review lists all of them,
+    and no declared path is opened or created.
+  - The review's `prompts` lists each one either side has as `added`,
+    `removed`, `changed` or `unchanged`, by the text a session would be
+    given: a side with no usable text counts as absent. `missing` marks one
+    the new source declares with no usable text, which only a restore, or a
+    profile a draft does not edit, can have and which never blocks either. It
+    means unusable at the review: if the stored copy becomes readable again, sessions are given that text, which
+    was reviewed when it was imported. `store.reviewPrompt` answers the full text
+    before and after, `null` for none. With `baseline: "none"` nothing is
+    shown as before. A path the review does not list is `unknown_review`.
+  - A change to the prompt text alone is a change to review and import. It
+    keeps the source's revision, so it makes no decision stale, and it has no
+    backup: a restore does not undo it. It sends no `store.changed`, though
+    another approver's held review becomes stale.
+  - What an approver's UI must do for prompt files: before it offers the
+    commit, show the text of each `added` or `changed` one as
+    `store.reviewPrompt` answers it; show both paths when the path a file
+    resolves to differs from the declared one; and mark non-ASCII characters
+    in a declared path.
+  - What an approver's UI must not hide: a prompt file's change and `missing`;
+    `baseline: "none"` means the store has
     no source to trust, so every profile shows as `added` and removals are not
     shown; `inheritedOnly` means the profile's own text did not change, only
     what it extends; `unsandboxedRules` counts Bash rules that run outside the
     sandbox, and `sandboxed: false` is a profile with no sandbox at all;
     `reorderedSections` can change a decision with no rule added or removed.
     Names, patterns and paths are sent as they are: the UI escapes them.
-  - Both commits need an attestation that proves user presence, as an
-    unsandboxed `save` does.
+  - Every commit needs an attestation that proves user presence, as an
+    unsandboxed `save` does. A review can be committed only by the method for
+    its own kind of change; any other answers `unknown_review`.
   - A review over half a frame (`reviewResponseBytes`), or one in which any
-    profile's full change is, is `review_too_large`: nothing is held, so what
-    cannot be shown cannot be committed. The connection stays open.
+    profile's full change is, is `review_too_large`. So is one in which a
+    prompt file, before and after, is over three quarters of a frame
+    (`promptReviewBytes`); two of the largest fit unless JSON escapes add
+    much. Nothing is held, so what cannot be shown cannot be committed. The
+    connection stays open.
   - Refusals that wrote nothing: `unknown_review`, `stale_review` (the store,
-    the source it replaces or the backup is not as reviewed),
-    `source_refused`, `backup_unavailable`, `attestation_invalid` and
+    the source it replaces, the backup, or the stored prompt files of either
+    are not as reviewed), `prompt_missing`, `prompt_refused`,
+    `draft_refused`, `unknown_profile`, `profile_not_editable`,
+    `store_unavailable`, `source_refused`, `backup_unavailable`, `attestation_invalid` and
     `internal_error`. `store_change_unrecorded` means the new source may be on
     disk, but recording it did not finish. Every governed call is denied while
     the store shows as failed, and the message says what to do then. After a
@@ -425,7 +507,7 @@ event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
     be recorded, the audit log takes no more records and the daemon must be
     restarted.
   - While the state root, `store/` or `state/` is not private, or a directory
-    is in the manifest's place, a review and both commits are refused as
+    is in the manifest's place, a review and every commit are refused as
     `internal_error`, naming the path, before anything is written. Guard does
     not move it: that is done by hand.
   - After a commit, a decision made before it is stale: `call.begin` and
@@ -434,8 +516,8 @@ event, then `ask.added`, `ask.resolved`, `session.added`, `session.updated`
     defines it again. Pending ASKs stay queued, but an `allowOnce` ends in a
     deny and a `save` is refused as `stale_revision`.
 
-- `ask.candidates { askId }`, `audit.list`, `audit.candidates`, the
-  authoring methods, `session.selectProfile` and `posture.approve` are added
+- `ask.candidates { askId }`, `audit.list`, `audit.candidates`,
+  `session.selectProfile` and `posture.approve` are added
   by the milestones that build them. Each that changes something takes an
   attestation, and each commit carries the expected store state.
 
@@ -650,8 +732,12 @@ the reader reports those records as problems.
   usable again, whether an import or an outside fix did it.
   `store.imported` and `store.restored` also carry the `attestation` kind and
   `replacedRevision`, `null` when there was no source or it could not be read.
-  Every writer sets both; they are optional to the reader, so a version 1 log
-  written before they existed still parses.
+  They carry `prompts` too (see Prompt files below). Both writers set all
+  three; they are optional to the reader, so a version 1 log written before
+  they existed still parses. The `store.committed` of a created or edited
+  profile carries the same and `profile`, its new name; never the draft. That
+  of a rule save has the revision only: its `ask.resolved` has the
+  attestation.
 
 - **What a call record names.** `call.decided` carries the `operationKind`,
   a shell call's full `command` (else `null`), and a `target`: what a
@@ -728,6 +814,21 @@ to the source and hands it `write({ source, expectedRevision })` and
 `assertExclusive()`. The default is the lockfile writer Pi uses today, so Pi is
 unchanged until M8; the daemon passes a durable single-writer implementation.
 
+The daemon does not commit drafts through `applyProfileAuthoringCommit`. It
+calls `validateProfileAuthoringCommit` at review, which writes nothing, and
+installs the source that returns as it installs an import. Two of its steps
+are injected, with Pi's behaviour as the default: `readSource`, for which the
+daemon gives the source it verified, and `promptFiles`, which in Pi checks the
+file at the declared path and in the daemon opens nothing. Creating a missing
+prompt file is not one of them: only `applyProfileAuthoringCommit` does it.
+
+Every list a draft or a rule save changes is edited entry by entry, so an
+unchanged entry keeps its text and no comment in the list is lost. A comment
+beside an added entry may end up next to it: one after the last entry on its
+line follows the appended entry. A draft's lists are all edited from one parse
+of the source; a rule save parses it again for each custom tool. A sandbox is edited by member, but written whole when the stored one is not an
+object or the draft's is empty.
+
 `modules/core.lib` exports what the daemon needs to use the store without
 widening `daemon-allowed-imports`: `ProfileSourceWriter`,
 `ProfileConfigConflictError` and `profileSourceRevision({ source })` (the
@@ -795,31 +896,80 @@ checked again on every use. Nothing is read until the store is used.
   vouch for: a failed store (`source_changed`, or `source_unmanaged` on a
   first commit), never one adopted silently. The commits are
   synchronous, so the daemon's one thread serializes them without a lock.
-- **Write order.** Commits, imports and restores share it:
-  1. The new source, backup and manifest are written and flushed beside their
-     targets, so a full disk changes and records nothing.
+- **Prompt files** (`daemon/promptStore.ts`). Each reviewed text is
+  `store/prompts/<sha256>.md`, mode 0600, never modified.
+  `state/prompts.json`, a versioned state file whose `sources` is a list of
+  `{ sourceRevision, prompts: [{ declaredPath, revision }] }`, maps the
+  current source's and the backup's revisions to their declared paths and the
+  hash of each text. The manifest does not change, and the source keeps its
+  declared paths byte for byte.
+  - `readPrompt({ profile, declaredPath, sourceRevision })` reads the copy
+    with the private-file reader and checks its hash on every use. A copy
+    that is missing, changed, a symlink, not a regular file, not private, or
+    that a system error keeps from being read, disables that prompt file only: the store stays usable.
+  - A store with no `prompts.json` opens normally, and every prompt file its
+    source declares counts as missing. So does one whose `prompts.json` is
+    malformed or unsafe. An import repairs either: it sets an unusable index
+    aside (`prompts.json.unsafe-<time>-<id>`) and writes a new one.
+  - A system error reading the index is not taken as "none stored". Sessions
+    lose their prompt files while it lasts, and a review or a commit fails
+    with nothing written. The failed review ends the approver's connection, as
+    any system error reading the store does; a failed commit answers
+    `internal_error`.
+  - A missing `store/prompts/` is created. One that is not private is never
+    repaired, and its copies count as unusable. A review then still succeeds.
+    An import that carries prompt files is refused as `internal_error` before
+    anything is recorded. Restores, rule saves and imports without prompt
+    files succeed, and their cleanup fails and is logged.
+  - An import installs the text it carries, and a draft the texts its review
+    held. A rule save attaches the current
+    source's prompt files to the new revision (with an unusable index it
+    leaves the index alone). A restore uses those the backup already has.
+  - Copies and index entries that neither the source nor the backup refers to
+    are removed only after a complete change, and none are if either file or
+    the index could not be read. A failed cleanup is logged and undoes
+    nothing.
+  - `store.imported`, `store.restored` and a draft's `store.committed` audit
+    records carry `prompts: [{ declaredPath, revision }]`, never text.
+- **Write order.** Rule saves, drafts, imports and restores share it:
+  1. The new source, backup, manifest, prompt copies and prompt index are
+     written and flushed beside their targets, so a full disk changes and
+     records nothing.
   2. The audit record is appended; a failure applies nothing.
-  3. The previous source becomes `store/profiles.jsonc.bak` (not when there is
+  3. The prompt copies are renamed into place, then the index, which lists
+     the new source's prompt files and still lists the old source's and
+     backup's, so whichever source a failure or a crash leaves has its own.
+     One exception: the entry for the revision being installed lists this
+     change's prompt files. If that revision is already the source or the
+     backup, a crash or a failed undo can leave it with the new reviewed
+     text; the old mapping is then only in the `.kept-` index below.
+     The old index keeps a second name (`prompts.json.kept-<time>-<id>`)
+     until the change is done.
+  4. The previous source becomes `store/profiles.jsonc.bak` (not when there is
      none, or when it is the same as the new one). The old backup keeps a
      second name, `profiles.jsonc.bak.kept-<time>-<id>`, until the change is
      done. A crash can leave that file behind, and it may be the only copy.
      Anything but a file at the backup's path, such as a directory, is renamed
      aside to `profiles.jsonc.bak.unsafe-<time>-<id>`.
-  4. A source that cannot be read is renamed aside. If there is no manifest,
+  5. A source that cannot be read is renamed aside. If there is no manifest,
      the new one is put in place first, so the store cannot read as a first run.
-  5. The new source is renamed into place, then the manifest.
+  6. The new source is renamed into place, then the manifest.
 
-  A failure after step 2 and before step 5's first rename puts the backup and
-  source back and records `store.change_undone`; if the source had been set
+  A failure after step 2 and before step 6's first rename puts the prompt
+  index, backup and source back and records `store.change_undone`; if the source had been set
   aside it is a `GuardStoreSourceMovedError`. One after that rename is a
   `ProfileSourceReplacedError`.
 
 - **Recovery.**
-  `replaceFromImport({ source, runtimeInputs, reviewed, attestation })` and
-  `restoreBackup({ runtimeInputs, reviewed, attestation, expectedBackupRevision })`
-  replace the source from any state, including a failed one. `reviewed` is what
-  `reviewed()` returned: the state and the source to be replaced
-  (`GuardStoreStateChangedError` if either, or the backup, differs). A
+  `replaceFromImport({ source, prompts, runtimeInputs, reviewed, attestation })`
+  and `restoreBackup` (which takes `expectedBackupRevision` and
+  `expectedBackupPrompts` in place of `source` and `prompts`)
+  replace the source from any state, including a failed one.
+  `replaceFromDraft` takes an import's input with the reviewed `missing` paths
+  and the `profile`, and only replaces a usable one. `reviewed` is what
+  `reviewed()` returned: the state, the source to be replaced and its stored
+  prompt files (`GuardStoreStateChangedError` if any of them, or the backup or
+  its prompt files, differs). A
   readable source is pinned by its content. An unreadable one is pinned by its
   file identity (inode, owner, mode, size and times) and, for a symlink, its
   target's name; what the target holds is neither read nor pinned. Source text
@@ -837,12 +987,13 @@ checked again on every use. Nothing is read until the store is used.
   never prevents recovery; the backup is then left as it is, and so is a stale
   backup when no source exists, because it may be the only copy. If the
   manifest cannot be put in place after the source was replaced, the commit throws
-  `ProfileSourceReplacedError`, the store is failed (`source_changed`), and a
-  prompt file the commit created is kept because the source references it.
+  `ProfileSourceReplacedError`, the store is failed (`source_changed`), and the
+  prompt copies and index the change wrote are kept because the source
+  references them.
   Its subclass `GuardStoreRecoveryUnrecordedError` is thrown when the recovery
   itself cannot be audited: the source and manifest are then complete, and a restarted daemon finds the
-  store usable. Approvers reach these through `store.import` and
-  `store.restore`.
+  store usable. Approvers reach these through `store.import`,
+  `store.restore` and `profile.commit`.
 - **What does not load.** Two rules of the shared loader, so they hold for Pi
   too. A profile file that repeats a key in any object, at any depth, is
   refused as malformed (`ProfileConfigMalformedError`, naming the key's path):
@@ -861,4 +1012,5 @@ checked again on every use. Nothing is read until the store is used.
   refusal, not by the store. Any same-uid process can edit the source and the
   manifest together while the daemon is down, so this detects accidents, not a
   determined agent. Durability against power loss is best effort (see State
-  files). Prompt files under `store/prompts/` are not imported (M7).
+  files). The same process can also edit a prompt copy and its index entry
+  together, which the hash check does not detect.

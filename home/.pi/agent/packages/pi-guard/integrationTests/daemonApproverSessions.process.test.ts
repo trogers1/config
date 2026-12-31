@@ -111,6 +111,7 @@ describe("approver session events", () => {
             profile: anyString,
             posture: null,
             revisions: { policy: anyString, posture: "0" },
+            promptUnavailable: false,
           },
         ],
         store: usableStatus({ source: undefined }),

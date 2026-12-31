@@ -876,7 +876,6 @@ export default function (pi: GuardExtensionAPI) {
             const prepared = validateProfileAuthoringCommit({
               runtimeInputs: runtime,
               configPath: profileConfigPath,
-              expectedRevision: authoringRevision,
               draft,
             });
             const candidate =

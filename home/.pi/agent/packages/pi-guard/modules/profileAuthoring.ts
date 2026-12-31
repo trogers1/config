@@ -96,11 +96,13 @@ export function decodeSandboxAuthoring({
   if (raw === undefined) return { mode: "inherit" };
   if (raw === false) return { mode: "disabled" };
   const paths = (key: OverwritePathArrayName): PathArrayAuthoring => {
-    const value = raw[key];
-    if (value === undefined) return { mode: "inherit" };
-    const overwrite = raw.overwritePathArrays?.includes(key) ?? false;
-    if (!overwrite && value.length === 0) return { mode: "inherit" };
-    return { mode: overwrite ? "overwrite" : "append", value: [...value] };
+    const value = raw[key] ?? [];
+    // An overwritten list that is not declared resolves to an empty one.
+    if (raw.overwritePathArrays?.includes(key))
+      return { mode: "overwrite", value: [...value] };
+    return value.length === 0
+      ? { mode: "inherit" }
+      : { mode: "append", value: [...value] };
   };
   const scalar = <K extends keyof SandboxConfigOverride>(
     key: K,

@@ -26,6 +26,11 @@ export type {
 } from "./sandbox";
 export type { SandboxOverride } from "./state";
 export { userBashConfigurationBlock } from "./userBash";
+// What a host's `readPromptFile` holds to and throws.
+export {
+  maximumPromptFileBytes,
+  ProfilePromptFileError,
+} from "../profilePromptFile";
 export {
   resolveStartupProfile,
   startupProfileErrors,
@@ -41,6 +46,7 @@ export type {
   PendingRuleChangeDraft,
   ProfileName,
   PromptFileFailurePolicy,
+  ReadPromptFile,
   RecordGateDecision,
   RefreshAfterUiAwait,
   SaveOffer,

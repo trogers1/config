@@ -18,6 +18,7 @@ export const guardLayoutNames = {
   promptsDirectory: "prompts",
   stateDirectory: "state",
   storeManifest: "store.json",
+  promptIndex: "prompts.json",
   auditDirectory: "audit",
 } as const;
 
@@ -76,6 +77,7 @@ export function guardLayoutFor({ stateRoot }: { readonly stateRoot: string }) {
     ),
     stateDirectory,
     storeManifest: path.join(stateDirectory, guardLayoutNames.storeManifest),
+    promptIndex: path.join(stateDirectory, guardLayoutNames.promptIndex),
     auditDirectory: path.join(stateRoot, guardLayoutNames.auditDirectory),
   };
 }

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { privateFileMode } from "../daemon/durableFiles";
 import { promptFileUnavailableCode } from "../daemon/sessionEngine";
 import { searchToolBlockedReason, type Operation } from "../modules/core.lib";
 import { guardPromptLines } from "../modules/engine.lib";
@@ -18,6 +19,7 @@ import {
   type DevDaemon,
 } from "./support/devDaemon";
 import { eventually } from "./support/eventually";
+import { promptCopyPath } from "./support/promptFiles";
 import { requestMessage } from "./support/protocolSamples";
 
 // `session.prompt` and `session.explain` through the real daemon process,
@@ -31,8 +33,8 @@ type SentRequest =
   | RequestMessage<"session.explain">
   | RequestMessage<"call.request">;
 
-/** The profile's prompt file in a session's project, and its text. */
-const promptFileName = "team.md";
+/** The prompt file the profile declares, which need not exist, and its text. */
+const promptFile = "/team/guidance.md";
 const guidance = "The team's own guidance.";
 
 let daemon: DevDaemon;
@@ -64,16 +66,21 @@ const ask = ({
 
 /**
  * A session registered on a fresh connection, in a project the team profile
- * covers; the profile declares `promptFile` when one is given.
+ * covers; `prompted`, the profile declares `promptFile`, imported with
+ * `guidance` as its text. `copy` is where the store keeps that text.
  */
 async function teamSession({
-  promptFile,
-}: { readonly promptFile?: string } = {}) {
+  prompted = false,
+}: { readonly prompted?: boolean } = {}) {
   daemon = await startTestDaemon();
   const project = projectDirectory();
   importSource({
     stateRoot: daemon.stateRoot,
-    source: teamPolicySource({ directory: project, promptFile }),
+    source: teamPolicySource({
+      directory: project,
+      ...(prompted ? { promptFile } : {}),
+    }),
+    prompts: prompted ? [{ declaredPath: promptFile, content: guidance }] : [],
   });
   const client = await adapter();
   const sample = requestMessage({ method: "session.register", requestId: 0 });
@@ -83,7 +90,11 @@ async function teamSession({
       message: { ...sample, params: { ...sample.params, startupCwd: project } },
     }),
   ).toMatchObject({ ok: true, result: { profile: teamProfile } });
-  return { client, project };
+  const copy = promptCopyPath({
+    layout: guardLayoutFor({ stateRoot: daemon.stateRoot }),
+    content: guidance,
+  });
+  return { client, project, copy };
 }
 
 const prompt = ({ client }: { readonly client: DaemonClient }) =>
@@ -138,35 +149,32 @@ describe("session.prompt", () => {
 
   it.each<{
     readonly problem: string;
-    readonly breakFile: (options: { readonly promptFile: string }) => void;
+    readonly breakCopy: (options: { readonly copy: string }) => void;
   }>([
     {
       problem: "missing",
-      breakFile: ({ promptFile }) => fs.rmSync(promptFile),
+      breakCopy: ({ copy }) => fs.rmSync(copy),
     },
     {
       problem: "oversized",
-      breakFile: ({ promptFile }) =>
-        fs.writeFileSync(promptFile, "x".repeat(maximumPromptFileBytes + 1)),
+      breakCopy: ({ copy }) =>
+        fs.writeFileSync(copy, "x".repeat(maximumPromptFileBytes + 1)),
     },
     {
       problem: "not UTF-8",
-      breakFile: ({ promptFile }) =>
-        fs.writeFileSync(promptFile, Buffer.from([0xff])),
+      breakCopy: ({ copy }) => fs.writeFileSync(copy, Buffer.from([0xff])),
     },
     {
       problem: "unreadable",
-      breakFile: ({ promptFile }) => fs.chmodSync(promptFile, 0o000),
+      breakCopy: ({ copy }) => fs.chmodSync(copy, 0o000),
     },
   ])(
     "says only that the prompt file is unavailable when it is $problem, logs why, and keeps the session",
-    async ({ breakFile }) => {
-      const promptFile = path.join(projectDirectory(), promptFileName);
-      fs.writeFileSync(promptFile, guidance);
-      const { client, project } = await teamSession({ promptFile });
+    async ({ breakCopy }) => {
+      const { client, project, copy } = await teamSession({ prompted: true });
       const intact = answerText({ response: await prompt({ client }) });
       expect(intact).toContain(guidance);
-      breakFile({ promptFile });
+      breakCopy({ copy });
 
       const section = answerText({ response: await prompt({ client }) });
 
@@ -208,8 +216,8 @@ describe("session.prompt", () => {
   );
 
   it("logs an unavailable prompt file once until it is read again", async () => {
-    const promptFile = path.join(projectDirectory(), promptFileName);
-    const { client } = await teamSession({ promptFile });
+    const { client, copy } = await teamSession({ prompted: true });
+    fs.rmSync(copy);
     const promptWhileMissing = async () =>
       expect(answerText({ response: await prompt({ client }) })).toContain(
         guardPromptLines.promptFileUnavailable,
@@ -217,11 +225,11 @@ describe("session.prompt", () => {
 
     await promptWhileMissing();
     await promptWhileMissing();
-    fs.writeFileSync(promptFile, guidance);
+    fs.writeFileSync(copy, guidance, { mode: privateFileMode });
     expect(answerText({ response: await prompt({ client }) })).toContain(
       guidance,
     );
-    fs.rmSync(promptFile);
+    fs.rmSync(copy);
     await promptWhileMissing();
     await promptWhileMissing();
 

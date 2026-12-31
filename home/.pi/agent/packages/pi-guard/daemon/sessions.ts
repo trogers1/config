@@ -24,10 +24,14 @@ type SessionView = EventData<"session.added">["session"];
 
 /**
  * What approvers see of a session, plus what the daemon keeps for it. Its
- * profile and revisions are not kept: `sessionView` and `currentRevisions`
- * read them from its engine when used, so they never go stale.
+ * profile, revisions and prompt status are not kept: `sessionView` and
+ * `currentRevisions` read them from its engine when used, so they never go
+ * stale.
  */
-export type Session = Omit<SessionView, "profile" | "revisions"> & {
+export type Session = Omit<
+  SessionView,
+  "profile" | "revisions" | "promptUnavailable"
+> & {
   /** Bumped by each posture change. */
   postureRevision: Revisions["posture"];
   /**
@@ -39,11 +43,11 @@ export type Session = Omit<SessionView, "profile" | "revisions"> & {
    */
   readonly ancestorSessionIds: readonly string[];
   /**
-   * The state its owner and the approvers were last told of: the
-   * registration answer's, then each `session.changed`'s. Only
+   * Its view as last reported: the registration's, then each change's. The
+   * owner was told the state in it, the approvers all of it. Only
    * `reportSessionChange` replaces it.
    */
-  reportedState: EventData<"session.changed">;
+  reportedView: SessionView;
   /**
    * Send its owner, the connection that registered it, an event; dropped
    * once that connection is closing.
@@ -126,6 +130,7 @@ export function sessionView({
     profile: sessionProfile({ session }),
     posture,
     revisions,
+    promptUnavailable: session.engine.engine.isPromptFileUnavailable(),
   };
 }
 

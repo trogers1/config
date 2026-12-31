@@ -868,6 +868,35 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "method": { "type": "string", "const": "profile.openDraft" },
+        "params": {
+          "type": "object",
+          "required": ["mode", "profile"],
+          "properties": {
+            "mode": {
+              "anyOf": [
+                { "type": "string", "const": "create" },
+                { "type": "string", "const": "edit" }
+              ]
+            },
+            "profile": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "profile.openDraft",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "method": { "type": "string", "const": "store.review" },
         "params": {
           "type": "object",
@@ -877,10 +906,913 @@
               "anyOf": [
                 {
                   "type": "object",
-                  "required": ["kind", "source"],
+                  "required": ["kind", "source", "prompts"],
                   "properties": {
                     "kind": { "type": "string", "const": "import" },
-                    "source": { "type": "string" }
+                    "source": { "type": "string" },
+                    "prompts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["declaredPath", "content"],
+                        "properties": {
+                          "declaredPath": { "type": "string" },
+                          "content": { "type": "string" }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "draft", "prompts"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "draft" },
+                    "draft": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "required": ["mode", "name", "definition"],
+                          "properties": {
+                            "mode": { "type": "string", "const": "create" },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^(?!(?:builtin:|ruleset:|customruleset:|transform:)).{1,256}$"
+                            },
+                            "definition": {
+                              "type": "object",
+                              "required": ["description"],
+                              "properties": {
+                                "description": { "type": "string" },
+                                "promptFile": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 2,
+                                      "pattern": "^(?:/.+|~/.+)$",
+                                      "description": "An absolute path or a path beginning with ~/. Relative paths are reserved for shipped profiles."
+                                    },
+                                    { "type": "null" }
+                                  ]
+                                },
+                                "color": {
+                                  "anyOf": [
+                                    { "type": "string", "const": "black" },
+                                    { "type": "string", "const": "red" },
+                                    { "type": "string", "const": "green" },
+                                    { "type": "string", "const": "yellow" },
+                                    { "type": "string", "const": "orange" },
+                                    { "type": "string", "const": "blue" },
+                                    { "type": "string", "const": "magenta" },
+                                    { "type": "string", "const": "cyan" },
+                                    { "type": "string", "const": "white" }
+                                  ]
+                                },
+                                "emoji": { "type": "string" },
+                                "tools": {
+                                  "type": "object",
+                                  "properties": {
+                                    "bash": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": ["pattern", "decision"],
+                                        "properties": {
+                                          "pattern": { "type": "string" },
+                                          "argumentPolicy": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "date-display"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "xcode-development"
+                                              }
+                                            ]
+                                          },
+                                          "cwd": {
+                                            "type": "string",
+                                            "pattern": "^(?!~[^/])",
+                                            "minLength": 1,
+                                            "description": "Path pattern the command's working directory must match, with path-rule syntax."
+                                          },
+                                          "sandbox": {
+                                            "type": "string",
+                                            "const": "off",
+                                            "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact command pattern, optionally ending in \" -- *\" for literal trailing arguments. Applies only to a lone literal command, optionally after \"cd <dir> &&\": no redirects, expansions, globs, groups, wrappers, pipes, \";\" sequencing or background jobs."
+                                          },
+                                          "decision": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "allow"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "ask"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "deny"
+                                              }
+                                            ]
+                                          },
+                                          "guidance": { "type": "string" }
+                                        },
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "patternProperties": {
+                                    "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": ["decision"],
+                                        "properties": {
+                                          "decision": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "allow"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "ask"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "deny"
+                                              }
+                                            ]
+                                          },
+                                          "guidance": { "type": "string" },
+                                          "match": {
+                                            "type": "object",
+                                            "patternProperties": {
+                                              "^.+$": { "type": "string" }
+                                            },
+                                            "additionalProperties": false,
+                                            "minProperties": 1
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "readPaths": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "ask" },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" },
+                                      "contexts": {
+                                        "type": "array",
+                                        "items": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "read"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "grep"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "find"
+                                            },
+                                            { "type": "string", "const": "ls" }
+                                          ]
+                                        },
+                                        "minItems": 1,
+                                        "uniqueItems": true
+                                      },
+                                      "pathMatch": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "literal"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "const": "subtree"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "writePaths": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "ask" },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" },
+                                      "contexts": {
+                                        "type": "array",
+                                        "items": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "edit"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "write"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "bash"
+                                            }
+                                          ]
+                                        },
+                                        "minItems": 1,
+                                        "uniqueItems": true
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "protectedPathRules": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "toolPathArguments": {
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                                      "type": "object",
+                                      "patternProperties": {
+                                        "^(?!__proto__$).+$": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "readPath"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "writePath"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "additionalProperties": false,
+                                      "minProperties": 1
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "sandbox": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "network": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "allow"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "deny"
+                                            }
+                                          ]
+                                        },
+                                        "extraWritePaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "extraDenyReadPaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "extraDenyWritePaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "kernelUnenforcedProtectedPaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "allowLocalBinding": {
+                                          "type": "boolean",
+                                          "description": "Permits local Unix-domain and loopback socket listeners while network access remains denied."
+                                        },
+                                        "allowAppleEvents": {
+                                          "type": "boolean",
+                                          "description": "Permits macOS Apple Events and LaunchServices handoffs (for example the open command) from sandboxed Bash."
+                                        },
+                                        "onUnavailable": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "block"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "warn"
+                                            }
+                                          ]
+                                        },
+                                        "overwritePathArrays": {
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "extraWritePaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "extraDenyReadPaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "extraDenyWritePaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "kernelUnenforcedProtectedPaths"
+                                              }
+                                            ]
+                                          },
+                                          "uniqueItems": true
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    { "type": "boolean", "const": false }
+                                  ]
+                                },
+                                "directoryGlobs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024,
+                                    "pattern": "^(?:~|/|(?:~/|/)(?!.*\\*{3})(?:\\*\\*|(?!(?:\\.{1,2})(?:/|$))(?!(?:[^/]*\\*\\*))[^\\\\/\\u0000-\\u001f\\u007f~\\[\\]{}()!+|^$]+)(?:/(?:\\*\\*|(?!(?:\\.{1,2})(?:/|$))(?!(?:[^/]*\\*\\*))[^\\\\/\\u0000-\\u001f\\u007f~\\[\\]{}()!+|^$]+))*)$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 128,
+                                  "uniqueItems": true
+                                },
+                                "extends": {
+                                  "type": "array",
+                                  "items": { "type": "string" },
+                                  "minItems": 1
+                                },
+                                "transforms": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "const": "transform:deny-asks"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:allow-asks"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:ask-all"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:deny-all"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": false,
+                              "dependentRequired": { "transforms": ["extends"] }
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "mode",
+                            "originalName",
+                            "name",
+                            "definition"
+                          ],
+                          "properties": {
+                            "mode": { "type": "string", "const": "edit" },
+                            "originalName": {
+                              "type": "string",
+                              "pattern": "^(?!(?:builtin:|ruleset:|customruleset:|transform:)).{1,256}$"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^(?!(?:builtin:|ruleset:|customruleset:|transform:)).{1,256}$"
+                            },
+                            "definition": {
+                              "type": "object",
+                              "required": ["description"],
+                              "properties": {
+                                "description": { "type": "string" },
+                                "promptFile": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 2,
+                                      "pattern": "^(?:/.+|~/.+)$",
+                                      "description": "An absolute path or a path beginning with ~/. Relative paths are reserved for shipped profiles."
+                                    },
+                                    { "type": "null" }
+                                  ]
+                                },
+                                "color": {
+                                  "anyOf": [
+                                    { "type": "string", "const": "black" },
+                                    { "type": "string", "const": "red" },
+                                    { "type": "string", "const": "green" },
+                                    { "type": "string", "const": "yellow" },
+                                    { "type": "string", "const": "orange" },
+                                    { "type": "string", "const": "blue" },
+                                    { "type": "string", "const": "magenta" },
+                                    { "type": "string", "const": "cyan" },
+                                    { "type": "string", "const": "white" }
+                                  ]
+                                },
+                                "emoji": { "type": "string" },
+                                "tools": {
+                                  "type": "object",
+                                  "properties": {
+                                    "bash": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": ["pattern", "decision"],
+                                        "properties": {
+                                          "pattern": { "type": "string" },
+                                          "argumentPolicy": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "date-display"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "xcode-development"
+                                              }
+                                            ]
+                                          },
+                                          "cwd": {
+                                            "type": "string",
+                                            "pattern": "^(?!~[^/])",
+                                            "minLength": 1,
+                                            "description": "Path pattern the command's working directory must match, with path-rule syntax."
+                                          },
+                                          "sandbox": {
+                                            "type": "string",
+                                            "const": "off",
+                                            "description": "Runs a command this rule decides outside the kernel sandbox. Requires cwd and an exact command pattern, optionally ending in \" -- *\" for literal trailing arguments. Applies only to a lone literal command, optionally after \"cd <dir> &&\": no redirects, expansions, globs, groups, wrappers, pipes, \";\" sequencing or background jobs."
+                                          },
+                                          "decision": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "allow"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "ask"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "deny"
+                                              }
+                                            ]
+                                          },
+                                          "guidance": { "type": "string" }
+                                        },
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "patternProperties": {
+                                    "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": ["decision"],
+                                        "properties": {
+                                          "decision": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "allow"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "ask"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "deny"
+                                              }
+                                            ]
+                                          },
+                                          "guidance": { "type": "string" },
+                                          "match": {
+                                            "type": "object",
+                                            "patternProperties": {
+                                              "^.+$": { "type": "string" }
+                                            },
+                                            "additionalProperties": false,
+                                            "minProperties": 1
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "readPaths": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "ask" },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" },
+                                      "contexts": {
+                                        "type": "array",
+                                        "items": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "read"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "grep"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "find"
+                                            },
+                                            { "type": "string", "const": "ls" }
+                                          ]
+                                        },
+                                        "minItems": 1,
+                                        "uniqueItems": true
+                                      },
+                                      "pathMatch": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "literal"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "const": "subtree"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "writePaths": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "ask" },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" },
+                                      "contexts": {
+                                        "type": "array",
+                                        "items": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "edit"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "write"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "bash"
+                                            }
+                                          ]
+                                        },
+                                        "minItems": 1,
+                                        "uniqueItems": true
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "protectedPathRules": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["pattern", "decision"],
+                                    "properties": {
+                                      "pattern": {
+                                        "type": "string",
+                                        "pattern": "^(?!~[^/])"
+                                      },
+                                      "decision": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "const": "allow"
+                                          },
+                                          { "type": "string", "const": "deny" }
+                                        ]
+                                      },
+                                      "guidance": { "type": "string" }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "toolPathArguments": {
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(?!(?:bash|read|grep|find|ls|edit|write|__proto__)$).+$": {
+                                      "type": "object",
+                                      "patternProperties": {
+                                        "^(?!__proto__$).+$": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "readPath"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "writePath"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "additionalProperties": false,
+                                      "minProperties": 1
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "sandbox": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "network": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "allow"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "deny"
+                                            }
+                                          ]
+                                        },
+                                        "extraWritePaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "extraDenyReadPaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "extraDenyWritePaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "kernelUnenforcedProtectedPaths": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "allowLocalBinding": {
+                                          "type": "boolean",
+                                          "description": "Permits local Unix-domain and loopback socket listeners while network access remains denied."
+                                        },
+                                        "allowAppleEvents": {
+                                          "type": "boolean",
+                                          "description": "Permits macOS Apple Events and LaunchServices handoffs (for example the open command) from sandboxed Bash."
+                                        },
+                                        "onUnavailable": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "const": "block"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "warn"
+                                            }
+                                          ]
+                                        },
+                                        "overwritePathArrays": {
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "const": "extraWritePaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "extraDenyReadPaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "extraDenyWritePaths"
+                                              },
+                                              {
+                                                "type": "string",
+                                                "const": "kernelUnenforcedProtectedPaths"
+                                              }
+                                            ]
+                                          },
+                                          "uniqueItems": true
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    { "type": "boolean", "const": false }
+                                  ]
+                                },
+                                "directoryGlobs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024,
+                                    "pattern": "^(?:~|/|(?:~/|/)(?!.*\\*{3})(?:\\*\\*|(?!(?:\\.{1,2})(?:/|$))(?!(?:[^/]*\\*\\*))[^\\\\/\\u0000-\\u001f\\u007f~\\[\\]{}()!+|^$]+)(?:/(?:\\*\\*|(?!(?:\\.{1,2})(?:/|$))(?!(?:[^/]*\\*\\*))[^\\\\/\\u0000-\\u001f\\u007f~\\[\\]{}()!+|^$]+))*)$"
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 128,
+                                  "uniqueItems": true
+                                },
+                                "extends": {
+                                  "type": "array",
+                                  "items": { "type": "string" },
+                                  "minItems": 1
+                                },
+                                "transforms": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "const": "transform:deny-asks"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:allow-asks"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:ask-all"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "transform:deny-all"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": false,
+                              "dependentRequired": { "transforms": ["extends"] }
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "prompts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["declaredPath", "content"],
+                        "properties": {
+                          "declaredPath": { "type": "string" },
+                          "content": { "type": "string" }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
                   },
                   "additionalProperties": false
                 },
@@ -923,6 +1855,30 @@
         }
       },
       "title": "store.reviewProfile",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "store.reviewPrompt" },
+        "params": {
+          "type": "object",
+          "required": ["reviewId", "declaredPath"],
+          "properties": {
+            "reviewId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "declaredPath": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "store.reviewPrompt",
       "additionalProperties": false
     },
     {
@@ -1061,6 +2017,72 @@
         }
       },
       "title": "store.restore",
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "method", "params"],
+      "properties": {
+        "type": { "type": "string", "const": "request" },
+        "requestId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "method": { "type": "string", "const": "profile.commit" },
+        "params": {
+          "type": "object",
+          "required": ["reviewId", "expectedState", "attestation"],
+          "properties": {
+            "reviewId": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "expectedState": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["status", "revision"],
+                  "properties": {
+                    "status": { "type": "string", "const": "usable" },
+                    "revision": { "type": "string", "minLength": 1 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["status", "code"],
+                  "properties": {
+                    "status": { "type": "string", "const": "failed" },
+                    "code": {
+                      "enum": [
+                        "manifest_invalid",
+                        "manifest_future_version",
+                        "source_unreadable",
+                        "source_unmanaged",
+                        "source_missing",
+                        "source_changed"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "attestation": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "type": "string", "const": "localUiTouchId" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "title": "profile.commit",
       "additionalProperties": false
     }
   ],

@@ -18,6 +18,7 @@ import {
   operationSchema,
   pathOperationSchema,
   postureSchema,
+  profileAuthoringDraftSchema,
   searchOperationSchema,
   shellOperationSchema,
   toolOwnerSchema,
@@ -285,6 +286,13 @@ export const sessionViewSchema = Type.Object(
     harness: Type.String({ minLength: 1 }),
     harnessVersion: Type.String({ minLength: 1 }),
     ...sessionStateSchema.properties,
+    /**
+     * The last prompt section the session was given says its profile's prompt
+     * file is unavailable: the store's copy is missing, changed or unreadable.
+     * Its rules still apply. Importing the source again, with its prompt
+     * files, repairs it.
+     */
+    promptUnavailable: Type.Boolean(),
   },
   { additionalProperties: false },
 );
@@ -348,10 +356,40 @@ const replacedSourceSchema = Type.Union([
 ]);
 export type ReplacedSource = Static<typeof replacedSourceSchema>;
 
-/** A change to the whole profile source, as an approver asks to review it. */
+/** Prompt files as an approver's client sends them: it reads them, as the user. */
+const promptContentsSchema = Type.Array(
+  Type.Object(
+    { declaredPath: Type.String(), content: Type.String() },
+    { additionalProperties: false },
+  ),
+);
+
+/** A change to the profile store, as an approver asks to review it. */
 export const storeChangeSchema = Type.Union([
   Type.Object(
-    { kind: Type.Literal("import"), source: Type.String() },
+    {
+      kind: Type.Literal("import"),
+      source: Type.String(),
+      /**
+       * The text of each prompt file the source's profiles declare, one per
+       * distinct path, spelled as declared. The approver's client reads the
+       * files; the daemon keeps the text and never opens the paths.
+       */
+      prompts: promptContentsSchema,
+    },
+    { additionalProperties: false },
+  ),
+  /** Creates, edits or renames one profile in the store's source. */
+  Type.Object(
+    {
+      kind: Type.Literal("draft"),
+      draft: profileAuthoringDraftSchema,
+      /**
+       * New text for the prompt file the draft's own profile declares; empty
+       * to keep the stored text of that path. No other path may be named.
+       */
+      prompts: promptContentsSchema,
+    },
     { additionalProperties: false },
   ),
   /** Installs the store's own backup, so no source crosses the wire. */
@@ -460,6 +498,31 @@ export const storeReviewSchema = Type.Object(
     ]),
     /** Every profile whose resolved policy changes, and no other. */
     profiles: Type.Array(profileChangeSummarySchema),
+    /**
+     * Every prompt file either side has, by declared path; its text is in
+     * `store.reviewPrompt`. Compared by the text a session would be given,
+     * so one with no usable text on a side counts as absent there.
+     */
+    prompts: Type.Array(
+      Type.Object(
+        {
+          declaredPath: Type.String(),
+          change: Type.Union([
+            Type.Literal("added"),
+            Type.Literal("removed"),
+            Type.Literal("changed"),
+            Type.Literal("unchanged"),
+          ]),
+          /**
+           * A profile will declare it, but the store holds no usable text for
+           * it. Only for a restore, or for a profile a draft does not edit;
+           * it prevents neither.
+           */
+          missing: Type.Boolean(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     /** The prompt file each profile declares itself. Only the path. */
     promptFiles: Type.Array(
       Type.Object(
